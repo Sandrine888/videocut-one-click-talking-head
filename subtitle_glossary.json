@@ -1,0 +1,1202 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "description": "字幕断句术语表：专业词/公司名/数字/英文缩写不跨条。",
+  "policy": {
+    "match": "longest_first",
+    "protect_categories": [
+      "org",
+      "tech",
+      "law",
+      "metric",
+      "product",
+      "en"
+    ],
+    "never_split_across_cues": true,
+    "number_and_unit_is_atomic": true,
+    "ascii_boundary_aware": true,
+    "punctuation_counts_as_one_visible_char": true
+  },
+  "patterns": [
+    {
+      "name": "number_unit",
+      "category": "number",
+      "regex": "[+\\-−]?[¥￥$€£]?\\d+(?:[.,:：/\\-]\\d+)*(?:\\s*(?:万亿|亿元|万美元|个百分点|毫秒|分钟|小时|公里|千米|厘米|毫米|公斤|千克|万吨|万人|亿美元|欧元|美元|英镑|日元|万元|GB|MB|TB|KB|GHz|MHz|kg|km|cm|mm|ms|ml|℃|°C|%|％|万|亿|千|百|元|年|个月|月|日|号|岁|秒|米|克|吨|倍|人|次|个))?",
+      "note": "数字+单位整体保护，如 120 亿元、5 亿、30 秒"
+    },
+    {
+      "name": "percent",
+      "category": "number",
+      "regex": "[+\\-−]?[¥￥$€£]?\\d+(?:[.,:：/\\-]\\d+)*\\s*[%％]",
+      "note": "百分比整体保护"
+    },
+    {
+      "name": "date",
+      "category": "number",
+      "regex": "\\d{4}\\s*年(?:\\s*\\d{1,2}\\s*月)?(?:\\s*\\d{1,2}\\s*[日号])?",
+      "note": "日期整体保护"
+    },
+    {
+      "name": "ordinal",
+      "category": "number",
+      "regex": "第[0-9０-９一二三四五六七八九十百千两]+(?:名|位|个|条|次|年|月|日|届|期|章|页|节|批|轮)?",
+      "note": "第 N / 第 N 条整体保护"
+    },
+    {
+      "name": "latin_phrase",
+      "category": "en",
+      "regex": "(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:[ _+\\-/.]{1,2}[A-Za-z0-9%]+)*(?![A-Za-z0-9])",
+      "note": "英文词组/型号整体保护，如 GPT-4o、OpenAI"
+    },
+    {
+      "name": "acronym",
+      "category": "en",
+      "regex": "(?<![A-Za-z0-9])[A-Za-z]{2,}(?:[0-9]+)?(?![A-Za-z0-9])",
+      "note": "英文缩写整体保护，如 AI、GDP、IPO"
+    }
+  ],
+  "terms": [
+    {
+      "term": "5G",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "6G",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "A/B测试",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "AGI",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "AI",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "AIGC",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "API",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "AR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "ASR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "App",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "B2B",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "B2C",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "C2C",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "CEO",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "CFO",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "COO",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "CPI",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "CPU",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "CTO",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "GDP",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "GPU",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "IPO",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "IT",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "IaaS",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "IoT",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "LLM",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "MR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "NLP",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "O2O",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "OCR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "PC",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "PGC",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "PMI",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "PaaS",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "SDK",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "SaaS",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "TPU",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "TTS",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "ToB",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "ToC",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "UGC",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "VR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Wi-Fi",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "XR",
+      "category": "en",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "个人信息保护法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "中华人民共和国国家安全法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "关键信息基础设施安全保护条例",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "反间谍法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "密码法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "数据安全法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "网络安全法",
+      "category": "law",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "人均可支配收入",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "固定资产投资",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国内生产总值",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "居民人均消费支出",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "居民消费价格指数",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "工业增加值",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "市场占有率",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "研发投入",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "社会消费品零售总额",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "采购经理指数",
+      "category": "metric",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Amazon",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Anthropic",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Apple",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Google",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Meta",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Microsoft",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "NVIDIA",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "OpenAI",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "三星",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "上交所",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "中国人民银行",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "中央网信办",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "中芯国际",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "京东",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "公安部",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "创业板",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "华为",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "发改委",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "台积电",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "哔哩哔哩",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "商汤科技",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国务院",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国家安全部",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国家网信办",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "大疆",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "字节跳动",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "宁德时代",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "小米",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "工信部",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "快手",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "拼多多",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "教育部",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "旷视科技",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "智谱AI",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "最高人民检察院",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "最高人民法院",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "月之暗面",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "比亚迪",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "深交所",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "深度求索",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "港交所",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "百度",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "科创板",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "科大讯飞",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "纳斯达克",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "纽交所",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "网易",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "美团",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "腾讯",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "英伟达",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "英特尔",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "蚂蚁集团",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "证监会",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "银保监会",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "阿里巴巴",
+      "category": "org",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Android",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "BERT",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "ChatGPT",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Claude",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "DeepSeek",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "GPT-4",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "GPT-4o",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Gemini",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "HarmonyOS",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Sora",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "Transformer",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "iPhone",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "天猫",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "安卓",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "小红书",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "微信",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "抖音",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "支付宝",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "淘宝",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "视频号",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "鸿蒙",
+      "category": "product",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "云计算",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "产业链",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "人工智能",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "供应链",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "信息安全",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "信息茧房",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "储能",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "元宇宙",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "光伏",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "光刻机",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "关键信息基础设施",
+      "category": "tech",
+      "aliases": [
+        "关键信息基础设施",
+        "关基"
+      ],
+      "note": ""
+    },
+    {
+      "term": "动力电池",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "区块链",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "半导体",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "反垄断",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国产替代",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "国家安全",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "大模型",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "大语言模型",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "媒介素养",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "平台经济",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "总体国家安全观",
+      "category": "tech",
+      "aliases": [
+        "总体国家安全观",
+        "总体国家安全"
+      ],
+      "note": ""
+    },
+    {
+      "term": "数字孪生",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "数字经济",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "数据安全",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "新能源汽车",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "机器学习",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "深度伪造",
+      "category": "tech",
+      "aliases": [
+        "深度伪造",
+        "Deepfake",
+        "DeepFake"
+      ],
+      "note": ""
+    },
+    {
+      "term": "深度伪造技术",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "深度学习",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "生成式人工智能",
+      "category": "tech",
+      "aliases": [
+        "生成是人工智能",
+        "生成式 AI",
+        "生成式AI"
+      ],
+      "note": ""
+    },
+    {
+      "term": "电信诈骗",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "知识产权",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "碳中和",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "碳达峰",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "神经网络",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "算法推荐",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "算法黑箱",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "网络安全",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "网络诈骗",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "联邦学习",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "自动语音识别",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "自动驾驶",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "自然语言处理",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "舆论战",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "芯片",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "计算机视觉",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "认知战",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "语音识别",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "边缘计算",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    },
+    {
+      "term": "隐私计算",
+      "category": "tech",
+      "aliases": [],
+      "note": ""
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "owner": {
+    "text_and_time": "subtitle_segmentation.py",
+    "visual_style": "subtitle_style.py"
+  },
+  "orientation": "portrait",
+  "canvas": {
+    "width": 720,
+    "height": 1280
+  },
+  "safe_area": {
+    "left_px": 58,
+    "right_px": 58,
+    "bottom_px": 192,
+    "horizontal_ratio_each": 0.08,
+    "bottom_ratio": 0.15
+  },
+  "text_box": {
+    "max_lines": 2,
+    "chars_per_line": {
+      "target_min": 12,
+      "max": 16
+    },
+    "reading_speed_max_cps": 9.0
+  },
+  "fade_in_ms": 120,
+  "timing": {
+    "lead_in_s": 0.05,
+    "tail_s": 0.1,
+    "max_sync_offset_s": 0.2
+  },
+  "fields_owned_by_text": [
+    "text",
+    "lines",
+    "start",
+    "end",
+    "punctuation"
+  ],
+  "fields_owned_by_style": [
+    "font",
+    "font_size",
+    "color",
+    "outline",
+    "shadow",
+    "position",
+    "fade"
+  ]
+}
