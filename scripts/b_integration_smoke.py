@@ -138,20 +138,13 @@ def main():
             for label, text in (("one_line", "检查FunASR字幕。"), ("two_lines", "第一行。\n第二行。")):
                 directory = output / ("d_" + label)
                 directory.mkdir(exist_ok=True)
-                try:
-                    asset = team_adapters.build_d_effects([SubtitleSegment(1, .2, 1.8, text)],
-                        load_template(), directory, dict(width=640, height=360))
-                    if label == "two_lines":
-                        raise AssertionError("Expected current D multiline acceptance defect to be blocked")
-                    final = directory / "final.mp4"
-                    pipeline.render_video(video, asset, final)
-                    run_process([tool("ffmpeg"), "-v", "error", "-i", final, "-f", "null", "-"])
-                    report["d"].append(dict(case=label, status="contract_passed", quality_status="not_tested"))
-                except ValueError as exc:
-                    if label != "two_lines":
-                        raise
-                    assert not (directory / "final.mp4").exists()
-                    report["d"].append(dict(case=label, status="blocked_before_encode", reason=str(exc)))
+                asset = team_adapters.build_d_effects([SubtitleSegment(1, .2, 1.8, text)],
+                    load_template(), directory, dict(width=640, height=360))
+                final = directory / "final.mp4"
+                pipeline.render_video(video, asset, final)
+                run_process([tool("ffmpeg"), "-v", "error", "-i", final, "-f", "null", "-"])
+                report["d"].append(dict(case=label, status="contract_passed",
+                                        text_preserved=True, quality_status="not_tested"))
     report["external_connections"] = blocked
     assert not blocked
     pipeline.write_json(output / "smoke.json", report)
