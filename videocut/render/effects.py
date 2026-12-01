@@ -76,8 +76,19 @@ def _num(value, name: str, where: str) -> float:
     return float(value)
 
 
+def _normalize_text(text: str) -> str:
+    """把真实换行统一成 ASS 分行符 `\\N`（字面反斜杠+N）。
+
+    pysubs2 从 SRT 载入的内部换行本身就是字面 `\\N`；API 调用方可能传真实
+    `\\n`。真实换行写进 ASS 会把 Dialogue 行截断（第二行丢失），必须归一。
+    C 已排好的分行一律保留，不合并、不重排。
+    """
+    t = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "\\N".join(re.split(r"\\N|\n", t))
+
+
 def validate_segments(segments) -> List[Dict]:
-    """校验并规范化 segments（补 index、时间转 float 秒）。非法时抛 InputError。"""
+    """校验并规范化 segments（补 index、时间转 float 秒、分行归一为 \\N）。非法时抛 InputError。"""
     if not isinstance(segments, (list, tuple)) or not segments:
         raise InputError("segments 必须是非空列表")
     out: List[Dict] = []
@@ -99,7 +110,8 @@ def validate_segments(segments) -> List[Dict]:
         index = seg.get("index", i)
         if not isinstance(index, int) or isinstance(index, bool):
             raise InputError(f"{where}.index 必须是整数，收到 {index!r}")
-        out.append({"index": index, "start": start, "end": end, "text": seg["text"].strip()})
+        out.append({"index": index, "start": start, "end": end,
+                    "text": _normalize_text(seg["text"].strip())})
     return out
 
 
@@ -189,6 +201,19 @@ def _deep_merge(base: Dict, override: Dict) -> Dict:
     return out
 
 
+def _check_template_structure(user: Dict, defaults: Dict, path: str = "template") -> None:
+    """合并前先校验嵌套小节结构：默认值为 dict 的键，用户值必须是 dict。
+
+    防止 {"effects": null} 之类在深层字段读取时才炸出裸 TypeError。
+    """
+    for k, v in (user or {}).items():
+        d = defaults.get(k)
+        if isinstance(d, dict):
+            if not isinstance(v, dict):
+                raise InputError(f"{path}.{k} 必须是对象(dict)，收到 {v!r}")
+            _check_template_structure(v, d, f"{path}.{k}")
+
+
 def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
     """读配置、校验区间、缺字段用默认值补齐。fade_in_ms 越界钳制到 80–150。
 
@@ -208,6 +233,7 @@ def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
             raise InputError(f"模板配置 JSON 解析失败: {path}: {e}") from e
         if not isinstance(user, dict):
             raise InputError(f"模板配置必须是 JSON 对象，收到 {type(user).__name__}")
+    _check_template_structure(user, DEFAULT_TEMPLATE)
     tpl = _deep_merge(DEFAULT_TEMPLATE, user)
 
     if not isinstance(tpl["orientation"], str) or tpl["orientation"] not in PLAY_RES:
@@ -254,14 +280,26 @@ def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Opti
 # 文本折行与宽度估算（几何自检用）
 # ---------------------------------------------------------------------------
 
-def wrap_text(text: str, max_chars: int) -> List[str]:
-    """按每行最大字数贪心折行（含标点计数）。"""
+def wrap_text(text: str, max_chars: int, keep_word: Optional[str] = None) -> List[str]:
+    """按每行最大字数贪心折行（含标点计数）。
+
+    keep_word 给出时，该词作为不可分割整体参与折行：放不下就把整词挪到
+    下一行开头，保证高亮标签不跨行（AC2 每条 ≤1 个高亮标签）。
+    text 不应含分行符（调用方先按 \\N 拆开再逐行折）。
+    """
+    if keep_word and 0 < len(keep_word) <= max_chars and keep_word in text:
+        pos = text.find(keep_word)
+        tokens = (list(text[:pos]) + [keep_word]
+                  + list(text[pos + len(keep_word):]))
+    else:
+        tokens = list(text)
     lines, cur = [], ""
-    for ch in text:
-        cur += ch
-        if len(cur) >= max_chars:
+    for tk in tokens:
+        if cur and len(cur) + len(tk) > max_chars:
             lines.append(cur)
-            cur = ""
+            cur = tk
+        else:
+            cur += tk
     if cur:
         lines.append(cur)
     return lines or [""]
@@ -335,32 +373,41 @@ def build_ass(
         encoding=1,
     )
 
-    # ---- 字幕事件 ----
+    # ---- 字幕事件（C 的分行是 canonical：先按 \N 拆，再逐行折行）----
+    max_lines = int(template.get("max_lines", 2))
     for seg in segments:
         text = seg["text"]
-        lines = wrap_text(text, max_chars)
-        hl_word = pick_highlight_word(text) if effects_on else None
+        c_lines = text.split("\\N")
 
-        rendered_lines = []
-        idx = 0
-        for line in lines:
-            start_idx, end_idx = idx, idx + len(line)
-            idx = end_idx
-            if hl_word:
-                hp = text.find(hl_word)
-                he = hp + len(hl_word)
-                if hp < end_idx and he > start_idx:
-                    a, b = max(hp, start_idx) - start_idx, min(he, end_idx) - start_idx
-                    line = (
-                        line[:a]
+        hl_word = None
+        if effects_on:
+            cand = pick_highlight_word(text.replace("\\N", ""))
+            if cand and len(cand) <= max_chars and any(cand in ln for ln in c_lines):
+                hl_word = cand  # 词跨 C 分行或本身超一行 -> 放弃高亮，绝不拆词
+
+        final_lines: List[str] = []
+        for cl in c_lines:
+            final_lines.extend(wrap_text(cl, max_chars, hl_word))
+        if len(final_lines) > max_lines:
+            raise InputError(
+                f"第 {seg['index']} 条字幕折行后 {len(final_lines)} 行，"
+                f"超过 max_lines={max_lines}（D 不改 C 文本，请 C 侧重新断句）: "
+                f"{text.replace(chr(92) + 'N', ' / ')[:30]}…")
+
+        rendered = []
+        hl_done = False
+        for line in final_lines:
+            if hl_word and not hl_done and hl_word in line:
+                p = line.find(hl_word)
+                line = (line[:p]
                         + "{\\c" + hl_inline + "}"
-                        + line[a:b]
+                        + line[p:p + len(hl_word)]
                         + "{\\c" + pr_inline + "}"
-                        + line[b:]
-                    )
-            rendered_lines.append(line)
+                        + line[p + len(hl_word):])
+                hl_done = True
+            rendered.append(line)
 
-        body = "\\N".join(rendered_lines)
+        body = "\\N".join(rendered)
         if effects_on:
             body = "{\\fad(%d,0)}" % fade_ms + body
         subs.append(pysubs2.SSAEvent(
@@ -443,7 +490,11 @@ def burn(video: str, ass_path: str, out_path: str) -> bool:
         "-c:a", "copy",
         str(out_path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+    except FileNotFoundError as e:
+        raise RenderError("未找到 ffmpeg，请安装并加入 PATH") from e
     if result.returncode != 0:
         raise RenderError(f"FFmpeg 烧录失败 (exit {result.returncode}): {result.stderr[-800:]}")
     return True
@@ -522,10 +573,11 @@ class RenderResult:
     mp4_noeffects: str                    # 无动效成片路径
     report_path: Optional[str] = None     # 自检报告 JSON（run_check=False 时为 None）
     checks: Dict[str, int] = field(default_factory=dict)  # face_block/edge_touch/over_two_lines 违规数
+    valid: bool = True                    # 抽帧是否覆盖了每条字幕（无覆盖记录时视为未自检=通过占位）
 
     @property
     def ok(self) -> bool:
-        return not any(self.checks.values())
+        return not any(self.checks.values()) and self.valid
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -560,9 +612,11 @@ def render(
     paths = render_pair(video, segments, tpl, chapters, out_dir)
     report_path = str(Path(out_dir) / "check_report.json")
     checks: Dict[str, int] = {}
+    valid = True
     if run_check:
         report = check_frames(paths["light"]["mp4"], paths["light"]["ass"], tpl, report_path)
         checks = report["checks"]
+        valid = report["valid"]
     return RenderResult(
         orientation=tpl["orientation"],
         video=str(video),
@@ -572,6 +626,7 @@ def render(
         mp4_noeffects=paths["noeffects"]["mp4"],
         report_path=report_path if run_check else None,
         checks=checks,
+        valid=valid,
     )
 
 
@@ -586,11 +641,14 @@ _FAD_RE = re.compile(r"\\fad\((\d+),(\d+)\)")
 
 
 def _ffprobe_duration(video: str) -> float:
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "csv=p=0", str(video)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(video)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError:
+        return 0.0
     try:
         return float(r.stdout.strip())
     except ValueError:
@@ -598,11 +656,14 @@ def _ffprobe_duration(video: str) -> float:
 
 
 def ffprobe_size(video: str) -> Tuple[int, int]:
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(video)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(video)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError:
+        return 0, 0
     nums = re.findall(r"\d+", r.stdout)
     if len(nums) >= 2:
         return int(nums[0]), int(nums[1])
@@ -617,7 +678,10 @@ def detect_orientation(video: str) -> str:
 
 
 def segments_from_srt(path: str) -> List[Dict]:
-    """SRT -> segments（时间换算为秒 float）。文件缺失/解析失败抛 InputError。"""
+    """SRT -> segments（时间换算为秒 float；C 的分行保留为字面 \\N）。
+
+    文件缺失/解析失败抛 InputError。
+    """
     if not Path(path).exists():
         raise InputError(f"字幕文件不存在: {path}")
     try:
@@ -626,8 +690,8 @@ def segments_from_srt(path: str) -> List[Dict]:
         raise InputError(f"SRT 解析失败: {path}: {e}") from e
     return [
         {"index": i + 1, "start": e.start / 1000.0, "end": e.end / 1000.0,
-         "text": e.text.replace("\n", " ").strip()}
-        for i, e in enumerate(subs) if e.text.strip()
+         "text": _normalize_text(str(e.text).strip())}
+        for i, e in enumerate(subs) if str(e.text).strip()
     ]
 
 
@@ -676,6 +740,14 @@ def check_frames(
     template: Dict,
     report_path: str,
 ) -> Dict:
+    """抽帧 + 几何自检（PRD F5 / AC5）。
+
+    有效性红线：视频缺失/时长读不出抛 MediaError；抽帧全部失败抛 RenderError；
+    报告含每条字幕的抽帧覆盖记录 coverage，未被覆盖的条目使 valid=False，
+    调用方不得把空 checks 当通过。违规计数按该条覆盖到的帧数累计（按帧不按条）。
+    """
+    if not Path(video).exists():
+        raise MediaError(f"视频文件不存在: {video}")
     orient = template["orientation"]
     w, h = PLAY_RES[orient]
     safe = template["safe_area"]
@@ -688,12 +760,16 @@ def check_frames(
 
     subs = pysubs2.load(str(ass_path), encoding="utf-8")
     duration = _ffprobe_duration(video)
+    if duration <= 0:
+        raise MediaError(f"无法读取视频时长（文件损坏、无视频流或非视频）: {video}")
 
-    violations: List[Dict] = []
+    hl_re = re.compile(r"\\1?c" + re.escape(_inline_color(template["colors"]["highlight"])))
+    fade_ms = template["effects"]["fade_in_ms"]
+
+    events: List[Dict] = []
     fade_vals: List[int] = []
     hl_counts: List[int] = []
     timestamps: List[float] = []
-    fade_ms = template["effects"]["fade_in_ms"]
 
     for ev in subs:
         style = subs.styles[ev.style]
@@ -703,49 +779,70 @@ def check_frames(
 
         for fad in _FAD_RE.finditer(ev.text):
             fade_vals.append(int(fad.group(1)))
+        hl_n = 0
         if not is_badge:
-            hl_counts.append(ev.text.count("{\\c" + _inline_color(template["colors"]["highlight"]) + "}"))
+            hl_n = len(hl_re.findall(ev.text))
+            hl_counts.append(hl_n)
 
+        kinds: List[str] = []
         # 贴边
         if geo["x0"] < left - tol or geo["x1"] > right + tol or (not is_badge and geo["y1"] > bottom + tol):
-            violations.append({"t": round(t0, 3), "kind": "edge_touch",
-                               "detail": f"{ev.style} bbox=({geo['x0']:.0f},{geo['y0']:.0f})-({geo['x1']:.0f},{geo['y1']:.0f})"})
+            kinds.append("edge_touch")
         # 超两行
         if geo["lines"] > max_lines:
-            violations.append({"t": round(t0, 3), "kind": "over_two_lines",
-                               "detail": f"{geo['lines']} 行: {geo['plain'][:30]}"})
+            kinds.append("over_two_lines")
         # 挡脸（角标侵入人脸保守区）
         if is_badge:
             fx0, fy0, fx1, fy1 = face
             if geo["x0"] < fx1 and geo["x1"] > fx0 and geo["y0"] < fy1 and geo["y1"] > fy0:
-                violations.append({"t": round(t0, 3), "kind": "face_block",
-                                   "detail": f"角标 bbox 与人脸区重叠: {geo['plain']}"})
+                kinds.append("face_block")
 
+        events.append({"t0": t0, "t1": t1, "is_badge": is_badge, "kinds": kinds,
+                       "geo": geo, "hl": hl_n})
         # 抽帧时间点：start / start+淡入 / end 附近 + 角标切换点
         timestamps += [t0 + 0.02, min(t0 + fade_ms / 1000.0, t1 - 0.02), t1 - 0.02]
 
     # 1fps 兜底
-    if duration > 0:
-        timestamps += [i + 0.5 for i in range(int(duration))]
+    timestamps += [i + 0.5 for i in range(int(duration))]
     timestamps = sorted({round(min(max(t, 0.0), max(duration - 0.05, 0.0)), 3)
                          for t in timestamps if t >= 0})
 
     report_dir = Path(report_path).parent
     frame_dir = report_dir / "frames"
     frame_dir.mkdir(parents=True, exist_ok=True)
-    extracted = 0
+    ok_ts: List[float] = []
     for i, t in enumerate(timestamps):
         fp = frame_dir / f"f_{i:04d}_{t:.3f}s.png"
-        r = subprocess.run(
-            ["ffmpeg", "-y", "-ss", f"{t:.3f}", "-i", str(video),
-             "-frames:v", "1", str(fp)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{t:.3f}", "-i", str(video),
+                 "-frames:v", "1", str(fp)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+        except FileNotFoundError as e:
+            raise RenderError("未找到 ffmpeg，请安装并加入 PATH") from e
         if r.returncode == 0 and fp.exists():
-            extracted += 1
+            ok_ts.append(t)
+    if not ok_ts:
+        raise RenderError(f"抽帧全部失败（0/{len(timestamps)} 张），无法出具有效自检报告: {video}")
 
-    counts = {k: sum(1 for v in violations if v["kind"] == k)
-              for k in ("face_block", "edge_touch", "over_two_lines")}
+    counts = {"face_block": 0, "edge_touch": 0, "over_two_lines": 0}
+    violations: List[Dict] = []
+    coverage: List[Dict] = []
+    uncovered: List[Dict] = []
+    for info in events:
+        frames = sum(1 for t in ok_ts if info["t0"] <= t <= info["t1"])
+        if not info["is_badge"]:
+            entry = {"start_s": round(info["t0"], 3), "end_s": round(info["t1"], 3),
+                     "frames": frames, "text": info["geo"]["plain"][:24]}
+            coverage.append(entry)
+            if frames == 0:
+                uncovered.append(entry)
+        for kind in info["kinds"]:
+            counts[kind] += frames
+            violations.append({"t": round(info["t0"], 3), "kind": kind,
+                               "frames": frames, "detail": info["geo"]["plain"][:40]})
+
     rel = lambda p: os.path.relpath(str(p), str(report_dir)).replace(os.sep, "/")
     report = {
         "video": rel(video),
@@ -753,10 +850,13 @@ def check_frames(
         "orientation": orient,
         "play_res": [w, h],
         "duration_s": round(duration, 3),
-        "frames_extracted": extracted,
+        "frames_expected": len(timestamps),
+        "frames_extracted": len(ok_ts),
         "frame_dir": rel(frame_dir),
+        "valid": not uncovered,
         "checks": counts,
         "violations": violations,
+        "coverage": {"per_segment": coverage, "uncovered": uncovered},
         "fade": {"count": len(fade_vals),
                  "min_ms": min(fade_vals) if fade_vals else None,
                  "max_ms": max(fade_vals) if fade_vals else None},
@@ -764,8 +864,11 @@ def check_frames(
                       "max_per_segment": max(hl_counts) if hl_counts else 0,
                       "segments_with_highlight": sum(1 for c in hl_counts if c > 0)},
     }
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
+    try:
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        raise RenderError(f"自检报告写入失败: {report_path}: {e}") from e
     return report
 
 
@@ -807,16 +910,26 @@ def run_demo(out_dir: str = "demo_output") -> int:
         print(f"  无动效版: {paths['noeffects']['mp4']}")
         print(f"  轻动效版: {paths['light']['mp4']}")
         print(f"  抽帧 {report['frames_extracted']} 张 -> {report['frame_dir']}")
-        print(f"  自检: {report['checks']}  淡入: {report['fade']}  高亮: {report['highlight']}")
-        if any(report["checks"].values()):
-            print("  [!] 存在违规帧，详见报告")
+        print(f"  自检: {report['checks']}  淡入: {report['fade']}  高亮: {report['highlight']}  有效: {report['valid']}")
+        if any(report["checks"].values()) or not report["valid"]:
+            print("  [!] 存在违规帧或字幕未被抽帧覆盖，详见报告")
             exit_code = 1
     return exit_code
 
 
+class _ArgParser(argparse.ArgumentParser):
+    """用法错误按接口契约退出 64（argparse 默认 2 与契约冲突）。"""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"[effects] 参数错误: {message}（用法错误退出码 64，见接口契约）",
+              file=sys.stderr)
+        sys.exit(64)
+
+
 def main() -> int:
     """CLI。退出码：0 成功；1 自检有违规；2 输入/媒体/渲染错误；64 参数用法错误。"""
-    parser = argparse.ArgumentParser(description="D 模块 · 基础动效（见 PRD.md）")
+    parser = _ArgParser(description="D 模块 · 基础动效（见 PRD.md）")
     parser.add_argument("--demo", action="store_true", help="用内置样例独立跑通全部功能")
     parser.add_argument("--video", help="输入视频路径")
     parser.add_argument("--srt", help="字幕 SRT 路径（与 --segments 二选一）")
@@ -870,8 +983,9 @@ def _run_cli(args, parser) -> int:
     paths = render_pair(args.video, segments, tpl, chapters, args.out)
     report = check_frames(paths["light"]["mp4"], paths["light"]["ass"], tpl,
                           str(Path(args.out) / "check_report.json"))
-    print(json.dumps({"outputs": paths, "checks": report["checks"]}, ensure_ascii=False, indent=2))
-    return 0 if not any(report["checks"].values()) else 1
+    print(json.dumps({"outputs": paths, "checks": report["checks"],
+                      "valid": report["valid"]}, ensure_ascii=False, indent=2))
+    return 0 if not any(report["checks"].values()) and report["valid"] else 1
 
 
 if __name__ == "__main__":

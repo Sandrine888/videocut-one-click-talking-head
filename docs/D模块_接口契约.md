@@ -1,8 +1,9 @@
-# D 模块 · 跨模块接口契约 v1.2
+# D 模块 · 跨模块接口契约 v1.3
 
 > 目的：D（基础动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
 > 所有输入均为 JSON 可序列化对象；D 只读不改 C 的文本、只读 A 的配置。
+> v1.3（2026-12-01）：按 PRD 验收报告修复换行保真、自检有效性、高亮跨行、错误契约四项。
 
 ## 1. 输入约定
 
@@ -15,12 +16,18 @@
 | `index` | int | 否 | ≥1，缺省自动按 1 起补号 | 段落序号 |
 | `start` | float | 是 | ≥ 0，单位秒 | 出现时间 |
 | `end` | float | 是 | > `start`，单位秒 | 消失时间 |
-| `text` | str | 是 | 非空 | C 断句后的最终文本（含标点）；D 不改内容，只加特效标签；`\n` 会被当作空格处理 |
+| `text` | str | 是 | 非空 | C 断句后的最终文本（含标点）；**D 不改内容、不改 C 已排好的分行**，只加特效标签。分行写法见 §1.5 |
+
+### 1.5 分行保真规则（v1.3 新增）
+
+- 输入 `text` 里 C 已排的分行，无论写成真实换行 `\n` 还是字面转义 `\N`，D 都统一归一为 ASS 分行符 `\N` 并**原样保留**，绝不合并成一行，也不在 `\N` 中间切断。
+- 每条字幕先按 `\N` 拆成 C 的行，再**逐行**按 `chars_per_line` 折行；某行折行后若总行数 > `max_lines`，D **不改 C 文本**，直接抛 `InputError`，把问题退回 C 侧重新断句。
+- 输出 ASS 落盘后重新解析，`\` + 去标签后的可见文本应与归一化后的 `text` 完全一致（含每一处 `\N`）。
 
 ### 1.2 `template` —— A 的模板配置（必填，dict 或 JSON 文件路径）
 
 缺字段自动用 `DEFAULT_TEMPLATE` 补齐；完整字段与默认值见 `effects.DEFAULT_TEMPLATE`
-（与 `videocut/render/template_defaults.sample.json` 一致）。关键字段：
+（与 `videocut/render/template_defaults.sample.json` 一致）。**v1.3：合并前先递归校验嵌套结构——默认值为对象的键（如 `effects`、`colors`、`safe_area`、`font`），用户若传 `null`/列表/字符串等非对象，立即抛 `InputError`，不再漏到深层炸出裸 `TypeError`。** 关键字段：
 
 | 字段 | 类型 | 单位/取值 | 非法时行为 |
 |---|---|---|---|
@@ -65,8 +72,23 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 | `ass_light` / `ass_noeffects` | str | 两版 ASS 路径（时间轴逐条一致） |
 | `mp4_light` / `mp4_noeffects` | str | 两版成片路径（H.264 + AAC copy，时长不变） |
 | `report_path` | str \| None | 自检报告 JSON（`run_check=False` 时 None） |
-| `checks` | dict | `{"face_block": int, "edge_touch": int, "over_two_lines": int}` |
-| `.ok` | property | bool，checks 全 0 即通过 |
+| `checks` | dict | `{"face_block": int, "edge_touch": int, "over_two_lines": int}`（按违规帧数计） |
+| `valid` | bool | 自检报告是否逐条覆盖有效（`run_check=False` 时恒为 True） |
+| `.ok` | property | bool，checks 全 0 **且** `valid` 为真才通过 |
+
+### 2.4 `check_frames` 报告结构（v1.3 有效性强化）
+
+自检报告除 `checks` 外新增逐条覆盖记录，**调用方不得只看 `checks` 判通过**：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `frames_expected` / `frames_extracted` | int | 计划抽帧数 / 实际成功抽帧数 |
+| `valid` | bool | 每条字幕都至少被 1 帧覆盖才为真 |
+| `coverage.per_segment` | list | 每条字幕：`{start_s, end_s, frames, text}` 覆盖帧数记录（AC5） |
+| `coverage.uncovered` | list | 无任何抽帧覆盖的字幕条目 |
+
+媒体不可用不再静默返回零违规：视频不存在或 ffprobe 读不出时长抛 `MediaError`；
+抽帧全部失败抛 `RenderError`。
 
 ### 2.3 底层函数（保留，供细粒度调用）
 
@@ -79,9 +101,13 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 
 | 异常 | 基类 | 触发条件 | 调用方建议 |
 |---|---|---|---|
-| `InputError` | ValueError | 字段缺失/类型错/`end<=start`/负时间/空 segments/chapters 非递增/template 非法/SRT·JSON 读取失败 | 把消息转给使用者修正输入，可重试 |
-| `MediaError` | RuntimeError | 视频不存在；ffprobe 读不出分辨率 | 检查路径与文件完整性 |
-| `RenderError` | RuntimeError | ffmpeg 烧录失败（含 stderr 尾部）；ASS 落盘失败 | 检查 ffmpeg 是否在 PATH、磁盘可写 |
+| `InputError` | ValueError | 字段缺失/类型错/`end<=start`/负时间/空 segments/chapters 非递增/template 非法（含嵌套小节非对象）/折行超 `max_lines`/SRT·JSON 读取失败 | 把消息转给使用者修正输入，可重试 |
+| `MediaError` | RuntimeError | 视频不存在；ffprobe 读不出分辨率或时长（含 `check_frames` 收到损坏视频） | 检查路径与文件完整性 |
+| `RenderError` | RuntimeError | ffmpeg 烧录失败（含 stderr 尾部）；ASS 落盘失败；抽帧全部失败 | 检查 ffmpeg 是否在 PATH、磁盘可写 |
+
+高亮规则补充（v1.3）：高亮词作为**不可分割整体**参与折行——放不下整词挪到下一行；
+若该词横跨 C 已排好的分行或本身超过单行字数，则**放弃高亮**，绝不为加高亮而拆词或拆行。
+每条 Dialogue 的高亮颜色标签恒 ≤1。
 
 CLI 退出码：`0` 成功；`1` 自检有违规；`2` 上述接口错误；`64` 命令行参数用法错误。
 
