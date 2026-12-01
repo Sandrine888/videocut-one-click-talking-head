@@ -4,7 +4,7 @@
 
 Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，点击生成，在页面预览并保存 MP4 和 SRT。默认保留全部内容。
 
-当前提供供团队接入的试运行页面，用于验证 B 的任务接口；E 可以替换页面并接入正式的预览、下载和自检。A 的模板和静态排版已默认接入，C、D、E 的正式适配器仍待接入；当前标记联调版本，不代表完整成片验收通过。
+当前提供供团队接入的试运行页面，用于验证 B 的任务接口；E 可以替换页面并接入正式的预览、下载和自检。A 的模板、静态排版和 C 的语义字幕已默认接入。D 提供显式联调适配器，因独立验收未通过而未默认启用；E 正式自检待接入。当前标记联调版本，不代表完整成片验收通过。
 
 需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。新机器可创建 .venv 环境，再在该环境执行 python -m pip install -e .。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为。
 
@@ -30,6 +30,8 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 - final.mp4：烧录字幕的 H.264 / AAC 视频。
 - subtitles.srt 与 subtitles.json：同一份最终字幕条目。
+- subtitle_report.json：默认 C 模块的有效断句策略、逐条分行、阅读速度、规则检查和统计。丢字、术语拆分与时间异常阻止导出；速度等提示单独保留，不标质量通过。
+- d_effective_config.json、d_raw.ass、d_contract.json、effects.ass：显式 D 联调时的字段映射、原始输出、契约检查和最终渲染文件；失败保留原始输出和诊断。
 - subtitles.ass 与 layout.json：使用默认静态渲染时，A 输出的排版文件和逐条行数、估算宽度检查；不能代替人工视觉检查。
 - transcript.json、mapped_transcript.json：原始和映射后的识别结果。
 - deletions.json：删段区间，默认空列表。
@@ -48,7 +50,7 @@ GenerateOptions 包括 video、output_dir、trim_silence、template、model_name
 
 进度事件含 task_id、stage、status、message、elapsed_seconds 和 UTC timestamp。校验是前置步骤；四阶段为识别、字幕、动效、导出。事件 status 为 running、completed、failed。动效阶段准备渲染文件，导出阶段实际编码。
 
-成功结果含产物路径、媒体信息、耗时、缓存命中、删段记录、警告和模块接入状态。completion_level=integration 表示正式适配器未齐；integrated 仅表示适配器已接入，不表示质量通过。失败抛出 GenerationError，可读取 stage、task_dir。
+成功结果含产物路径、媒体信息、耗时、缓存命中、删段记录、警告和模块接入状态。completion_level=integration 表示适配器未齐；integrated 仅表示适配器已接入，不表示质量通过。quality_status 与生成状态分离：E 未运行或报告无效时为 not_tested，有效报告按六类结果归并为 passed、failed、partial 或 not_tested。失败抛出 GenerationError，可读取 stage、task_dir。
 
 ## A C D E 适配器
 
@@ -61,13 +63,22 @@ GenerateOptions 包括 video、output_dir、trim_silence、template、model_name
 | D | effect_builder(segments, template, task_dir, media) | 已存在的 ASS 或 SRT 路径 |
 | E | verifier(result_manifest) | JSON 报告 dict，含六类 checks |
 
-未提供 `template_loader` 时读取 A 的 `template_defaults.json`；自定义模板的缺省值从这份默认配置补齐并保存。未提供 D 的 `effect_builder` 时，使用 `output.styled.prepare_subtitles` 生成静态 ASS，视频仍由 B 单次编码。旧 `output.local` 保留字幕生成与旧 `cut` 的兼容接口；A 的独立 SRT 烧录入口移至 `python -m videocut.output.styled`。
+未提供 `template_loader` 时读取 A 的 `template_defaults.json`；自定义模板的缺省值从这份默认配置补齐并保存。未提供 `subtitle_builder` 时使用打包进 `videocut.subtitle_segmentation` 的 C 模块，通过 `team_adapters.build_subtitles` 传入实际宽高、方向、有效模板和扩展保护词。根目录 `subtitle_segmentation.py` 保留原有导入与独立命令兼容。
+
+未提供 D 的 `effect_builder` 时，使用 `output.styled.prepare_subtitles` 生成静态 ASS，并核对 C 已确定的分行不被改变，视频仍由 B 单次编码。旧 `output.local` 保留旧 `cut` 的兼容接口；A 的独立 SRT 烧录入口为 `python -m videocut.output.styled`。
+
+D 联调入口（需要另行提供通过修复的 D 源码，并安装 `.[effects]`；该 extra 只提供 pysubs2 依赖）：
+
+    python -m videocut.cli generate "原片.mp4" --adapters videocut.team_adapters:d_preview_adapters
+    python -m videocut.cli serve --adapters videocut.team_adapters:d_preview_adapters
+
+适配器映射 A 的字体、字号、颜色、字数、安全区、淡入字段，传给 D 的是 index/start/end/text 字典列表，秒单位保持不变。只调用 `D.render_ass`，不调用会重复编码的 `D.render`。没有显式 `template.chapters` 时传 None，不制造章节；章节坐标映射到原画幅，A 的字体和排版保持有效。正文、分行、时间（ASS 允许最多 5 ms 量化误差）、淡入、高亮数量和章节基础约定不符时，在编码前失败并写诊断。通过契约检查也不表示 D 已完成视觉验收。
 
 识别沿用 TranscriptResult(video_file, full_text, duration, chars)，逐字项 CharTimestamp(char, start, end)。C 收到的是实际剪辑映射后的结果，不重复映射。
 
-最终字幕规范化一次，保存 JSON、写出 SRT，并把同一份条目传给 D。D 的 ASS 应保留正文和起止时间，只添加样式动效。独立 ASS 的语义与时间一致性仍由 D、E 对照核验，B 不声称未经测量的视觉一致。
+最终字幕规范化一次，保存 JSON、写出 SRT，并把同一份条目传给 D。默认 C 输出的 display_text（含真实换行）是唯一正文。D 的 ASS 应保留正文和起止时间，只添加样式动效。独立 ASS 的真实视觉与语义质量仍由 D、E 对照核验。
 
-E 报告约定：checks 为列表，每项含 category、status、message。六类为字幕准确、断句与标点、同步与时间轴、视觉与动效、输出完整、速度与可靠性。状态为 passed、failed、partial、not_tested。自检运行失败不丢弃成片，另标错误。
+E 报告约定：checks 为列表，每项含 category、status，可附 message。必须恰好包含六个不重复类别：字幕准确、断句与标点、同步与时间轴、视觉与动效、输出完整、速度与可靠性。状态为 passed、failed、partial、not_tested。空报告、重复类别、未知状态或不能序列化的报告均标错误；自检运行失败不丢弃成片，不假报质量通过。
 
 ## 本机 HTTP 接口
 
@@ -83,6 +94,10 @@ E 报告约定：checks 为列表，每项含 category、status、message。六�
 | GET /files/{task_id}/video | 完成任务 | MP4，支持单区间 Range |
 | GET /files/{task_id}/srt | 完成任务 | SRT 下载 |
 | GET /files/{task_id}/checks | 完成任务 | 检查记录 |
+| GET /files/{task_id}/subtitles | 完成任务 | 唯一字幕条目 JSON，供 E 预览 |
+| GET /files/{task_id}/subtitle_report | 完成任务 | C 规则检查与统计 |
+| GET /files/{task_id}/layout_report | 完成任务 | A 排版检查 |
+| GET /files/{task_id}/effect_report | 完成任务且已生成报告 | B 对 D 的契约检查 |
 | GET /files/{task_id}/log | 失败任务 | 详细错误记录 |
 | POST /api/shutdown | 会话、当前无运行任务 | 退出工具 |
 
@@ -107,7 +122,7 @@ B 自动检查媒体结构、编码、尺寸、预期时长和基本字幕数据
 
 运行证据位于 results/b-validation/http_smoke.json；网页两次任务结果分别位于 .videocut-work/results/8cc26f95dc7741c582b193ef1750787c/ 和 .videocut-work/results/e1f17146f85041efb39cc7a3fa728410/。
 
-剩余依赖：C 的语义字幕、D 的基础动效、E 的正式页面与自检；提供对应适配器后继续联调。A 的模板和静态排版已在后续 A+B 合并中接入。新真人原片和环形互检仍待完成。
+以上为 11 月 24 日的历史验证。当前剩余依赖与后续接入结果见下节及 `B联调验收_2026-12-01.md`。
 
 ## A+B 合并验证（2026年11月26日）
 
@@ -116,3 +131,7 @@ B 自动检查媒体结构、编码、尺寸、预期时长和基本字幕数据
 - 安装包构建成功，已检查 wheel 同时包含网页、默认模板、A 的样式模块和 B 的输出模块。PyInstaller 配置也同时保留网页和模板；本次未重新构建 Windows 可执行文件。
 - 26.631125 秒合成演示片复用已有本地转写，完成 A 排版和单次视频导出；成片 26.632 秒，8 条字幕排版检查通过，音视频完整解码。禁用 Python 网络连接的检查未记录到连接尝试。
 - 本次未合并 D 分支，不代表正式动效、语义字幕或完整人工质量验收通过。
+
+## B 接入验证（2026年12月1日）
+
+C 已进入网页和命令共用主链，A/C 模板与唯一字幕时间轴完成接入。D 的字段映射、仅 ASS 调用、异常输出拦截和 B 看 D 的互检已完成；D 本身仍未通过验收。E 获得结构化字幕与报告的本机下载接口，但正式页面、自检、E 看 B 和新真人原片验收仍待相关角色完成。测试证据、复现方式与边界详见 `B联调验收_2026-12-01.md`。

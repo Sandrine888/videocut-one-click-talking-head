@@ -41,6 +41,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+effects = ["pysubs2>=1.8.0"]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -56,6 +57,9 @@ videocut = "videocut.cli:main"
 Homepage = "https://github.com/videocut/videocut"
 Documentation = "https://github.com/videocut/videocut#readme"
 Issues = "https://github.com/videocut/videocut/issues"
+
+[tool.setuptools]
+py-modules = ["subtitle_segmentation"]
 
 [tool.setuptools.packages.find]
 where = ["."]

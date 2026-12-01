@@ -32,8 +32,10 @@ def test_review_and_selected_cut_share_real_video_and_subtitle_clock(real_video,
     for result in (automatic, selected):
         assert result['applied_ids']==[1] and abs(result['output_media']['duration']-2.2)<.051
         subs=json.loads(Path(result['subtitles']).read_text('utf-8'))
-        assert subs[0]['text']=='周四' and subs[0]['start']==.8
-        assert '00:00:00,800' in Path(result['srt']).read_text('utf-8')
+        # C restores punctuation and leads speech by its configured 50 ms.
+        # The retained speech starts at .8 s after exactly one cut mapping.
+        assert subs[0]['text']=='周四。' and subs[0]['start']==.75
+        assert '00:00:00,750' in Path(result['srt']).read_text('utf-8')
     with pytest.raises(pipeline.GenerationError,match='有效的建议'):
         pipeline.generate(replace(opts,review_task=review['task_id'],selected_ids=(23,)))
 

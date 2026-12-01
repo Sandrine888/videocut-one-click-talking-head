@@ -81,7 +81,10 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
         video, srt = directory / "final.mp4", directory / "subtitles.srt"
         video.write_bytes(b"0123456789")
         srt.write_text("你好", encoding="utf-8")
-        return {"video": str(video), "srt": str(srt), "task_dir": str(directory)}
+        subtitles = directory / "subtitles.json"
+        subtitles.write_text('[{"text":"你好"}]', encoding="utf-8")
+        return {"video": str(video), "srt": str(srt), "task_dir": str(directory),
+                "subtitles": str(subtitles), "effect_report": None}
     server.manager.runner = runner
     imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
                                              headers={"X-Filename": "source.mp4"})).read())
@@ -101,6 +104,11 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
     with client.open(base + "/srt") as response:
         assert "attachment" in response.headers["Content-Disposition"]
         assert response.read().decode() == "你好"
+    with client.open(base + "/subtitles") as response:
+        assert json.loads(response.read()) == [{"text": "你好"}]
+    with pytest.raises(HTTPError) as unavailable:
+        client.open(base + "/effect_report")
+    assert unavailable.value.code == 404
     with pytest.raises(HTTPError) as error:
         client.open(Request(base + "/video", headers={"Range": "bytes=99-100"}))
     assert error.value.code == 416

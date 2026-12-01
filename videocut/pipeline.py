@@ -18,6 +18,23 @@ from .transcribe import transcribe_with_cache
 from .subtitle_style import load_template
 
 STAGES = ("识别", "字幕", "动效", "导出")
+CHECK_CATEGORIES = ("字幕准确", "断句与标点", "同步与时间轴", "视觉与动效", "输出完整", "速度与可靠性")
+
+
+def validate_quality_report(report):
+    if not isinstance(report, dict) or not isinstance(report.get("checks"), list):
+        raise ValueError("自检模块必须返回含六类 checks 的报告对象。")
+    checks = report["checks"]
+    if (len(checks) != len(CHECK_CATEGORIES)
+            or any(not isinstance(check, dict) for check in checks)
+            or {check.get("category") for check in checks} != set(CHECK_CATEGORIES)
+            or any(check.get("status") not in {"passed", "failed", "partial", "not_tested"}
+                   for check in checks)):
+        raise ValueError("自检报告必须包含六个不重复的类别与有效状态。")
+    json.dumps(report, ensure_ascii=False, allow_nan=False)
+    statuses = {check["status"] for check in checks}
+    return ("failed" if "failed" in statuses else "passed" if statuses == {"passed"}
+            else "partial" if "partial" in statuses or "passed" in statuses else "not_tested")
 
 
 def write_json(path, value):
@@ -53,7 +70,7 @@ class GenerateOptions:
 class PipelineAdapters:
     # A: () -> JSON-serializable template
     template_loader: Optional[Callable] = None
-    # C: (TranscriptResult, template) -> SubtitleSegment[]
+    # C: (TranscriptResult, template) -> SubtitleSegment[]; None uses bundled C.
     subtitle_builder: Optional[Callable] = None
     # D: (SubtitleSegment[], template, task_dir, media) -> ASS/SRT Path
     effect_builder: Optional[Callable] = None
@@ -120,8 +137,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
     stage, started, stage_started = "校验", time.monotonic(), time.monotonic()
     timings = {}
     warnings = []
-    integration = {"A": True,
-                   "C": bool(adapters.subtitle_builder),
+    integration = {"A": True, "C": True,
                    "D": bool(adapters.effect_builder), "E": bool(adapters.verifier)}
     events = []
 
@@ -237,9 +253,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         emit("字幕", "running", "正在整理字幕与时间轴。")
         if adapters.subtitle_builder:
             segments = adapters.subtitle_builder(transcript, template)
+            subtitle_report = None
         else:
-            from .output.local import create_subtitle_segments
-            segments = create_subtitle_segments(transcript.chars)
+            from .team_adapters import build_subtitles
+            segments, c_report = build_subtitles(transcript, template, media)
+            subtitle_report = task_dir / "subtitle_report.json"
+            write_json(subtitle_report, c_report)
+            hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
+                             "uncovered_chars", "empty_cue", "overlap")
+            if any(c_report["validation"]["counts"][name] for name in hard_failures):
+                raise ValueError("C 字幕存在丢字、术语拆分或时间轴错误；详情见 subtitle_report.json。")
+            if not c_report["validation"]["ok"]:
+                warnings.append("C 字幕规则检查有待复核项，详情见 subtitle_report.json；未计为质量验收通过。")
         segments = canonical_segments(segments, transcript.duration)
         srt_path = task_dir / "subtitles.srt"
         write_srt(segments, srt_path)
@@ -254,7 +279,12 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 raise ValueError("动效模块没有提供有效的 ASS 或 SRT 渲染文件。")
         else:
             from .output.styled import prepare_subtitles
-            asset, layout_report = prepare_subtitles(segments, template, task_dir, media)
+            asset, layout_report = prepare_subtitles(segments, template, task_dir, media,
+                                                     preserve_lines=not adapters.subtitle_builder)
+        if layout_report is None and (task_dir / "layout.json").is_file():
+            layout_report = task_dir / "layout.json"
+        if (task_dir / "d_contract.json").is_file():
+            warnings.append("D 适配器仅供联调，独立 PRD 验收尚未通过；契约检查不代表视觉验收。")
         missing = [name for name, connected in integration.items() if not connected]
         if missing:
             warnings.append("联调版本：" + "、".join(missing) + " 模块尚未正式接入，未通过全队成片验收。")
@@ -279,14 +309,16 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       action=('quick' if options.mode == 'quick' else 'apply' if options.auto_apply or options.review_task else 'review'),
                       task_dir=str(task_dir), video=str(final_path), srt=str(srt_path),
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
+                      subtitle_report=str(subtitle_report) if subtitle_report else None,
+                      effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,
+                      quality_status="not_tested",
                       subtitles=str(task_dir / "subtitles.json"), input_media=media,
                       output_media=output_media, trim_silence=options.trim_silence,
                       deletions=deleted, cache_hit=cache_hit, integration=integration,
                       warnings=warnings, stage_seconds=timings,
                       elapsed_seconds=round(time.monotonic() - started, 3))
         # E owns semantic/visual verification; this baseline never claims it ran.
-        checks = [{"category": name, "status": "not_tested"} for name in
-                  ("字幕准确", "断句与标点", "同步与时间轴", "视觉与动效", "输出完整", "速度与可靠性")]
+        checks = [{"category": name, "status": "not_tested"} for name in CHECK_CATEGORIES]
         checks[4].update(status="partial", message="B 已核验编码、画幅、时长与文件；独立播放和 SRT 视觉对照待 E 核验。")
         if layout_report:
             checks[3].update(status="partial", message="已检查 A 字幕的行数和估算宽度；实际画面、遮挡和动效仍待核验。")
@@ -294,9 +326,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if adapters.verifier:
             try:
                 verified_report = adapters.verifier(dict(result))
-                if not isinstance(verified_report, dict):
-                    raise ValueError("自检模块必须返回报告对象。")
-                json.dumps(verified_report, ensure_ascii=False, allow_nan=False)
+                result["quality_status"] = validate_quality_report(verified_report)
                 report = verified_report
             except Exception as exc:
                 warnings.append(f"自检模块运行失败，成片已保存，请重新自检：{exc}")

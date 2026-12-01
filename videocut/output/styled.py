@@ -26,7 +26,8 @@ def _milliseconds(parts: tuple[str, ...]) -> int:
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + fraction
 
 
-def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict) -> tuple[Path, Path]:
+def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict, *,
+                      preserve_lines: bool = False) -> tuple[Path, Path]:
     """Build ASS from B's final seconds timeline without another video encode."""
     from ..pipeline import write_json
 
@@ -35,6 +36,11 @@ def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict) -> 
             for s in segments]
     ass, checks = build_ass(cues, style, protected_terms=template.get("protected_terms", ()),
                             accent_terms=template.get("accent_terms", ()))
+    if preserve_lines:
+        for cue, check in zip(cues, checks):
+            if check["lines"] != cue.text.split("\n"):
+                check["ok"] = False
+                check["issues"].append({"code": "upstream_line_break_changed"})
     failed = [check for check in checks if not check["ok"]]
     report_path = task_dir / "layout.json"
     write_json(report_path, dict(schema_version=1, ok=not failed, style=asdict(style),

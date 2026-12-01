@@ -96,7 +96,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|srt|checks|log)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -104,7 +104,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         directory = job.get("task_dir") or result.get("task_dir")
                         file = Path(directory) / "error.log" if directory else None
                     else:
-                        file = Path(result[kind]) if job["status"] == "completed" and kind in result else None
+                        file = Path(result[kind]) if job["status"] == "completed" and result.get(kind) else None
                     if not file or not file.is_file() or not file.resolve().is_relative_to(root):
                         raise KeyError("该结果尚不可用。")
                     self.send_file(file, download=kind != "video")
