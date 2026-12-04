@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -79,6 +80,15 @@ def read_srt(path):
 
 def _flat(text):
     return "".join(str(text).split())
+
+
+def _num(value):
+    """坏数据不该让整份报告崩掉：转不成有限数字就返回 None。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _style_of(result):
@@ -167,25 +177,28 @@ def _check_timeline(result, srt_cues, segments):
     if len(srt_cues) != len(segments):
         problems.append("条数不一致，时间轴无法逐条对照")
     for position, (cue, segment) in enumerate(zip(srt_cues, segments), start=1):
-        if abs(cue["start"] - float(segment.get("start", 0))) > TIME_TOLERANCE \
-                or abs(cue["end"] - float(segment.get("end", 0))) > TIME_TOLERANCE:
+        start, end = _num(segment.get("start")), _num(segment.get("end"))
+        if start is None or end is None:
+            problems.append(f"第 {position} 条缺少可用的开始/结束时间")
+            continue
+        if abs(cue["start"] - start) > TIME_TOLERANCE or abs(cue["end"] - end) > TIME_TOLERANCE:
             problems.append(f"第 {position} 条时间与清单不一致")
 
     previous_end = None
     for position, segment in enumerate(segments, start=1):
-        start, end = float(segment.get("start", 0)), float(segment.get("end", 0))
+        start, end = _num(segment.get("start")), _num(segment.get("end"))
+        if start is None or end is None:
+            continue
         if end <= start:
             problems.append(f"第 {position} 条结束时间不晚于开始时间")
         if previous_end is not None and start < previous_end - TIME_TOLERANCE:
             problems.append(f"第 {position} 条与上一条重叠")
-        previous_end = max(previous_end or 0, end)
+        previous_end = max(previous_end if previous_end is not None else 0.0, end)
 
-    media = result.get("output_media") or {}
-    duration = media.get("duration")
-    if duration and segments:
-        last = float(segments[-1].get("end", 0))
-        if last > float(duration) + 0.05:
-            problems.append(f"最后一条结束于 {last:.2f}s，超过成片时长 {float(duration):.2f}s")
+    duration = _num((result.get("output_media") or {}).get("duration"))
+    last = _num(segments[-1].get("end")) if segments else None
+    if duration is not None and last is not None and last > duration + 0.05:
+        problems.append(f"最后一条结束于 {last:.2f}s，超过成片时长 {duration:.2f}s")
 
     if problems:
         return _check("同步与时间轴", "failed", "时间轴存在错位或重叠。", problems)
@@ -199,12 +212,12 @@ def _check_visual(result, style, layout_report):
     details = []
     status = "passed"
 
-    fade = style.get("fade_in_ms")
+    fade = _num(style.get("fade_in_ms"))
     if fade is None:
         details.append("没有排版报告，淡入时长无法核对")
         status = "partial"
-    elif not 80 <= float(fade) <= 150:
-        details.append(f"淡入 {fade} 毫秒，不在 80~150 区间")
+    elif not 80 <= fade <= 150:
+        details.append(f"淡入 {fade:g} 毫秒，不在 80~150 区间")
         status = "failed"
 
     if isinstance(layout_report, dict) and layout_report.get("ok") is False:
@@ -247,9 +260,10 @@ def _check_output(result):
     if output_media.get("width") != input_media.get("width") \
             or output_media.get("height") != input_media.get("height"):
         problems.append("画幅与原片不一致")
-    if input_media.get("duration") and output_media.get("duration"):
-        tolerance = max(1.0 / (output_media.get("fps") or 30), 0.05) + 0.001
-        if abs(float(output_media["duration"]) - float(input_media["duration"])) > tolerance:
+    out_duration, in_duration = _num(output_media.get("duration")), _num(input_media.get("duration"))
+    if out_duration is not None and in_duration is not None:
+        tolerance = max(1.0 / (_num(output_media.get("fps")) or 30), 0.05) + 0.001
+        if abs(out_duration - in_duration) > tolerance:
             problems.append("时长与原片不一致")
 
     if problems:
@@ -259,16 +273,15 @@ def _check_output(result):
 
 
 def _check_speed(result):
-    elapsed = result.get("elapsed_seconds")
-    media = result.get("output_media") or {}
-    duration = media.get("duration")
+    elapsed = _num(result.get("elapsed_seconds"))
+    duration = _num((result.get("output_media") or {}).get("duration"))
     warnings = result.get("warnings") or []
     details = [str(item) for item in warnings]
 
     if not elapsed or not duration:
         return _check("速度与可靠性", "not_tested", "缺少耗时或时长记录，无法判断处理速度。")
-    ratio = float(elapsed) / float(duration)
-    message = f"处理 {float(duration):.1f} 秒片子用了 {float(elapsed):.1f} 秒，约 {ratio:.1f} 倍时长"
+    ratio = elapsed / duration
+    message = f"处理 {duration:.1f} 秒片子用了 {elapsed:.1f} 秒，约 {ratio:.1f} 倍时长"
     if ratio <= 4:
         status = "passed"
     elif ratio <= 8:
