@@ -336,3 +336,128 @@ def test_missing_ffmpeg_decode_is_not_tested(tmp_path, monkeypatch):
     decode = item(by_category(report, "输出完整"), "整片可解码")
     assert decode["status"] == "not_tested"
     assert "找不到 ffmpeg" in decode["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# 8. 第二份复验报告的 4 条阻塞 + 4 条补充
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "millis, expected",
+    [("000", 0.0), ("001", 0.001), ("005", 0.005), ("029", 0.029),
+     ("030", 0.03), ("050", 0.05), ("100", 0.1)],
+)
+def test_srt_millis_keep_leading_zeros(tmp_path, millis, expected):
+    srt = f"1\n00:00:01,{millis} --> 00:00:02,{millis}\n一句话。\n"
+    path = tmp_path / "a.srt"
+    path.write_text(srt, encoding="utf-8")
+    entries = V.read_srt(path)
+    assert entries[0]["start"] == pytest.approx(1 + expected, abs=1e-9)
+    assert entries[0]["end"] == pytest.approx(2 + expected, abs=1e-9)
+
+
+def test_real_manifest_with_millis_no_longer_misjudged(tmp_path, patched):
+    """报告里的真实反例：,005 与 ,030 曾让四份真实产物被判时间轴失败。"""
+    srt = ("1\n00:00:00,005 --> 00:00:15,030\n第一句话。\n\n"
+           "2\n00:00:15,050 --> 00:00:20,100\n第二句话。\n")
+    manifest = [
+        {"index": 1, "start": 0.005, "end": 15.030, "text": "第一句话。"},
+        {"index": 2, "start": 15.050, "end": 20.100, "text": "第二句话。"},
+    ]
+    report = V.verify(make_task(tmp_path, counts={}, srt_text=srt, manifest=manifest))
+    timeline = by_category(report, "同步与时间轴")
+    assert item(timeline, "SRT 与清单时间")["status"] == "passed"
+    assert item(timeline, "时间轴顺序")["status"] == "passed"
+
+
+def test_a_style_is_real_subtitlestyle_instance():
+    style = V._a_style_for({"width": 720, "height": 1280})
+    assert style is not None
+    assert hasattr(style, "max_lines") and hasattr(style, "max_chars")
+    bad, error = V._a_layout_recheck(MANIFEST, style)
+    assert error is None
+    assert isinstance(bad, list)
+
+
+def test_dict_style_is_rejected_instead_of_crashing():
+    bad, error = V._a_layout_recheck(MANIFEST, {"max_chars": 16})
+    assert bad is None
+    assert "不是 A 的 SubtitleStyle 实例" in error
+
+
+def test_missing_layout_still_rechecks_with_a_real_style(tmp_path, patched):
+    """没有 layout.json 时也要能用 A 的真 SubtitleStyle 复核（原来是 dict 崩掉）。"""
+    result = make_task(tmp_path, layout=None, counts={})
+    report = V.verify(result)
+    layout_item = item(by_category(report, "断句与标点"), "A 的排版复核")
+    assert layout_item["status"] == "passed"
+    assert "已按 A 的规则重算" in layout_item["detail"]
+
+
+def test_no_media_size_marks_layout_untested(tmp_path, monkeypatch):
+    result = make_task(tmp_path, layout=None, counts={})
+    blind = dict(GOOD_INPUT)
+    blind.pop("width")
+    blind.pop("height")
+    result["input_media"] = {key: value for key, value in result["input_media"].items()
+                             if key not in ("width", "height")}
+    monkeypatch.setattr(V, "_probe_media", lambda path: (dict(blind, path=str(path)), None))
+    monkeypatch.setattr(V, "_decode_media", lambda path, duration: ("passed", "整片解码无错误"))
+    report = V.verify(result)
+    layout_item = item(by_category(report, "断句与标点"), "A 的排版复核")
+    assert layout_item["status"] == "not_tested"
+    assert "没有可用的排版样式" in layout_item["detail"]
+
+
+def test_srt_delivery_mismatch_fails_output_completeness(tmp_path, patched):
+    """SRT 与清单时间差 0.1 秒：字幕准确可能仍通过，但"输出完整"必须失败。"""
+    manifest = [dict(MANIFEST[0], start=0.6, end=2.1), dict(MANIFEST[1])]
+    report = V.verify(make_task(tmp_path, counts={}, manifest=manifest))
+    output = by_category(report, "输出完整")
+    srt_item = item(output, "SRT 可交付")
+    assert srt_item["status"] == "failed"
+    assert "起止时间" in srt_item["detail"]
+    assert output["status"] == "failed"
+
+
+def test_negative_start_fails_timeline(tmp_path, patched):
+    manifest = [dict(MANIFEST[0], start=-0.5), dict(MANIFEST[1])]
+    report = V.verify(make_task(tmp_path, counts={}, manifest=manifest))
+    order = item(by_category(report, "同步与时间轴"), "时间轴顺序")
+    assert order["status"] == "failed"
+    assert "为负" in order["detail"]
+
+
+def test_incomplete_c_counts_are_not_treated_as_zero(tmp_path, patched):
+    task = make_task(tmp_path, counts=None)
+    (tmp_path / "task" / "subtitle_report.json").write_text(
+        json.dumps({"validation": {"counts": {"reading_speed_over": 0}, "ok": True}}),
+        encoding="utf-8")
+    task["subtitle_report"] = str(tmp_path / "task" / "subtitle_report.json")
+    report = V.verify(task)
+    segmentation = by_category(report, "断句与标点")
+    assert item(segmentation, "C 的规则报告")["status"] == "partial"
+    assert item(segmentation, "硬错误计数")["status"] == "not_tested"
+    assert "缺失字段不当 0 处理" in item(segmentation, "C 的规则报告")["detail"]
+
+
+def test_summary_never_counts_untested_as_passed(tmp_path, patched, monkeypatch):
+    def make_untested(category):
+        return lambda result, ctx: V._category(category, [V._item("证据", "not_tested", "没有核对")])
+
+    for name, category in zip(
+            ("_check_subtitles", "_check_segmentation", "_check_timeline",
+             "_check_visual", "_check_output", "_check_speed"), CHECK_CATEGORIES):
+        monkeypatch.setattr(V, name, make_untested(category))
+    report = V.verify(make_task(tmp_path, counts={}))
+    assert all(check["status"] == "not_tested" for check in report["checks"])
+    assert "6 类中 0 类通过" in report["summary"]
+    assert "6 类未测" in report["summary"]
+
+
+def test_speed_ratio_is_record_only(tmp_path, patched):
+    result = make_task(tmp_path, counts={})
+    result["elapsed_seconds"] = 1000.0
+    report = V.verify(result)
+    ratio = item(by_category(report, "速度与可靠性"), "单次耗时倍数")
+    assert ratio["status"] == "passed"
+    assert "只记录" in ratio["detail"]

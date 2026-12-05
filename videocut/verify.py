@@ -131,8 +131,11 @@ _TIME_RE = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
 
 def _stamp(parts):
-    hours, minutes, seconds, millis = (int(part) for part in parts)
-    return hours * 3600 + minutes * 60 + seconds + int(str(millis).ljust(3, "0")[:3]) / 1000.0
+    """秒数化 SRT 时间；毫秒必须按字符串补齐，否则 005 会被读成 0.5 秒。"""
+    hours, minutes, seconds = (int(part) for part in parts[:3])
+    millis = str(parts[3]) if len(parts) > 3 else "0"
+    millis = (millis + "00")[:3]
+    return hours * 3600 + minutes * 60 + seconds + int(millis) / 1000.0
 
 
 def read_srt(path):
@@ -255,6 +258,8 @@ def _collect(result):
         style = dict(layout["style"])
     if style is None:
         style = _default_style(input_info or output_info)
+    # A 的 check_layout 要的是 SubtitleStyle 实例，不能拿 JSON 字典糊弄。
+    a_style = _a_style_for(input_info or output_info)
 
     return {
         "task_dir": task_dir,
@@ -271,7 +276,25 @@ def _collect(result):
         "output_info": output_info,
         "output_error": output_error,
         "style": style,
+        "a_style": a_style,
     }
+
+
+def _a_style_for(media):
+    """按 A 的 load_style 造一个真正的 SubtitleStyle 实例（不是 dict）。"""
+    if not media:
+        return None
+    width, height = _num(media.get("width")), _num(media.get("height"))
+    if not (width and height):
+        return None
+    try:
+        from .subtitle_style import load_style
+    except Exception:  # noqa: BLE001 - A 的模块不可用时退回"未测"
+        return None
+    try:
+        return load_style(int(width), int(height))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _default_style(media):
@@ -295,6 +318,8 @@ def _a_layout_recheck(entries_or_manifest, style):
     """用 A 的 check_layout 复核行数与字数；返回 (bad_cues, error)。"""
     if not style:
         return None, "没有可用的排版样式，A 的复核未执行"
+    if not hasattr(style, "max_lines") or not hasattr(style, "max_chars"):
+        return None, f"排版样式不是 A 的 SubtitleStyle 实例（{type(style).__name__}），复核未执行"
     try:
         from .subtitle_style import SubtitleCue, check_layout
     except Exception as exc:  # noqa: BLE001 - 相对导入失败也要记明原因
@@ -362,19 +387,39 @@ def _check_subtitles(result, ctx):
 def _check_segmentation(result, ctx):
     items = []
     report = ctx["c_report"]
-    counts = {}
+    expected = HARD_COUNT_CODES + SOFT_COUNT_CODES
+    counts, missing, invalid = {}, [], []
     if report:
         validation = report.get("validation") if isinstance(report.get("validation"), dict) else {}
         raw = validation.get("counts") if isinstance(validation.get("counts"), dict) else {}
-        counts = {key: int(_num(value) or 0) for key, value in raw.items()}
-        items.append(_item("C 的规则报告", "passed",
-                           f"读到 subtitle_report.json 的 {len(counts)} 项计数"))
+        for code in expected:
+            if code not in raw:
+                missing.append(code)
+                continue
+            value = _num(raw.get(code))
+            if value is None or value < 0 or int(value) != value:
+                invalid.append(code)
+                continue
+            counts[code] = int(value)
+        if missing or invalid:
+            reasons = []
+            if missing:
+                names = "、".join(COUNT_LABELS.get(code, code) for code in missing[:4])
+                reasons.append(f"缺 {names} 等 {len(missing)} 项计数")
+            if invalid:
+                names = "、".join(COUNT_LABELS.get(code, code) for code in invalid[:4])
+                reasons.append(f"这些计数不是非负整数：{names}")
+            items.append(_item("C 的规则报告", "partial",
+                               "；".join(reasons) + "（缺失字段不当 0 处理）"))
+        else:
+            items.append(_item("C 的规则报告", "passed",
+                               f"读到 subtitle_report.json 的 {len(counts)} 项计数，键齐全"))
     else:
         items.append(_item("C 的规则报告", "not_tested", "没有 subtitle_report.json，C 的规则未复核"))
 
-    if counts:
-        hard = {code: counts.get(code, 0) for code in HARD_COUNT_CODES if counts.get(code)}
-        soft = {code: counts.get(code, 0) for code in SOFT_COUNT_CODES if counts.get(code)}
+    if counts and not missing and not invalid:
+        hard = {code: counts[code] for code in HARD_COUNT_CODES if counts.get(code)}
+        soft = {code: counts[code] for code in SOFT_COUNT_CODES if counts.get(code)}
         if hard:
             detail = "、".join(f"{COUNT_LABELS.get(code, code)} {value} 处"
                               for code, value in hard.items())
@@ -388,8 +433,8 @@ def _check_segmentation(result, ctx):
         else:
             items.append(_item("待复核计数", "passed", "缺标点、超行、超字数、语速、停留时长均为 0"))
     else:
-        items.append(_item("硬错误计数", "not_tested", "缺 C 的报告，未核对"))
-        items.append(_item("待复核计数", "not_tested", "缺 C 的报告，未核对"))
+        items.append(_item("硬错误计数", "not_tested", "C 的报告不完整，未核对"))
+        items.append(_item("待复核计数", "not_tested", "C 的报告不完整，未核对"))
 
     layout = ctx["layout"]
     bad = None
@@ -406,7 +451,7 @@ def _check_segmentation(result, ctx):
             items.append(_item("A 的排版复核", "passed",
                                f"layout.json 的 {layout.get('cue_count') or 0} 条均在行数/字数限制内"))
     else:
-        bad, error = _a_layout_recheck(ctx["manifest"] or ctx["srt_entries"], ctx["style"])
+        bad, error = _a_layout_recheck(ctx["manifest"] or ctx["srt_entries"], ctx["a_style"])
         if bad is None:
             items.append(_item("A 的排版复核", "not_tested", error or "没有 A 的排版结果"))
         elif bad:
@@ -453,6 +498,8 @@ def _check_timeline(result, ctx):
                 continue
             if end <= start:
                 order_problems.append(f"第 {position} 条结束不晚于开始")
+            if start < 0:
+                order_problems.append(f"第 {position} 条开始时间为负（{start:.3f}s）")
             if previous_end is not None and start < previous_end - TIME_TOLERANCE:
                 order_problems.append(f"第 {position} 条与上一条重叠")
             previous_end = end
@@ -598,11 +645,35 @@ def _check_output(result, ctx):
     items.append(_item("整片可解码", status, detail))
 
     if ctx["srt_entries"] and ctx["manifest"]:
-        items.append(_item("SRT 可交付", "passed",
-                           f"{len(ctx['srt_entries'])} 条可解析并与清单条数一致"))
+        problems = _srt_delivery_problems(ctx["srt_entries"], ctx["manifest"])
+        if problems:
+            items.append(_item("SRT 可交付", "failed", "；".join(problems[:4])))
+        else:
+            items.append(_item("SRT 可交付", "passed",
+                               f"{len(ctx['srt_entries'])} 条可解析，条数、文本与起止时间都与清单一致"))
     else:
         items.append(_item("SRT 可交付", "failed", ctx["srt_error"] or "SRT 与清单无法对齐"))
     return _category("输出完整", items)
+
+
+def _srt_delivery_problems(entries, manifest):
+    """交付用的一致性比对：条数、文本、起止时间任一不一致都要报出来。"""
+    problems = []
+    if len(entries) != len(manifest):
+        problems.append(f"条数不一致：SRT {len(entries)} 条、清单 {len(manifest)} 条")
+    for left, right in zip(entries, manifest):
+        label = left["index"]
+        if "".join(str(left["text"]).split()) != "".join(str(right.get("text") or "").split()):
+            problems.append(f"第 {label} 条文本与清单不同")
+        start, end = _num(right.get("start")), _num(right.get("end"))
+        if start is None or end is None:
+            problems.append(f"第 {label} 条清单缺时间")
+        elif (abs(left["start"] - start) > TIME_TOLERANCE
+              or abs(left["end"] - end) > TIME_TOLERANCE):
+            problems.append(f"第 {label} 条起止时间与清单差超过 {TIME_TOLERANCE}s")
+        if len(problems) >= 8:
+            break
+    return problems
 
 
 def _check_speed(result, ctx):
@@ -631,9 +702,9 @@ def _check_speed(result, ctx):
     duration = _num((ctx["output_info"] or {}).get("duration"))
     if elapsed is not None and duration:
         ratio = elapsed / duration
-        items.append(_item("单次耗时倍数", "passed" if ratio <= 2 else "partial",
+        items.append(_item("单次耗时倍数", "passed",
                            f"{elapsed:.1f}s ÷ {duration:.1f}s ≈ {ratio:.2f} 倍"
-                           + ("" if ratio <= 2 else "，比成片长，属提醒项")))
+                           "（只记录，主流程目前没有约定耗时阈值）"))
     else:
         items.append(_item("单次耗时倍数", "not_tested", "缺成片时长，无法算倍数"))
 
@@ -665,6 +736,8 @@ def verify(result):
     ]
     failed = [check["category"] for check in checks if check["status"] == "failed"]
     partial = [check["category"] for check in checks if check["status"] == "partial"]
+    untested = [check["category"] for check in checks if check["status"] == "not_tested"]
+    passed = [check["category"] for check in checks if check["status"] == "passed"]
     report = {
         "schema_version": 2,
         "owner": "E 自检（videocut/verify.py）",
@@ -674,9 +747,10 @@ def verify(result):
         "checks": checks,
     }
     report["summary"] = (
-        f"{len(checks)} 类中 {len(checks) - len(failed) - len(partial)} 类通过"
+        f"{len(checks)} 类中 {len(passed)} 类通过"
         + (f"，{len(partial)} 类部分完成" if partial else "")
         + (f"，{len(failed)} 类未通过" if failed else "")
+        + (f"，{len(untested)} 类未测" if untested else "")
         + "；只有真正核对过的证据才计通过，未做人工核验的项目仍标未测。"
     )
     report["evidence"] = {
