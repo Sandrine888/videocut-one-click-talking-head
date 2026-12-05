@@ -310,3 +310,29 @@ def test_missing_video_fails(tmp_path, patched):
     Path(result["video"]).unlink()
     report = V.verify(result)
     assert by_category(report, "输出完整")["status"] == "failed"
+
+
+# --------------------------------------------------------------------------- #
+# 7. 机器上没有 FFmpeg：只能记"未测"，不能诬告文件损坏
+# --------------------------------------------------------------------------- #
+def test_missing_ffprobe_is_not_tested_not_failed(tmp_path, monkeypatch):
+    result = make_task(tmp_path, counts={})
+    monkeypatch.setattr(V.shutil, "which", lambda name: None)
+    report = V.verify(result)
+    output = by_category(report, "输出完整")
+    assert output["status"] == "partial"          # 有未核项，但不是"文件坏了"
+    probe = item(output, "重新探测成片")
+    assert probe["status"] == "not_tested"
+    assert "找不到 ffprobe" in probe["detail"]
+    assert item(output, "整片可解码")["status"] == "not_tested"
+    assert "损坏" not in output["message"]
+
+
+def test_missing_ffmpeg_decode_is_not_tested(tmp_path, monkeypatch):
+    result = make_task(tmp_path, counts={})
+    monkeypatch.setattr(V, "_probe_media", fake_media())
+    monkeypatch.setattr(V.shutil, "which", lambda name: None)
+    report = V.verify(result)
+    decode = item(by_category(report, "输出完整"), "整片可解码")
+    assert decode["status"] == "not_tested"
+    assert "找不到 ffmpeg" in decode["detail"]

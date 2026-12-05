@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 import subprocess
 from dataclasses import asdict
 from datetime import datetime
@@ -122,6 +123,10 @@ def _category(name, items):
 # --------------------------------------------------------------------------- #
 # SRT 与媒体
 # --------------------------------------------------------------------------- #
+# 机器上没有 FFmpeg 时，"核对不了"不能谎报成"文件坏了"。
+MISSING_FFPROBE = "本机找不到 ffprobe（FFmpeg 未安装或不在 PATH），未能核对成片"
+MISSING_FFMPEG = "本机找不到 ffmpeg（FFmpeg 未安装或不在 PATH），未能整片解码"
+
 _TIME_RE = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
 
@@ -158,6 +163,8 @@ def read_srt(path):
 
 def _probe_media(path):
     """重新探测真实文件；返回 (info, error)，供应方可用测试替身。"""
+    if shutil.which("ffprobe") is None:
+        return None, MISSING_FFPROBE
     try:
         return inspect_media(str(path), require_audio=True), None
     except MediaError as exc:
@@ -168,6 +175,8 @@ def _probe_media(path):
 
 def _decode_media(path, duration):
     """完整解码成片，坏文件在这里暴露；返回 (status, detail)。"""
+    if shutil.which("ffmpeg") is None:
+        return "not_tested", MISSING_FFMPEG
     timeout = 120 if (duration or 0) < 60 else min(600, int((duration or 0) * 3))
     try:
         result = run_process([tool("ffmpeg"), "-v", "error", "-xerror", "-i", str(path),
@@ -532,11 +541,19 @@ def _check_output(result, ctx):
 
     info, error = ctx["output_info"], ctx["output_error"]
     if info is None:
-        items.append(_item("重新探测成片", "failed", error or "无法读取成片"))
-        items.append(_item("编码与音频", "not_tested", "成片无法探测"))
-        items.append(_item("画幅一致", "not_tested", "成片无法探测"))
-        items.append(_item("时长与删段一致", "not_tested", "成片无法探测"))
-        items.append(_item("整片可解码", "failed", error or "成片无法解码"))
+        # 缺工具 ≠ 文件坏：缺工具时只能记"未测"，真探测失败才算"未通过"。
+        unavailable = error == MISSING_FFPROBE
+        items.append(_item("重新探测成片", "not_tested" if unavailable else "failed",
+                           error or "无法读取成片"))
+        reason = "缺 ffprobe，未核对" if unavailable else "成片无法探测"
+        items.append(_item("编码与音频", "not_tested", reason))
+        items.append(_item("画幅一致", "not_tested", reason))
+        items.append(_item("时长与删段一致", "not_tested", reason))
+        if video and video.is_file():
+            status, detail = _decode_media(video, None)
+        else:
+            status, detail = "not_tested", "成片缺失，未解码"
+        items.append(_item("整片可解码", status, detail))
         return _category("输出完整", items)
 
     items.append(_item("重新探测成片", "passed",
