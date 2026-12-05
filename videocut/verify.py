@@ -6,6 +6,12 @@
 
 本模块只读任务目录里已经落盘的文件，不重新转写、不重新渲染，
 因此可以随时对历史任务重跑一遍自检。
+
+判定口径（不自造阈值）：
+- 行数/字数：直接调用 A 的 ``subtitle_style.check_layout``，并读 A 的 ``layout.json``；
+- 断句/标点/行数/语速：以 C 的 ``subtitle_report.json`` 的 ``validation.counts`` 为准；
+- 淡入 80~150 毫秒、H.264＋AAC、画幅与时长不变：出自分工说明与 PRD 原文；
+- 速度与可靠性：验收标准只要求"换片可重复跑"，不设速度阈值，本模块只记录实测值。
 """
 
 from __future__ import annotations
@@ -17,9 +23,23 @@ from pathlib import Path
 
 CHECK_CATEGORIES = ("字幕准确", "断句与标点", "同步与时间轴", "视觉与动效", "输出完整", "速度与可靠性")
 
-SENTENCE_END = "。！？!?…；;：:"
-OPENERS = ("呃", "嗯", "啊", "那个", "然后", "就是")
 TIME_TOLERANCE = 0.002
+# C 的 validation.counts 里属于"共同参数"硬指标的键（每行字数、两行上限、9 字/秒）。
+PUNCT_HARD_COUNTS = ("missing_punctuation", "too_many_lines", "line_over_limit", "reading_speed_over")
+# C 的 counts 键的中文说明，写进报告详情方便人看。
+COUNT_LABELS = {
+    "protected_term_split": "术语被拆开",
+    "number_unit_split": "数字与单位被拆开",
+    "abbreviation_split": "英文缩写被拆开",
+    "missing_punctuation": "缺句末标点",
+    "too_many_lines": "超过两行",
+    "line_over_limit": "单行超字数",
+    "reading_speed_over": "语速超过 9 字/秒",
+    "overlap": "字幕时间重叠",
+    "duration_over": "单条时长过长",
+    "uncovered_chars": "有字未被字幕覆盖",
+    "empty_cue": "空字幕",
+}
 
 _TIMECODE = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
 _ARROW = "-->"
@@ -92,16 +112,10 @@ def _num(value):
 
 
 def _style_of(result):
-    """A 的排版报告里的 style；没有就退回 PRD 默认值。"""
+    """A 的排版报告里的 style；没有就返回 None（交给 A 的 load_style 复核）。"""
     report = _read_json(result.get("layout_report"))
     style = (report or {}).get("style") if isinstance(report, dict) else None
-    media = result.get("output_media") or result.get("input_media") or {}
-    portrait = (media.get("height") or 0) >= (media.get("width") or 0)
-    return {
-        "max_chars": int((style or {}).get("max_chars") or (16 if portrait else 22)),
-        "max_lines": int((style or {}).get("max_lines") or 2),
-        "fade_in_ms": (style or {}).get("fade_in_ms"),
-    }, report
+    return style if isinstance(style, dict) else None
 
 
 def _check(category, status, message, details=()):
@@ -133,40 +147,86 @@ def _check_text(result, srt_cues, segments):
                   f"{len(srt_cues)} 条字幕的文本与清单逐条一致。")
 
 
-def _check_segmentation(result, srt_cues, segments, style):
-    cues = segments or [{"text": cue["text"]} for cue in srt_cues]
-    if not cues:
-        return _check("断句与标点", "not_tested", "没有字幕，无法检查断句与标点。")
-
-    no_end, too_long, opener = [], [], []
-    for position, cue in enumerate(cues, start=1):
-        text = str(cue.get("text", "")).strip()
-        if not text:
+def _a_layout_issues(segments, media):
+    """调用 A 的 check_layout 复核行数与字数（分工说明要求直接用 A 的规则）。"""
+    width = int((media or {}).get("width") or 0)
+    height = int((media or {}).get("height") or 0)
+    if not width or not height:
+        return None
+    try:
+        from .subtitle_style import SubtitleCue, check_layout, load_style
+    except Exception:  # A 的模块缺失时只能报告"无法核对"
+        return None
+    style = load_style(width, height)
+    issues = []
+    for position, segment in enumerate(segments or [], start=1):
+        lines = tuple(line.strip() for line in str(segment.get("text", "")).splitlines() if line.strip())
+        if not lines:
             continue
-        if text[-1] not in SENTENCE_END:
-            no_end.append(position)
-        lines = [line for line in text.split("\n") if line.strip()]
-        if len(lines) > style["max_lines"] or any(len(line) > style["max_chars"] for line in lines):
-            too_long.append(f"第 {position} 条 {len(lines)} 行 / 最长 "
-                            f"{max((len(line) for line in lines), default=0)} 字")
-        if text.startswith(OPENERS):
-            opener.append(position)
+        cue = SubtitleCue(cue_id=str(segment.get("index", position)), start_ms=0, end_ms=0,
+                          text="\n".join(lines))
+        for issue in check_layout(cue, lines, style).get("issues", []):
+            if issue.get("code") == "too_many_lines":
+                issues.append(f"第 {position} 条 {issue.get('actual')} 行，超过 A 的 "
+                              f"{issue.get('limit')} 行上限")
+            else:
+                issues.append(f"第 {position} 条第 {issue.get('line')} 行 A 判定 "
+                              f"{issue.get('code')}（{issue.get('actual')} > {issue.get('limit')}）")
+    return issues
 
-    ratio = len(no_end) / max(len(cues), 1)
-    if too_long:
-        return _check("断句与标点", "failed",
-                      f"有 {len(too_long)} 条字幕超出每行 {style['max_chars']} 字或超过 "
-                      f"{style['max_lines']} 行。", too_long + [f"缺句末标点 {len(no_end)} 条"])
-    if ratio >= 0.8:
-        return _check("断句与标点", "failed",
-                      f"{len(no_end)}/{len(cues)} 条字幕没有句末标点，读起来像流水账。",
-                      [f"第 {position} 条" for position in no_end])
-    if no_end or opener:
-        return _check("断句与标点", "partial",
-                      f"缺句末标点 {len(no_end)} 条，语气词开头 {len(opener)} 条。",
-                      [f"第 {position} 条" for position in no_end[:3]])
-    return _check("断句与标点", "passed",
-                  f"{len(cues)} 条字幕都有句末标点，行数与字数在上限内。")
+
+def _check_segmentation(result, segments):
+    """断句与标点：C 的报告是标点/行数/语速的依据，A 的报告是渲染时排版的依据。"""
+    details = []
+    c_report = _read_json(result.get("subtitle_report"))
+    validation = c_report.get("validation") if isinstance(c_report, dict) else None
+    counts = (validation or {}).get("counts") or {}
+    layout = _read_json(result.get("layout_report"))
+
+    c_status = None
+    if counts:
+        hard = [f"{COUNT_LABELS.get(name, name)} {counts[name]} 处"
+                for name in PUNCT_HARD_COUNTS if counts.get(name)]
+        soft = [f"{COUNT_LABELS.get(name, name)} {value} 处"
+                for name, value in counts.items() if value and name not in PUNCT_HARD_COUNTS]
+        c_status = "failed" if hard else ("partial" if soft else "passed")
+        details.extend(hard + soft)
+        if c_status == "passed":
+            details.insert(0, "C 的字幕规则检查全部为 0（行数、字数、标点、语速、术语完整性）。")
+    else:
+        details.append("没有 C 的 subtitle_report.json，这一项只按 A 的排版规则核对。")
+
+    a_status = None
+    if isinstance(layout, dict) and layout.get("ok") is not None:
+        failed_cues = layout.get("failed_cues") or 0
+        if failed_cues:
+            a_status = "failed"
+            details.append(f"A 排版复核：{layout.get('cue_count')} 条中 {failed_cues} 条超出排版限制。")
+        elif layout.get("ok"):
+            a_status = "passed"
+        else:
+            a_status = "partial"
+            details.append("A 的 layout.json 标记未通过，但没有给出越界条数。")
+    else:
+        a_issues = _a_layout_issues(segments, result.get("output_media") or result.get("input_media"))
+        if a_issues is not None:
+            a_status = "failed" if a_issues else "passed"
+            if a_issues:
+                details.extend(a_issues[:3])
+                details.append(f"按 A 的 check_layout 复核出 {len(a_issues)} 处越界。")
+
+    statuses = [item for item in (c_status, a_status) if item]
+    if not statuses:
+        return _check("断句与标点", "not_tested",
+                      "读不到 C 的字幕报告，也读不到 A 的排版报告，无法按规则核对。")
+    status = "failed" if "failed" in statuses else ("partial" if "partial" in statuses else "passed")
+    if c_status is None and status == "passed":
+        status = "partial"
+        details.append("标点没有 C 的报告可核，本项不计为通过。")
+    message = {"passed": "C 的断句标点检查与 A 的排版复核都通过。",
+               "partial": "硬指标通过，但 C 的报告缺失或仍有待复核项。",
+               "failed": "断句、标点或排版有不符合共同参数的项。"}[status]
+    return _check("断句与标点", status, message, details)
 
 
 def _check_timeline(result, srt_cues, segments):
@@ -206,22 +266,35 @@ def _check_timeline(result, srt_cues, segments):
                   f"{len(srt_cues)} 条字幕时间与清单一致，无重叠、无越界。")
 
 
-def _check_visual(result, style, layout_report):
+def _a_fade_default(result):
+    """没有 A 的排版报告时，用 A 的 load_style 取默认淡入时长。"""
+    media = result.get("output_media") or result.get("input_media") or {}
+    width, height = int(media.get("width") or 0), int(media.get("height") or 0)
+    if not width or not height:
+        return None
+    try:
+        from .subtitle_style import load_style
+
+        return float(load_style(width, height).fade_in_ms)
+    except Exception:
+        return None
+
+
+def _check_visual(result, style):
+    """视觉与动效：淡入 80~150 毫秒（分工说明共同参数）＋ D 的动效报告。"""
     integration = result.get("integration") or {}
     effect_report = _read_json(result.get("effect_report"))
     details = []
     status = "passed"
 
-    fade = _num(style.get("fade_in_ms"))
+    fade = _num((style or {}).get("fade_in_ms"))
     if fade is None:
-        details.append("没有排版报告，淡入时长无法核对")
+        fade = _a_fade_default(result)
+    if fade is None:
+        details.append("读不到 A 的 style，淡入时长无法核对")
         status = "partial"
     elif not 80 <= fade <= 150:
         details.append(f"淡入 {fade:g} 毫秒，不在 80~150 区间")
-        status = "failed"
-
-    if isinstance(layout_report, dict) and layout_report.get("ok") is False:
-        details.append(f"A 的排版检查未通过：{layout_report.get('failed_cues')} 条越界")
         status = "failed"
 
     if not integration.get("D"):
@@ -273,31 +346,25 @@ def _check_output(result):
 
 
 def _check_speed(result):
+    """速度与可靠性：只记录实测，不自设倍率阈值（分工说明没有给速度标准）。"""
     elapsed = _num(result.get("elapsed_seconds"))
     duration = _num((result.get("output_media") or {}).get("duration"))
-    warnings = result.get("warnings") or []
-    details = [str(item) for item in warnings]
+    stages = result.get("stage_seconds") or {}
+    warnings = [str(item) for item in (result.get("warnings") or [])]
+    details = [f"{name} {_num(value):.2f} 秒" for name, value in stages.items() if _num(value) is not None]
+    details.extend(warnings)
 
     if not elapsed or not duration:
-        return _check("速度与可靠性", "not_tested", "缺少耗时或时长记录，无法判断处理速度。")
+        return _check("速度与可靠性", "not_tested", "缺少耗时或时长记录，拿不到实测数据。")
+
     ratio = elapsed / duration
-    message = f"处理 {duration:.1f} 秒片子用了 {elapsed:.1f} 秒，约 {ratio:.1f} 倍时长"
-    if ratio <= 4:
-        status = "passed"
-    elif ratio <= 8:
-        status = "partial"
-    else:
-        status = "failed"
-    if warnings and status == "passed":
-        status = "partial"
-        message += "；有未接入模块的提醒，属联调状态"
-    if status == "passed":
-        message += "，字幕后即可发布。"
-    elif status == "partial":
-        message += "，速度可接受但仍有待复核项。"
-    else:
-        message += "，超出可接受范围，需查耗时来源。"
-    return _check("速度与可靠性", status, message, details)
+    message = (f"实测：{duration:.1f} 秒成片用时 {elapsed:.1f} 秒（约 {ratio:.1f} 倍时长），"
+               f"记录到 {len(stages)} 个阶段耗时。验收只要求换片可重复跑，不设速度阈值。")
+    if warnings:
+        return _check("速度与可靠性", "partial", message + " 运行中有提醒，见详情。", details)
+    if len(stages) < 4:
+        return _check("速度与可靠性", "partial", message + " 阶段耗时不全，可靠性证据不完整。", details)
+    return _check("速度与可靠性", "passed", message + " 本次运行跑完全流程。", details)
 
 
 # ---------------------------------------------------------------- 入口
@@ -310,13 +377,13 @@ def verify(result):
     segments = _read_json(result.get("subtitles")) or []
     if not isinstance(segments, list):
         segments = []
-    style, layout_report = _style_of(result)
+    style = _style_of(result)
 
     checks = [
         _check_text(result, srt_cues, segments),
-        _check_segmentation(result, srt_cues, segments, style),
+        _check_segmentation(result, segments),
         _check_timeline(result, srt_cues, segments),
-        _check_visual(result, style, layout_report),
+        _check_visual(result, style),
         _check_output(result),
         _check_speed(result),
     ]
