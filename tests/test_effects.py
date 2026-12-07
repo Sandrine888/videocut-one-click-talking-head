@@ -189,11 +189,98 @@ def test_render_result_to_dict_shape(tmp_path):
                           report_path=None, checks={"face_block": 0, "edge_touch": 0, "over_two_lines": 0})
     d = res.to_dict()
     assert set(d) == {"orientation", "video", "ass_light", "ass_noeffects",
-                      "mp4_light", "mp4_noeffects", "report_path", "checks", "valid"}
+                      "mp4_light", "mp4_noeffects", "report_path", "checks",
+                      "valid", "fit"}
     assert res.ok and d["checks"]["face_block"] == 0
     # v1.3: 零帧假阳性防护——valid=False 时 ok 必须为 False
     res.valid = False
     assert not res.ok
+
+
+# ---------------------------------------------------------------------------
+# v1.4 横竖屏缩放/裁切（分工说明新版 D：处理缩放、裁切，确保人物不被裁掉）
+# ---------------------------------------------------------------------------
+
+def _subject_in_window(plan):
+    """断言人物保守区完整落在裁切窗口内。"""
+    if plan["crop"] is None:
+        return True
+    x, y, cw, ch = plan["crop"]
+    bx, by, bw, bh = plan["subject_box_px"]
+    return x <= bx and x + cw >= bx + bw and y <= by and y + ch >= by + bh
+
+
+def test_crop_plan_same_aspect_scale_only():
+    p = fx.crop_plan(1280, 720, 1920, 1080, "crop")
+    assert p["mode"] == "scale" and p["crop"] is None
+    assert "crop=" not in p["filter"]
+    assert p["subject_kept"]
+
+
+def test_crop_plan_landscape_to_portrait_keeps_subject():
+    p = fx.crop_plan(1920, 1080, 1080, 1920, "crop")
+    assert p["mode"] == "crop" and p["subject_kept"]
+    x, y, cw, ch = p["crop"]
+    assert (y, ch) == (0, 1080)      # 横转竖：保全高，只裁宽
+    assert cw < 1920                  # 确实裁掉了两侧
+    assert _subject_in_window(p)
+
+
+def test_crop_plan_portrait_to_landscape_keeps_subject():
+    p = fx.crop_plan(1080, 1920, 1920, 1080, "crop")
+    assert p["mode"] == "crop" and p["subject_kept"]
+    x, y, cw, ch = p["crop"]
+    assert (x, cw) == (0, 1080)      # 竖转横：保全宽，只裁高
+    assert y <= p["subject_box_px"][1] and y + ch >= p["subject_box_px"][1] + p["subject_box_px"][3]
+    assert _subject_in_window(p)
+
+
+def test_crop_plan_extreme_ratio_auto_falls_back_to_pad():
+    # 超宽 32:9 -> 9:16：保守区比裁切窗口还宽，auto 必须回退黑边而不是裁掉人
+    p = fx.crop_plan(3840, 1080, 1080, 1920, "auto")
+    assert p["mode"] == "pad" and p["subject_kept"]
+    assert "force_original_aspect_ratio=decrease" in p["filter"]
+    forced = fx.crop_plan(3840, 1080, 1080, 1920, "crop")
+    assert not forced["subject_kept"]   # 显式 crop 不隐瞒风险，由调用方决定
+
+
+def test_crop_plan_rejects_bad_args():
+    for bad in ((0, 1080, 1080, 1920), (1920, 1080, 1080, -1),
+                (1920, "1080", 1080, 1920)):
+        with pytest.raises(fx.InputError):
+            fx.crop_plan(*bad)
+    with pytest.raises(fx.InputError):
+        fx.crop_plan(1920, 1080, 1080, 1920, "zoom")
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="需要 ffmpeg")
+def test_fit_video_convert_and_keep_duration(tmp_path):
+    src = tmp_path / "wide.mp4"
+    fx._make_test_video(src, "landscape", seconds=3)
+    out = tmp_path / "tall.mp4"
+    plan = fx.fit_video(str(src), str(out), "portrait", "auto")
+    assert plan["mode"] == "crop" and plan["subject_kept"] and out.exists()
+    w, h = fx.ffprobe_size(str(out))
+    assert (w, h) == (1080, 1920)
+    assert abs(fx._ffprobe_duration(str(out)) -
+               fx._ffprobe_duration(str(src))) < 0.05  # 时长不变
+    assert fx.detect_orientation(str(out)) == "portrait"
+
+
+def test_fit_video_missing_and_bad_target(tmp_path):
+    with pytest.raises(fx.MediaError):
+        fx.fit_video("Z:/nope.mp4", str(tmp_path / "o.mp4"), "portrait")
+    fake = tmp_path / "fake.mp4"
+    fake.write_bytes(b"nope")
+    with pytest.raises(fx.MediaError):
+        fx.fit_video(str(fake), str(tmp_path / "o.mp4"), "portrait")
+    with pytest.raises(fx.InputError):
+        fx.fit_video(str(fake), str(tmp_path / "o.mp4"), "square")
+
+
+def test_render_rejects_bad_fit():
+    with pytest.raises(fx.InputError):
+        fx.render("Z:/nope.mp4", fx.DEMO_SEGMENTS, fit="zoom")
 
 
 # ---------------------------------------------------------------------------

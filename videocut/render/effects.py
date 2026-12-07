@@ -1,7 +1,8 @@
-"""D 模块 · 基础动效（PRD.md v1.0）
+"""D 模块 · 视频动效（PRD.md）
 
 功能：字幕淡入（80–150ms）、每条最多 1 个重点词高亮、章节角标、
-「无动效/轻动效」对照样片、逐帧几何自检。
+「无动效/轻动效」对照样片、逐帧几何自检；
+横竖屏缩放/裁切互转（crop_plan/fit_video，保证人物保守区不被裁掉）。
 
 技术路线（已定死，见 PRD 2.2）：
     pysubs2 生成 ASS 特效标签 -> ffmpeg 内置 libass 单次烧录（-c:a copy，不改时长）。
@@ -25,9 +26,12 @@
   video    : str | Path 必填（仅 render / render_pair / burn）。原片路径，须存在。
 输出：
   render_ass(segments, template, chapters, ...) -> str   ASS 字幕文件路径
-  render(video, segments, template, chapters, ...) -> RenderResult
+  render(video, segments, template, chapters, ..., fit="off|auto|crop|pad") -> RenderResult
       字段：orientation / ass_light / ass_noeffects / mp4_light / mp4_noeffects
-            / report_path / checks（挡脸/贴边/超两行违规计数），可 .to_dict()
+            / report_path / checks（挡脸/贴边/超两行违规计数）/ valid / fit
+            （缩放裁切方案），可 .to_dict()
+  crop_plan(src_w, src_h, dst_w, dst_h, mode) -> Dict    纯几何缩放/裁切方案
+  fit_video(video, out_path, target, mode) -> Dict       烧字幕前的横竖屏互转
 错误处理（全部继承 EffectsError；CLI 退出码 2）：
   InputError  (ValueError)  字段缺失/类型错/时间非法/配置非法
   MediaError  (RuntimeError) 视频不存在、ffprobe 读不出分辨率或时长
@@ -574,6 +578,7 @@ class RenderResult:
     report_path: Optional[str] = None     # 自检报告 JSON（run_check=False 时为 None）
     checks: Dict[str, int] = field(default_factory=dict)  # face_block/edge_touch/over_two_lines 违规数
     valid: bool = True                    # 抽帧是否覆盖了每条字幕（无覆盖记录时视为未自检=通过占位）
+    fit: Optional[Dict] = None            # 缩放/裁切方案（fit="off" 时为 None，v1.4）
 
     @property
     def ok(self) -> bool:
@@ -591,15 +596,20 @@ def render(
     out_dir: str = "effects_output",
     orientation: str = "auto",
     run_check: bool = True,
+    fit: str = "off",
 ) -> RenderResult:
     """顶层配对入口：视频路径 + segments/template/chapters -> RenderResult。
 
     orientation="auto" 时按视频宽高判定并覆盖 template.orientation。
+    fit="off|auto|crop|pad"：横竖屏互转时先缩放/裁切到目标画幅再烧字幕
+    （auto=优先裁切且保证人物不被裁，放不下自动黑边；见 crop_plan）。
     错误：InputError（输入非法）/ MediaError（视频缺失或读不出分辨率）/
     RenderError（烧录、落盘失败）。
     """
     if orientation not in ("auto", "portrait", "landscape"):
         raise InputError(f"orientation 必须是 auto/portrait/landscape，收到 {orientation!r}")
+    if fit not in ("off", "auto", "crop", "pad"):
+        raise InputError(f"fit 必须是 off/auto/crop/pad，收到 {fit!r}")
     if not Path(video).exists():
         raise MediaError(f"视频文件不存在: {video}")
     tpl = load_template(template)
@@ -609,6 +619,12 @@ def render(
         tpl["orientation"] = orientation
     if chapters is None:
         chapters = auto_chapters(validate_segments(segments))
+    fit_plan = None
+    if fit != "off":
+        fit_plan = fit_video(video, str(Path(out_dir) / f"{Path(video).stem}_fitted.mp4"),
+                             tpl["orientation"], fit)
+        if not fit_plan["skipped"]:
+            video = fit_plan["video"]
     paths = render_pair(video, segments, tpl, chapters, out_dir)
     report_path = str(Path(out_dir) / "check_report.json")
     checks: Dict[str, int] = {}
@@ -627,6 +643,7 @@ def render(
         report_path=report_path if run_check else None,
         checks=checks,
         valid=valid,
+        fit=fit_plan,
     )
 
 
@@ -675,6 +692,133 @@ def detect_orientation(video: str) -> str:
     if not w or not h:
         raise MediaError(f"无法读取视频分辨率（ffprobe 失败或文件不存在）: {video}")
     return "landscape" if w >= h else "portrait"
+
+
+# ---------------------------------------------------------------------------
+# 3b. 横竖屏缩放/裁切（分工说明新版 D：处理缩放、裁切，确保人物不被裁掉）
+# ---------------------------------------------------------------------------
+
+# 人物保守区（源画面归一化坐标 x0,y0,x1,y1）：中央 28% 宽 × 18%~45% 高，
+# 口播人像肩头的保守范围；裁切窗口必须完整容纳它，否则回退黑边模式。
+SUBJECT_BOX = (0.36, 0.18, 0.64, 0.45)
+
+
+def _even(n: float) -> int:
+    v = int(round(n))
+    return v - (v % 2)
+
+
+def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
+              mode: str = "auto") -> Dict:
+    """计算缩放/裁切方案（纯几何，可单测）。
+
+    mode：
+      crop —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
+      pad  —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
+      auto —— 保守区放得下用 crop，放不下自动回退 pad。
+    返回 {"mode", "filter"(ffmpeg -vf), "crop"(x,y,w,h|None),
+          "subject_box_px", "subject_kept"}。非法参数抛 InputError。
+    """
+    for name, v in (("src_w", src_w), ("src_h", src_h),
+                    ("dst_w", dst_w), ("dst_h", dst_h)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise InputError(f"crop_plan: {name} 必须是正数，收到 {v!r}")
+    if mode not in ("crop", "pad", "auto"):
+        raise InputError(f"crop_plan: mode 必须是 crop/pad/auto，收到 {mode!r}")
+
+    bx0, by0 = SUBJECT_BOX[0] * src_w, SUBJECT_BOX[1] * src_h
+    bx1, by1 = SUBJECT_BOX[2] * src_w, SUBJECT_BOX[3] * src_h
+    box_px = [round(bx0), round(by0), round(bx1 - bx0), round(by1 - by0)]
+    # 后续钳制一律用取整像素，保证与 subject_box_px 断言口径一致
+    bx0, by0 = box_px[0], box_px[1]
+    bx1, by1 = box_px[0] + box_px[2], box_px[1] + box_px[3]
+
+    def _pad() -> Dict:
+        vf = (f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease,"
+              f"pad={dst_w}:{dst_h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
+        return {"mode": "pad", "filter": vf, "crop": None,
+                "subject_box_px": box_px, "subject_kept": True}
+
+    src_ar, dst_ar = src_w / src_h, dst_w / dst_h
+    if abs(src_ar - dst_ar) < 1e-6:
+        return {"mode": "scale",
+                "filter": f"scale={dst_w}:{dst_h},format=yuv420p",
+                "crop": None, "subject_box_px": box_px, "subject_kept": True}
+
+    if src_ar > dst_ar:  # 源更宽：裁宽保高，横向移动窗口
+        cw, ch = min(_even(src_h * dst_ar), _even(src_w)), _even(src_h)
+        x = _even((src_w - cw) / 2)
+        if cw < bx1 - bx0:
+            kept = False
+        else:
+            x = max(0, min(x, bx1 - cw))   # 左界：窗口右缘盖住 box 右边
+            x = min(x, src_w - cw, bx0)    # 右界：窗口左缘不越过 box 左边
+            x = max(0, min(x, src_w - cw))
+            kept = x <= bx0 and x + cw >= bx1
+        y = 0
+    else:                # 源更窄（竖屏转横屏）：裁高保宽，纵向移动窗口
+        cw, ch = _even(src_w), min(_even(src_w / dst_ar), _even(src_h))
+        y = _even((src_h - ch) / 2)
+        if ch < by1 - by0:
+            kept = False
+        else:
+            y = max(0, min(y, by1 - ch))
+            y = min(y, src_h - ch, by0)
+            y = max(0, min(y, src_h - ch))
+            kept = y <= by0 and y + ch >= by1
+        x = 0
+
+    if mode == "pad" or (mode == "auto" and not kept):
+        return _pad()
+    return {"mode": "crop",
+            "filter": f"crop={cw}:{ch}:{x}:{y},scale={dst_w}:{dst_h},format=yuv420p",
+            "crop": [x, y, cw, ch], "subject_box_px": box_px,
+            "subject_kept": kept}
+
+
+def fit_video(video: str, out_path: str,
+              target: Union[str, Tuple[int, int]], mode: str = "auto") -> Dict:
+    """烧字幕前把原片缩放/裁切到目标画幅（横屏↔竖屏互转入口）。
+
+    target 取 "portrait"/"landscape"（1080x1920/1920x1080）或 (w, h) 元组。
+    单次 ffmpeg、-c:a copy，不裁剪时间、不改时长与帧率。返回 crop_plan 结果
+    附加 src_res/dst_res/video 路径。视频缺失或读不出分辨率抛 MediaError，
+    ffmpeg 失败抛 RenderError。
+    """
+    if not Path(video).exists():
+        raise MediaError(f"视频文件不存在: {video}")
+    if isinstance(target, str):
+        if target not in PLAY_RES:
+            raise InputError(f"target 必须是 portrait/landscape 或 (w, h)，收到 {target!r}")
+        dst_w, dst_h = PLAY_RES[target]
+    elif isinstance(target, (tuple, list)) and len(target) == 2:
+        dst_w, dst_h = int(target[0]), int(target[1])
+    else:
+        raise InputError(f"target 必须是 portrait/landscape 或 (w, h)，收到 {target!r}")
+    src_w, src_h = ffprobe_size(video)
+    if not src_w or not src_h:
+        raise MediaError(f"无法读取视频分辨率（ffprobe 失败或文件损坏）: {video}")
+
+    plan = crop_plan(src_w, src_h, dst_w, dst_h, mode)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if (src_w, src_h) == (dst_w, dst_h):
+        plan.update({"src_res": [src_w, src_h], "dst_res": [dst_w, dst_h],
+                     "video": str(video), "skipped": True})
+        return plan
+    cmd = ["ffmpeg", "-y", "-i", str(video), "-vf", plan["filter"],
+           "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+           "-c:a", "copy", str(out)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+    except FileNotFoundError as e:
+        raise RenderError("未找到 ffmpeg，请安装并加入 PATH") from e
+    if r.returncode != 0:
+        raise RenderError(f"缩放/裁切失败 (exit {r.returncode}): {r.stderr[-800:]}")
+    plan.update({"src_res": [src_w, src_h], "dst_res": [dst_w, dst_h],
+                 "video": str(out), "skipped": False})
+    return plan
 
 
 def segments_from_srt(path: str) -> List[Dict]:
@@ -937,6 +1081,8 @@ def main() -> int:
     parser.add_argument("--template", help="模板配置 JSON 路径（缺省用内置默认）")
     parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"),
                         default="auto", help="按视频实际宽高自动判定方向（默认）")
+    parser.add_argument("--fit", choices=("off", "auto", "crop", "pad"), default="off",
+                        help="横竖屏互转：先缩放/裁切到目标画幅再烧字幕（auto 保证人物不被裁）")
     parser.add_argument("--chapters", help="章节切换点 JSON 路径（缺省自动生成）")
     parser.add_argument("--out", default="effects_output", help="输出目录")
     args = parser.parse_args()
@@ -980,7 +1126,17 @@ def _run_cli(args, parser) -> int:
         chapters = auto_chapters(segments)
         print(f"[effects] 自动生成章节 {len(chapters)} 节: "
               + " / ".join(c["label"] for c in chapters))
-    paths = render_pair(args.video, segments, tpl, chapters, args.out)
+    video = args.video
+    if args.fit != "off":
+        fit_plan = fit_video(args.video, str(Path(args.out) / f"{Path(args.video).stem}_fitted.mp4"),
+                             tpl["orientation"], args.fit)
+        print(f"[effects] 缩放/裁切: {fit_plan['mode']} "
+              f"{'x'.join(map(str, fit_plan['src_res']))} -> "
+              f"{'x'.join(map(str, fit_plan['dst_res']))} "
+              f"人物保留: {fit_plan['subject_kept']}")
+        if not fit_plan["skipped"]:
+            video = fit_plan["video"]
+    paths = render_pair(video, segments, tpl, chapters, args.out)
     report = check_frames(paths["light"]["mp4"], paths["light"]["ass"], tpl,
                           str(Path(args.out) / "check_report.json"))
     print(json.dumps({"outputs": paths, "checks": report["checks"],
