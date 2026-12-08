@@ -61,6 +61,10 @@ Thumbs.db
 *.avi
 *.wav
 *.srt
+# 保留三段对照样片 SRT
+!SRT_原片A.srt
+!SRT_原片B.srt
+!SRT_原片C.srt
 
 # 二次开发新增：构建环境、打包产物与运行期缓存
 venv_build/
