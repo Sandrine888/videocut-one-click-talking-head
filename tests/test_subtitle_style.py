@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from videocut.output.styled import burn_subtitles, read_srt
-from videocut.subtitle_style import SubtitleCue, build_ass, check_layout, layout_cue, load_style, visible_count
+from videocut.subtitle_style import SubtitleCue, build_ass, check_layout, layout_cue, load_style, load_template, visible_count
 
 
 class SubtitleStyleTests(unittest.TestCase):
@@ -17,10 +17,28 @@ class SubtitleStyleTests(unittest.TestCase):
 
     def test_profiles_and_short_caption(self):
         self.assertEqual((self.vertical.max_chars, self.horizontal.max_chars), (16, 22))
-        self.assertEqual((self.vertical.margin_x, self.vertical.margin_y), (58, 192))
+        self.assertEqual((self.vertical.margin_x, self.vertical.margin_y), (44, 192))
         self.assertEqual((self.horizontal.margin_x, self.horizontal.margin_y), (103, 108))
         self.assertEqual((self.vertical.fade_in_ms, self.horizontal.chapter_badge_ms), (120, 1200))
         self.assertTrue(check_layout(self.cue, ("短句",), self.vertical)["ok"])
+
+    def test_global_margin_override_and_orientation_override(self):
+        template = load_template({"side_margin_ratio": 0.10, "landscape": {"side_margin_ratio": 0.12}})
+        self.assertEqual(load_style(720, 1280, template=template).margin_x, 72)
+        self.assertEqual(load_style(1280, 720, template=template).margin_x, 154)
+
+    def test_preserved_rows_use_the_portrait_width_without_hiding_real_overflow(self):
+        cue = SubtitleCue("7", 0, 1200, "比如说嗯，现在最火的 AI 大模型，")
+        ass, checks = build_ass([cue], self.vertical, preserve_lines=True)
+        self.assertTrue(checks[0]["ok"], checks[0]["issues"])
+        self.assertEqual(checks[0]["lines"], [cue.text])
+        self.assertIn(cue.text, ass)
+
+        narrower = load_style(720, 1280, template={"side_margin_ratio": 0.08})
+        ass, checks = build_ass([cue], narrower, preserve_lines=True)
+        self.assertEqual(checks[0]["lines"], [cue.text])
+        self.assertEqual(checks[0]["issues"][0]["code"], "estimated_width_overflow")
+        self.assertNotIn("Dialogue:", ass)
 
     def test_checks_boundaries_with_structured_reason(self):
         for style in (self.vertical, self.horizontal):
@@ -42,6 +60,15 @@ class SubtitleStyleTests(unittest.TestCase):
             self.assertTrue(any(atom in line for line in lines))
         self.assertFalse(lines[1].startswith("，"))
         self.assertTrue(check_layout(cue, lines, self.vertical)["ok"])
+
+    def test_wrap_and_accent_keep_currency_amount_whole(self):
+        text = "本次上市的发行价格是每股 83 美元，市场反应值得关注。"
+        cue = SubtitleCue("1", 0, 3000, text)
+        lines = layout_cue(cue, self.vertical)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any("83 美元" in line for line in lines))
+        _, checks = build_ass([cue], self.vertical, accent_terms=("83 美元",))
+        self.assertEqual(checks[0]["accent"], "83 美元")
 
     def test_ass_uses_exact_rows_and_centisecond_rounding(self):
         cue = SubtitleCue("x", 1234, 3001, "这是一行\n这是另一行")

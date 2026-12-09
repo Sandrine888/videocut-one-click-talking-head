@@ -101,6 +101,7 @@ def test_d_template_mapping_uses_a_colors_font_and_dimensions():
     assert mapped["font"]["name"] == style.font
     assert mapped["colors"]["primary"] == "&H00EFCDAB"
     assert mapped["colors"]["highlight"] == "&H00563412"
+    assert mapped["safe_area"]["left_pct"] == mapped["safe_area"]["right_pct"] == 6
     assert mapped["safe_area"]["bottom_pct"] == 15
 
 
