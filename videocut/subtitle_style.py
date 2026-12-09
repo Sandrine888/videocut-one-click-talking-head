@@ -50,6 +50,10 @@ def load_template(overrides: dict | None = None) -> dict:
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValueError("模板配置必须是一个对象。")
+        if "side_margin_ratio" in overrides:
+            for profile in ("portrait", "landscape"):
+                if "side_margin_ratio" in template[profile]:
+                    template[profile]["side_margin_ratio"] = overrides["side_margin_ratio"]
         for key, value in overrides.items():
             if isinstance(value, dict) and isinstance(template.get(key), dict):
                 template[key] = {**template[key], **value}
@@ -76,7 +80,7 @@ def load_style(width: int, height: int, *, font: str | None = None,
         orientation=orientation,
         font=font_name,
         font_px=font_px,
-        margin_x=math.ceil(width * template["side_margin_ratio"]),
+        margin_x=math.ceil(width * preset.get("side_margin_ratio", template["side_margin_ratio"])),
         margin_y=math.ceil(height * template["bottom_margin_ratio"]),
         padding_px=max(1, math.ceil(font_px * 0.20)),
         outline_px=round(font_px * 0.052, 2),
@@ -144,7 +148,7 @@ def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle)
 
 _CLOSING = "，。！？：；、）》】」』〉〕］｝,.!?;:%)]}”’…"
 _OPENING = "（《【「『〈〔［｛([{“‘"
-_NUMBER = r"[+\-−]?[¥￥$€£]?\d+(?:[.,:/\-]\d+)*(?:\s*(?:万亿|万元|亿美元|亿元|公里|毫秒|个月|kg|ms|km|cm|GB|MB|[%％年月日元亿万秒岁米]))*"
+_NUMBER = r"[+\-−]?[¥￥$€£]?\d+(?:[.,:/\-]\d+)*(?:\s*(?:万亿|万元|亿美元|美元|亿元|公里|毫秒|个月|kg|ms|km|cm|GB|MB|[%％年月日元亿万秒岁米]))*"
 _WORD = r"[A-Za-z]+[A-Za-z0-9]*(?:(?:[._+\-/'’][A-Za-z0-9]+)|[+#])*"
 
 
@@ -152,8 +156,11 @@ def _fits(line: str, style: SubtitleStyle) -> bool:
     return 0 < visible_count(line) <= style.max_chars and estimated_width(line, style) <= style.text_width_px
 
 
-def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=()) -> tuple[str, ...]:
-    """Preserve valid upstream lines. Otherwise choose a display break at a token boundary."""
+def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=(),
+               preserve_lines: bool = False) -> tuple[str, ...]:
+    """Keep authoritative rows verbatim or wrap an unformatted cue at a token boundary."""
+    if preserve_lines:
+        return tuple(cue.text.split("\n"))
     original = tuple(line.strip() for line in cue.text.splitlines() if line.strip())
     if len(original) != 1 or not original or _fits(original[0], style):
         return original
@@ -237,7 +244,8 @@ def _styled_text(lines: tuple[str, ...], span: tuple[int, int, int] | None, styl
 
 
 def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=(), accent_terms=(),
-              source_han: bool = False, opening_title: str | None = None) -> tuple[str, list[dict]]:
+              source_han: bool = False, opening_title: str | None = None,
+              preserve_lines: bool = False) -> tuple[str, list[dict]]:
     """Return styled libass events and the exact display rows checked by E."""
     accent_terms = tuple(accent_terms)
     protected_terms = (*protected_terms, *accent_terms)
@@ -264,7 +272,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     checks = []
     for cue in cues:
-        lines = layout_cue(cue, style, protected_terms=protected_terms)
+        lines = layout_cue(cue, style, protected_terms=protected_terms, preserve_lines=preserve_lines)
         check = check_layout(cue, lines, style)
         checks.append(check)
         start, end = _ass_time(cue.start_ms), _ass_time(cue.end_ms)

@@ -11,6 +11,8 @@ python -m unittest tests.test_subtitle_style -v
 
 默认读取 `videocut/template_defaults.json`。Windows 使用 Microsoft YaHei，其余系统使用 Noto Sans CJK SC。指定其他已安装字体时用 `--font`，并在目标机器复核字形和边距。成功输出 H.264 MP4。首路 AAC 音轨直接复制，其他音频转 AAC。字幕样式大小和边距由最终显示画幅计算。
 
+默认横屏字号为短边的 7%，左右各留 8%。竖屏字号为短边的 5.5%，左右各留 6%。`side_margin_ratio` 可统一覆盖左右边距，`portrait.side_margin_ratio` 或 `landscape.side_margin_ratio` 可接着单独覆盖对应画幅。
+
 这一版使用暖白、细描边和柔阴影。重复传入 `--accent-term` 可指定待强调的术语，按传入顺序选每条字幕中第一个匹配词组；没有匹配时整条显示暖白。强调词也参与换行保护。原 SRT 的文字和时间不变，自检逐条记录实际采用的强调词。
 
 ### 思源字体试样
@@ -34,7 +36,7 @@ python -m videocut.output.styled "试验3.mp4" "portrait.srt" "styled-font.mp4" 
 | 对接方 | 输入或调用 | 约定 |
 | --- | --- | --- |
 | B | `videocut.output.styled.prepare_subtitles(segments, template, task_dir, media)` | 主流程将最终条目的秒转为毫秒，生成 ASS 和 `layout.json`，交给 B 单次编码。独立 SRT 烧录使用 `videocut.output.styled.burn_subtitles(...)`。旧 `output.local` 的字幕生成和烧录接口保留。 |
-| C | 提供 SRT 和可选术语保护清单 `protected_terms` | 现有的两行按原排版检查。A 只在单行超限时尝试将一个字幕条显示为两行，不拆成新字幕条或改动 SRT。不可排版时按字幕条 ID 回报。 |
+| C | 提供 SRT 和可选术语保护清单 `protected_terms` | 主流程以 `preserve_lines=True` 将 C 的每一行原样交给 A 烧录。真实超限时按字幕条 ID 回报。独立 SRT 烧录可为未排版的单行选择一个显示换行。 |
 | D | `videocut.subtitle_style.load_style(width, height)` | 返回静态样式、安全区、强调色、淡入 120 ms 和章节角标 1200 ms。动效由 D 的渲染层读取这些值。 |
 | E | `check_layout(cue, lines, style)`，或读取烧录报告 | `ok` 表示排版通过，`rendered` 表示成片已写入。逐条结果含 `cue_id`、`start_ms`、`end_ms`、实际显示行和 `issues`。问题含具体错误码、实际值、上限和适用行号。 |
 

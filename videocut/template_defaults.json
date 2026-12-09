@@ -12,6 +12,6 @@
   "bottom_margin_ratio": 0.15,
   "fade_in_ms": 120,
   "chapter_badge_ms": 1200,
-  "portrait": {"target_min_chars": 12, "max_chars": 16, "font_short_edge_ratio": 0.055},
-  "landscape": {"target_min_chars": 16, "max_chars": 22, "font_short_edge_ratio": 0.065}
+  "portrait": {"target_min_chars": 12, "max_chars": 16, "font_short_edge_ratio": 0.055, "side_margin_ratio": 0.06},
+  "landscape": {"target_min_chars": 16, "max_chars": 22, "font_short_edge_ratio": 0.07}
 }
