@@ -14,6 +14,18 @@ from videocut.transcribe import CharTimestamp, TranscriptResult
 from tests.test_generate import workflow
 
 
+def test_b_validator_detects_common_word_chinese_number_splits():
+    cues = [
+        c.SubtitleCue(1, 0.0, 0.5, "超", char_from=0, char_to=1),
+        c.SubtitleCue(2, 0.5, 1.0, "越", char_from=1, char_to=2),
+    ]
+    assert c._common_word_splits("超越", cues)[0]["word"] == "超越"
+    punctuated = [c.SubtitleCue(1, 0.0, 1.0, "企，业", char_from=0, char_to=3)]
+    assert c._common_word_splits("企，业", punctuated)[0]["word"] == "企业"
+    match = c._RE_NUMBER.search("八十亿美元")
+    assert match and match.group() == "八十亿美元"
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 

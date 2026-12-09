@@ -17,7 +17,7 @@ class SubtitleStyleTests(unittest.TestCase):
 
     def test_profiles_and_short_caption(self):
         self.assertEqual((self.vertical.max_chars, self.horizontal.max_chars), (16, 22))
-        self.assertEqual((self.vertical.margin_x, self.vertical.margin_y), (58, 192))
+        self.assertEqual((self.vertical.margin_x, self.vertical.margin_y), (44, 192))
         self.assertEqual((self.horizontal.margin_x, self.horizontal.margin_y), (103, 108))
         self.assertEqual((self.vertical.fade_in_ms, self.horizontal.chapter_badge_ms), (120, 1200))
         self.assertTrue(check_layout(self.cue, ("短句",), self.vertical)["ok"])
@@ -92,6 +92,12 @@ class SubtitleStyleTests(unittest.TestCase):
             build_ass([], self.vertical, source_han=True, opening_title="第一行\n第二行")
         with self.assertRaisesRegex(ValueError, "requires"):
             build_ass([], self.vertical, opening_title="剪辑")
+
+    def test_preserved_portrait_line_at_c_max_length_passes_layout(self):
+        cue = SubtitleCue("7", 0, 1200, "比如说嗯，现在最火的 AI 大模型，")
+        _, checks = build_ass([cue], self.vertical, preserve_lines=True)
+        self.assertEqual(checks[0]["lines"], [cue.text])
+        self.assertTrue(checks[0]["ok"], checks[0]["issues"])
 
     def test_utf8_bom_and_exact_millisecond_timing(self):
         with TemporaryDirectory() as directory:
