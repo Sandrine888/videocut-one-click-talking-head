@@ -76,7 +76,9 @@ def load_style(width: int, height: int, *, font: str | None = None,
         orientation=orientation,
         font=font_name,
         font_px=font_px,
-        margin_x=math.ceil(width * template["side_margin_ratio"]),
+        # Portrait C allows 16 visible characters; leave enough width for those
+        # lines in A/D instead of rejecting a valid upstream cue on a narrow margin.
+        margin_x=math.ceil(width * (0.06 if orientation == "portrait" else template["side_margin_ratio"])),
         margin_y=math.ceil(height * template["bottom_margin_ratio"]),
         padding_px=max(1, math.ceil(font_px * 0.20)),
         outline_px=round(font_px * 0.052, 2),
@@ -152,9 +154,11 @@ def _fits(line: str, style: SubtitleStyle) -> bool:
     return 0 < visible_count(line) <= style.max_chars and estimated_width(line, style) <= style.text_width_px
 
 
-def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=()) -> tuple[str, ...]:
+def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=(), preserve_lines: bool = False) -> tuple[str, ...]:
     """Preserve valid upstream lines. Otherwise choose a display break at a token boundary."""
     original = tuple(line.strip() for line in cue.text.splitlines() if line.strip())
+    if preserve_lines:
+        return original
     if len(original) != 1 or not original or _fits(original[0], style):
         return original
 
@@ -237,7 +241,8 @@ def _styled_text(lines: tuple[str, ...], span: tuple[int, int, int] | None, styl
 
 
 def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=(), accent_terms=(),
-              source_han: bool = False, opening_title: str | None = None) -> tuple[str, list[dict]]:
+              source_han: bool = False, opening_title: str | None = None,
+              preserve_lines: bool = False) -> tuple[str, list[dict]]:
     """Return styled libass events and the exact display rows checked by E."""
     accent_terms = tuple(accent_terms)
     protected_terms = (*protected_terms, *accent_terms)
@@ -264,7 +269,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     checks = []
     for cue in cues:
-        lines = layout_cue(cue, style, protected_terms=protected_terms)
+        lines = layout_cue(cue, style, protected_terms=protected_terms, preserve_lines=preserve_lines)
         check = check_layout(cue, lines, style)
         checks.append(check)
         start, end = _ass_time(cue.start_ms), _ass_time(cue.end_ms)

@@ -259,7 +259,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             segments, c_report = build_subtitles(transcript, template, media)
             subtitle_report = task_dir / "subtitle_report.json"
             write_json(subtitle_report, c_report)
-            hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
+            hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split", "common_word_split",
                              "uncovered_chars", "empty_cue", "overlap")
             if any(c_report["validation"]["counts"][name] for name in hard_failures):
                 raise ValueError("C 字幕存在丢字、术语拆分或时间轴错误；详情见 subtitle_report.json。")

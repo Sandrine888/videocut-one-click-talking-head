@@ -35,12 +35,7 @@ def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict, *,
     cues = [SubtitleCue(str(s.index), round(s.start * 1000), round(s.end * 1000), s.text)
             for s in segments]
     ass, checks = build_ass(cues, style, protected_terms=template.get("protected_terms", ()),
-                            accent_terms=template.get("accent_terms", ()))
-    if preserve_lines:
-        for cue, check in zip(cues, checks):
-            if check["lines"] != cue.text.split("\n"):
-                check["ok"] = False
-                check["issues"].append({"code": "upstream_line_break_changed"})
+                            accent_terms=template.get("accent_terms", ()), preserve_lines=preserve_lines)
     failed = [check for check in checks if not check["ok"]]
     report_path = task_dir / "layout.json"
     write_json(report_path, dict(schema_version=1, ok=not failed, style=asdict(style),
