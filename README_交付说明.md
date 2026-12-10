@@ -1,6 +1,7 @@
 # 可读字幕功能 · 交付说明
 
-> 基线：`Sandrine888/videocut-one-click-talking-head` main（`36eb153`）
+> 基线：`Sandrine888/videocut-one-click-talking-head` main（`afbf07e`）
+> 本次提交：`6a76224`
 > 日期：2026-12-08
 > 范围：把语音识别结果分成容易阅读的字幕；不改变 A 的样式、不改变视频时长。
 
@@ -101,14 +102,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
 
 - 整个目录可直接上传到 GitHub；`venv_build/`、`models/`、`.videocut-work/`、
   `results/`、`__pycache__/` 已被 `.gitignore` 排除。
-- 如果只想在现有 main 上打补丁，使用根目录的 `可读字幕功能.patch`：
-
-  ```bash
-  git apply --check 可读字幕功能.patch
-  git apply 可读字幕功能.patch
-  python -m pytest -q
-  ```
-
-  补丁基线为 `36eb153`（main，2026-12-08 拉取）。
+- 当前 main 已包含本文件描述的全部改动，正常使用不需要再打补丁。
+- 根目录的 `可读字幕功能.patch` 是相对 `36eb153` 的历史对照补丁；不要在已包含改动的 main 上重复应用，否则 `git apply --check` 会失败。
 - 目录内已带 `README.md`、`docs/C_可读字幕.md` 和使用示例，不需要额外生成文档。
 
