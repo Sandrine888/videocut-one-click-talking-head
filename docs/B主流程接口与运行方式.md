@@ -6,15 +6,17 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 当前提供供团队接入的试运行页面，用于验证 B 的任务接口；E 可以替换页面并接入正式的预览、下载和自检。A 的模板、静态排版和 C 的语义字幕已默认接入。D 提供显式联调适配器，因独立验收未通过而未默认启用；E 正式自检待接入。当前标记联调版本，不代表完整成片验收通过。
 
-需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。新机器可创建 .venv 环境，再在该环境执行 python -m pip install -e .。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为。
+需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。新机器可先执行 `scripts/setup_runtime.ps1`，它会创建 `venv_build`、安装依赖并把模型下载到 `models/paraformer-zh/`。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为，但 `generate_srt` 默认已切到 C 的可读断句；需要旧行为时传 `readable=False`。
 
 源码命令入口（在仓库根目录执行）：
 
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --output-dir results
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --trim-silence
     .\venv_build\Scripts\python.exe -m videocut.cli serve
+    .\venv_build\Scripts\python.exe -m videocut.cli subtitles "mapped_transcript.json" --out readable.srt --report readable_report.json --width 720 --height 1280
 
-新环境安装后可用 videocut generate 和 videocut serve。
+新环境安装后可用 videocut generate、videocut serve 和 videocut subtitles。`subtitles` 只做
+转录 JSON → 可读 SRT，不重新识别、不转码；断句规则见 [C 可读字幕](C_可读字幕.md)。
 
 自动删停顿仅取持续低音量的长停顿，排除识别文字相交区间。内部起始配置为 -45 dB、持续 1.8 秒、两端各保留 0.25 秒，是保守试验起点，不能替代真人样片验证。不会删除语气词、重复话语或调用 AI 建议。
 

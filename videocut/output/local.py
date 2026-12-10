@@ -112,25 +112,52 @@ def generate_srt(
     transcript: TranscriptResult,
     output_path: str,
     max_chars: int = 15,
-    max_duration: float = 3.0
+    max_duration: float = 3.0,
+    *,
+    width: int = 720,
+    height: int = 1280,
+    readable: bool = True,
 ) -> str:
     """
-    生成 SRT 字幕文件
+    生成 SRT 字幕文件。
+
+    默认使用 C 的语义断句（readable=True）：按意思断句、补标点、术语/数字/
+    英文缩写不跨条，并按画幅控制每行字数与阅读速度。readable=False 保留旧的
+    「满 15 字 / 3 秒」行为，供兼容调用。
 
     Args:
         transcript: 转录结果
         output_path: 输出路径
-        max_chars: 每行最大字符数
-        max_duration: 每行最大时长
+        max_chars: 旧算法每行最大字符数（readable=False 时生效）
+        max_duration: 旧算法每行最大时长（readable=False 时生效）
+        width: 输出画幅宽，用于竖屏/横屏策略
+        height: 输出画幅高
+        readable: 是否使用语义断句
 
     Returns:
         SRT 文件路径
     """
-    segments = create_subtitle_segments(
-        transcript.chars,
-        max_chars=max_chars,
-        max_duration=max_duration
-    )
+    if readable:
+        from ..subtitle_segmentation import (
+            Glossary,
+            SubtitlePolicy,
+            create_subtitle_segments as semantic_segments,
+        )
+
+        orientation = "portrait" if height >= width else "landscape"
+        policy = SubtitlePolicy.from_template(orientation, width, height)
+        cues = semantic_segments(transcript.chars, policy, Glossary.default())
+        segments = [
+            SubtitleSegment(cue.index, round(cue.start, 3), round(cue.end, 3),
+                            cue.display_text)
+            for cue in cues
+        ]
+    else:
+        segments = create_subtitle_segments(
+            transcript.chars,
+            max_chars=max_chars,
+            max_duration=max_duration,
+        )
 
     srt_content = []
     for seg in segments:
@@ -263,8 +290,15 @@ def process_local_output(
     srt_path = out_dir / f"{base_name}.srt"
     final_video_path = out_dir / f"{base_name}_final{video_path.suffix}"
 
-    # 生成 SRT
-    generate_srt(transcript, str(srt_path))
+    # 生成 SRT（按成片画幅选择竖屏/横屏策略）
+    try:
+        from ..media import inspect_media
+
+        media = inspect_media(str(video_path))
+        frame_width, frame_height = int(media["width"]), int(media["height"])
+    except Exception:
+        frame_width, frame_height = 720, 1280
+    generate_srt(transcript, str(srt_path), width=frame_width, height=frame_height)
 
     result = {
         "srt": str(srt_path),

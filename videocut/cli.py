@@ -80,6 +80,26 @@ def generate(video, output_dir, trim_silence, template, adapters, model_name, mo
 
 
 @main.command()
+@click.argument("transcript_json", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", required=True, type=click.Path(dir_okay=False), help="输出 SRT 路径")
+@click.option("--report", default=None, type=click.Path(dir_okay=False), help="输出校验 JSON 路径")
+@click.option("--width", default=720, show_default=True, type=int)
+@click.option("--height", default=1280, show_default=True, type=int)
+def subtitles(transcript_json, out, report, width, height):
+    """把已有 transcript.json 转成易读 SRT（不重新识别、不转码）。"""
+    from .readable import render_readable_srt, transcript_from_json
+
+    payload = render_readable_srt(
+        transcript_from_json(transcript_json), out,
+        width=width, height=height, report_path=report,
+    )
+    console.print(f"[green]✓ 已生成 {payload['cue_count']} 条字幕: {payload['srt']}[/green]")
+    if not payload["validation"]["ok"]:
+        console.print("[yellow]字幕规则检查有待复核项，请查看报告。[/yellow]")
+        raise SystemExit(2)
+
+
+@main.command()
 @click.option("--port", default=8765, type=click.IntRange(0, 65535), show_default=True)
 @click.option("--no-browser", is_flag=True)
 @click.option("--workspace", default=".videocut-work", show_default=True, type=click.Path(file_okay=False))
