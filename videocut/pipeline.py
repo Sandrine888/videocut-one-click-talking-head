@@ -259,13 +259,33 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             segments, c_report = build_subtitles(transcript, template, media)
             subtitle_report = task_dir / "subtitle_report.json"
             write_json(subtitle_report, c_report)
-            hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split", "common_word_split",
+            hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
                              "uncovered_chars", "empty_cue", "overlap")
             if any(c_report["validation"]["counts"][name] for name in hard_failures):
                 raise ValueError("C 字幕存在丢字、术语拆分或时间轴错误；详情见 subtitle_report.json。")
             if not c_report["validation"]["ok"]:
                 warnings.append("C 字幕规则检查有待复核项，详情见 subtitle_report.json；未计为质量验收通过。")
         segments = canonical_segments(segments, transcript.duration)
+        from .text_review import review_subtitle_text, attach_text_review
+        text_review = review_subtitle_text(segments)
+        text_review_path = task_dir / "text_review.json"
+        write_json(text_review_path, text_review)
+        if subtitle_report:
+            # Retain C's raw evidence and expose B's extra checks in the shared report.
+            c_report["b_text_review"] = text_review
+            c_report["c_validation"] = c_report["validation"]
+            counts = dict(c_report["validation"]["counts"])
+            issues = dict(c_report["validation"]["issues"])
+            for name, count in text_review["counts"].items():
+                counts[name] = max(counts.get(name, 0), count)
+                issues[name] = list(issues.get(name, [])) + text_review["issues"][name]
+            c_report["validation"] = dict(c_report["validation"], counts=counts, issues=issues,
+                ok=c_report["validation"]["ok"] and text_review["ok"])
+            write_json(subtitle_report, c_report)
+        warnings.append("字幕文本需要人工复核：" +
+                        (f"发现 {sum(text_review['counts'].values())} 处重复词、拆词或可疑标点。"
+                         if not text_review["ok"] else "规则未发现可疑项。") +
+                        "详情见 text_review.json；未自动改字或删音频。")
         srt_path = task_dir / "subtitles.srt"
         write_srt(segments, srt_path)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
@@ -310,6 +330,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       task_dir=str(task_dir), video=str(final_path), srt=str(srt_path),
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
                       subtitle_report=str(subtitle_report) if subtitle_report else None,
+                      text_review=str(text_review_path),
                       effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,
                       quality_status="not_tested",
                       subtitles=str(task_dir / "subtitles.json"), input_media=media,
@@ -331,6 +352,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             except Exception as exc:
                 warnings.append(f"自检模块运行失败，成片已保存，请重新自检：{exc}")
                 report["error"] = str(exc)
+        report = attach_text_review(report, text_review, text_review_path)
+        if result["quality_status"] != "not_tested":
+            result["quality_status"] = validate_quality_report(report)
         write_json(task_dir / "checks.json", report)
         result["checks"] = str(task_dir / "checks.json")
         write_json(task_dir / "result.json", result)

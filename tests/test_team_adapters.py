@@ -219,7 +219,8 @@ def test_bad_e_schema_never_reports_quality_pass(workflow, report):
 def test_valid_e_quality_is_separate_from_generation(workflow, status):
     report = {"checks": [{"category": category, "status": status} for category in pipeline.CHECK_CATEGORIES]}
     result = pipeline.generate(workflow, adapters=pipeline.PipelineAdapters(verifier=lambda _: report))
-    assert result["status"] == "completed" and result["quality_status"] == status
+    expected = "partial" if status == "passed" else status
+    assert result["status"] == "completed" and result["quality_status"] == expected
 
 
 def test_standalone_c_import_remains_compatible():

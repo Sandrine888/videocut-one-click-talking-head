@@ -1,0 +1,103 @@
+"""B regressions from E's 2026-12-09 retest; final text, not ASR text."""
+import json
+from pathlib import Path
+
+import pytest
+
+from videocut import pipeline
+from videocut.output.local import SubtitleSegment
+from videocut.text_review import attach_text_review, review_subtitle_text
+from tests.test_generate import workflow
+
+
+@pytest.mark.parametrize("text,unit", [
+    ("呃就是就是国家安全", "就是"), ("企业不不重视", "不"),
+    ("就会就，会就会面临", "就会"), ("所以我们要要提。", "要"),
+    ("坚持坚持", "坚持"), ("今天就聊到到这谢谢大家", "到"),
+    ("哦媒素素不能随随便便便被，带，带偏节奏", "素"),
+])
+def test_reported_repetitions_are_flagged_without_rewriting(text, unit):
+    segment = SubtitleSegment(1, 0, 2, text)
+    report = review_subtitle_text([segment])
+    assert any(issue["unit"] == unit for issue in report["issues"]["adjacent_repetition"])
+    assert segment.text == text
+
+@pytest.mark.parametrize("rows,word", [
+    (["新概，", "念就是"], "概念"), (["通过互联网操，", "控舆论"], "操控"),
+    (["通过互联网操，", "纵操控舆论"], "操纵"),
+    (["国家安全不光是物，", "理层面的"], "物理"),
+    (["严重的法律风，险然后呢？"], "风险"),
+    (["要提高媒\n体素养"], "媒体"), (["需要利，", "用技术"], "利用"),
+])
+def test_added_display_punctuation_and_boundaries_are_reviewed(rows, word):
+    segments = [SubtitleSegment(i + 1, i, i + .8, text) for i, text in enumerate(rows)]
+    review = review_subtitle_text(segments)
+    assert any(issue["word"] == word for issue in review["issues"]["common_word_split"])
+
+def test_unlisted_word_punctuation_is_a_review_reminder():
+    review = review_subtitle_text([SubtitleSegment(1, 0, 2, "量，纲")])
+    assert review["counts"]["suspicious_punctuation"] > 0
+
+@pytest.mark.parametrize("text", ["概念、操控、物理、风险、利用和媒体", "风险。风险。", "企 AI 业"])
+def test_intact_words_and_separate_sentences_do_not_trigger(text):
+    review = review_subtitle_text([SubtitleSegment(1, 0, 2, text)])
+    assert review["counts"]["common_word_split"] == 0
+    assert review["counts"]["adjacent_repetition"] == 0
+
+def test_cross_cue_repetition_has_both_cue_numbers():
+    review = review_subtitle_text([SubtitleSegment(1, 0, 1, "就是"),
+                                   SubtitleSegment(2, 1, 2, "就是国家安全")])
+    issue = review["issues"]["adjacent_repetition"][0]
+    assert (issue["cue_from"], issue["cue_to"]) == (1, 2)
+
+@pytest.mark.parametrize("text", ["就是就是风，险", "字幕完整。"])
+def test_verifier_cannot_pass_unreviewed_readability(workflow, text):
+    segments = [SubtitleSegment(1, .2, 1.1, text)]
+    def verifier(result):
+        assert Path(result["text_review"]).is_file()
+        return dict(checks=[dict(category=name, status="passed") for name in pipeline.CHECK_CATEGORIES])
+    result = pipeline.generate(workflow, adapters=pipeline.PipelineAdapters(
+        subtitle_builder=lambda *_: segments, verifier=verifier))
+    report = json.loads(Path(result["checks"]).read_text(encoding="utf-8"))
+    assert result["quality_status"] == "partial"
+    assert next(check for check in report["checks"] if check["category"] == "断句与标点")["status"] == "partial"
+    assert json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))[0]["text"] == text
+
+def test_b_adds_display_issues_to_c_report(workflow, monkeypatch):
+    from videocut import subtitle_segmentation as c
+    monkeypatch.setattr(c, "create_subtitle_segments", lambda *_: [
+        c.SubtitleCue(1, .2, 1.1, "就是就是法律风险", ["就是就是法律风，险"], char_to=2)])
+    result = pipeline.generate(workflow)
+    report = json.loads(Path(result["subtitle_report"]).read_text(encoding="utf-8"))
+    assert report["validation"]["counts"]["common_word_split"] > 0
+    assert report["validation"]["counts"]["adjacent_repetition"] > 0
+    assert not report["validation"]["ok"]
+    assert report["c_validation"]["counts"]["common_word_split"] == 0
+
+def test_b_does_not_erase_e_failure_or_modify_the_original_report():
+    original = dict(checks=[dict(category=name, status="failed" if name == "断句与标点" else "passed")
+                            for name in pipeline.CHECK_CATEGORIES])
+    reviewed = attach_text_review(original, review_subtitle_text([]), "text_review.json")
+    assert pipeline.validate_quality_report(reviewed) == "failed"
+    assert "b_text_review" not in original
+
+
+def test_text_review_tolerates_missing_or_invalid_e_items():
+    report = dict(checks=[
+        dict(category=name, status="passed",
+             items=None if name == "断句与标点" else [])
+        for name in pipeline.CHECK_CATEGORIES])
+    reviewed = attach_text_review(report, review_subtitle_text([]), "text_review.json")
+    segmentation = next(check for check in reviewed["checks"] if check["category"] == "断句与标点")
+    assert segmentation["status"] == "partial"
+    assert [item["name"] for item in segmentation["items"]] == ["B 文本可读性复核"]
+
+
+def test_real_e_report_integration_never_passes_unreviewed_text(workflow):
+    verify = pytest.importorskip("videocut.verify")
+    result = pipeline.generate(workflow, adapters=pipeline.PipelineAdapters(verifier=verify.verify))
+    checks = json.loads(Path(result["checks"]).read_text(encoding="utf-8"))
+    segmentation = next(check for check in checks["checks"] if check["category"] == "断句与标点")
+    assert segmentation["status"] == "partial"
+    assert any(item["name"] == "B 文本可读性复核" for item in segmentation["items"])
+    assert checks["b_text_review"]["manual_review"] == "not_tested"
