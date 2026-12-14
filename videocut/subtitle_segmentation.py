@@ -106,9 +106,10 @@ _COMMON_WORDS = set(
     一个 一些 这些 那些 什么 怎么 为什么 因为 所以 但是 可是 不过 如果
     虽然 尽管 即使 然后 而且 并且 就是 还有 没有 可以 可能 应该 需要 已经
     正在 一直 一起 这样 那样 现在 今天 明天 昨天 时候 问题 方面 生活 时代
-    技术 数据 安全 国家 人民 企业 社会 世界 中国 美国 公司 产品 市场 用户
+    技术 数据 安全 国家 人民 企业 社会 世界 中国 美国 公司 产品 市场 用户 超越
     内容 信息 网络 人工智能 大模型 生成式 深度 伪造 网络诈骗 法律 风险 核心
     保护 利用 延伸 涉及 影响 关系 重要 关键 比如 例如 其实 当然 只是 另外
+    概念 操控 物理 物质 媒体
     此外 因此 于是 接着 首先 其次 最后 总之 换句话说 也就是说 话题 间谍 泄密
     抓间谍 防泄密 每个人 息息相关 方方面面 宏大 以为 很多 早就 这个时代 合规
     合规性 企业 重视 面临 严重 经常 用来 关键点 互联网 操纵 舆论 媒介 素养
@@ -149,15 +150,16 @@ QUESTION_HEADS = (
 IMPERATIVE_HEADS = ("记住", "注意", "千万", "一定", "别", "不要", "千万别", "务必")
 
 # 数字：金额、百分比、日期、数量、单位
-_NUM = r"[+\-−]?[¥￥$€£]?\d+(?:[.,:：/\-]\d+)*"
+_ARABIC_NUM = r"[+\-−]?[¥￥$€£]?\d+(?:[.,:：/\-]\d+)*"
+_CHINESE_NUM = r"[零〇一二两三四五六七八九十百千万亿点]+"
 _UNIT = (
     r"(?:万亿|亿元|万美元|个百分点|毫秒|分钟|小时|公里|千米|厘米|毫米|"
     r"公斤|千克|万吨|万人|亿美元|欧元|美元|英镑|日元|万元|"
     r"GB|MB|TB|KB|GHz|MHz|kg|km|cm|mm|ms|ml|℃|°C|%|％|"
     r"万|亿|千|百|元|年|个月|月|日|号|岁|秒|米|克|吨|倍|人|次|个)"
 )
-_RE_NUMBER = re.compile(_NUM + r"(?:\s*" + _UNIT + r")?")
-_RE_PERCENT = re.compile(_NUM + r"\s*[%％]")
+_RE_NUMBER = re.compile(r"(?:" + _ARABIC_NUM + r"|" + _CHINESE_NUM + r")(?:\s*" + _UNIT + r")?")
+_RE_PERCENT = re.compile(r"(?:" + _ARABIC_NUM + r"|" + _CHINESE_NUM + r")\s*[%％]")
 _RE_DATE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月)?(?:\s*\d{1,2}\s*[日号])?")
 _RE_ORDINAL = re.compile(r"第[0-9０-９一二三四五六七八九十百千两]+(?:名|位|个|条|次|年|月|日|届|期|章|页|节|批|轮)?")
 _RE_LATIN = re.compile(
@@ -1001,6 +1003,11 @@ def _insert_discourse_punct(text: str) -> str:
                 continue
             if marker in {"所以", "因为", "如果"} and prev in "之其如":
                 continue
+            if _splits_word(text[:idx], text[idx:]):
+                continue
+            left_chunk = re.split(r"[，。！？；：、,!?;:]", text[:idx])[-1].strip()
+            if visible_len(left_chunk) < 2:
+                continue
             text = text[:idx] + mark + text[idx:]
             inserted += 1
     return text
@@ -1041,6 +1048,15 @@ def _restore_punctuation(
             if _ends_punct(atoms[b - 1].text) or atoms[b].text[0] in PUNCT_ALL:
                 continue
             if visible_len(text) < max(10, policy.min_cue_chars):
+                continue
+            left_text = "".join(atom.text for atom in atoms[i:b])
+            right_text = "".join(atom.text for atom in atoms[b:j])
+            if _splits_word(left_text, right_text):
+                continue
+            if atoms[b].text[0] in BIND_LEFT or atoms[b - 1].text[-1] in BIND_RIGHT:
+                continue
+            left_chunk = re.split(r"[，。！？；：、,!?;:]", left_text)[-1].strip()
+            if visible_len(left_chunk) < 2 or visible_len(right_text) < 2:
                 continue
             atoms[b - 1].text = atoms[b - 1].text + "，"
             text = "".join(atom.text for atom in atoms[i:j])
@@ -1703,6 +1719,40 @@ def _compare_spans(
     return issues
 
 
+def _common_word_splits(full_text: str, cues: list[SubtitleCue], limit: int = 8) -> list[dict[str, Any]]:
+    """Find known words split across cues or interrupted by punctuation inside a cue."""
+    normalized_chars = []
+    source_positions = []
+    for position, char in enumerate(full_text):
+        if "\u3400" <= char <= "\u9fff":
+            normalized_chars.append(char)
+            source_positions.append(position)
+    normalized = "".join(normalized_chars)
+    issues = []
+    for word in sorted(_COMMON_WORDS, key=lambda value: (-len(value), value)):
+        start = normalized.find(word)
+        while start >= 0:
+            positions = source_positions[start:start + len(word)]
+            owners = [_cue_at_char(cues, position) for position in positions]
+            split_by_cue = any(
+                a is not None and b is not None and a.index != b.index
+                for a, b in zip(owners, owners[1:])
+            )
+            split_by_punctuation = any(
+                any(not char.isspace() and not ("\u3400" <= char <= "\u9fff")
+                    for char in full_text[a + 1:b])
+                for a, b in zip(positions, positions[1:])
+            )
+            if split_by_cue or split_by_punctuation:
+                issues.append({"word": word, "text": full_text[positions[0]:positions[-1] + 1],
+                               "cue_from": owners[0].index if owners[0] else None,
+                               "cue_to": owners[-1].index if owners[-1] else None})
+                if len(issues) >= limit:
+                    return issues
+            start = normalized.find(word, start + 1)
+    return issues
+
+
 def validate_plan(plan: SubtitlePlan) -> dict[str, Any]:
     policy = plan.policy
     cues = plan.cues
@@ -1720,6 +1770,7 @@ def validate_plan(plan: SubtitlePlan) -> dict[str, Any]:
         (m.start(), m.end(), m.group()) for m in _RE_ACRONYM.finditer(full_text) if len(m.group()) > 1
     ]
     latin_splits = _compare_spans(full_text, cues, latin_spans, "abbreviation")
+    word_splits = _common_word_splits(full_text, cues)
 
     missing_punct = [
         {"cue": c.index, "text": c.text} for c in cues if not _ends_punct(c.text)
@@ -1758,6 +1809,7 @@ def validate_plan(plan: SubtitlePlan) -> dict[str, Any]:
         "protected_term_split": term_splits,
         "number_unit_split": number_splits,
         "abbreviation_split": latin_splits,
+        "common_word_split": word_splits,
         "missing_punctuation": missing_punct,
         "too_many_lines": too_many_lines,
         "line_over_limit": line_over,

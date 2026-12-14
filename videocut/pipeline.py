@@ -64,6 +64,8 @@ class GenerateOptions:
     auto_apply: bool = False
     review_task: Optional[str] = None
     selected_ids: tuple = ()
+    target_orientation: Optional[str] = None
+    fit_mode: str = "off"
 
 
 @dataclass
@@ -80,7 +82,8 @@ class PipelineAdapters:
 
 def load_adapters(spec=None):
     if not spec:
-        return PipelineAdapters()
+        from .team_adapters import release_adapters
+        return release_adapters()
     module, separator, factory = spec.partition(":")
     if not separator:
         raise ValueError("适配器请使用 模块名:工厂函数 格式。")
@@ -128,7 +131,7 @@ def write_srt(segments, path):
 
 def generate(options, *, adapters=None, on_event=None, task_id=None):
     """Produce checked outputs or raise GenerationError. Never prompts for input."""
-    adapters = adapters or PipelineAdapters()
+    adapters = adapters if adapters is not None else load_adapters()
     task_id = task_id or uuid.uuid4().hex
     if not task_id.isalnum() or len(task_id) > 64:
         raise ValueError("任务标识无效。")
@@ -165,6 +168,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("快剪不接受 AI 删减参数。")
         if options.selected_ids and not options.review_task or options.review_task and options.auto_apply:
             raise ValueError("请选择一种应用建议的方式。")
+        if options.target_orientation not in (None, "portrait", "landscape"):
+            raise ValueError("目标画幅只能是 portrait、landscape 或留空。")
+        if options.fit_mode not in ("off", "auto", "crop", "pad"):
+            raise ValueError("缩放/裁切模式只能是 off、auto、crop 或 pad。")
+        if options.fit_mode != "off" and not options.target_orientation:
+            raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
+        effective_fit = ("auto" if options.target_orientation and options.fit_mode == "off"
+                         else options.fit_mode)
         check_tools()
         media = inspect_media(options.video)
         if options.template:
@@ -247,6 +258,21 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             transcript = remap_transcript_for_cut(transcript, tasks)
         write_json(task_dir / "deletions.json", deleted)
         transcript.save(str(task_dir / "mapped_transcript.json"))
+        effective_media = dict(media)
+        fit_plan, fit_report = None, None
+        if effective_fit != "off" and options.target_orientation:
+            emit("识别", "running", "正在按目标画幅缩放/裁切视频（保护人物主体）。")
+            from .render.effects import fit_video
+            fitted_path = task_dir / "fitted.mp4"
+            fit_plan = fit_video(effective_video, str(fitted_path),
+                                 options.target_orientation, effective_fit)
+            fit_report = task_dir / "fit_report.json"
+            write_json(fit_report, fit_plan)
+            if not fit_plan.get("skipped"):
+                effective_video = fit_plan["video"]
+                effective_media = inspect_media(effective_video)
+            if not fit_plan.get("subject_kept", True):
+                warnings.append("强制裁切模式下人物保守区未能完整保留，建议改用 auto 或 pad 模式。")
         emit("识别", "completed", "语音识别完成。" +
              (f"已剪去 {len(deleted)} 处。" if deleted else "保留全部原片内容。"))
 
@@ -256,7 +282,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             subtitle_report = None
         else:
             from .team_adapters import build_subtitles
-            segments, c_report = build_subtitles(transcript, template, media)
+            segments, c_report = build_subtitles(transcript, template, effective_media)
             subtitle_report = task_dir / "subtitle_report.json"
             write_json(subtitle_report, c_report)
             hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
@@ -266,6 +292,26 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             if not c_report["validation"]["ok"]:
                 warnings.append("C 字幕规则检查有待复核项，详情见 subtitle_report.json；未计为质量验收通过。")
         segments = canonical_segments(segments, transcript.duration)
+        from .text_review import review_subtitle_text, attach_text_review
+        text_review = review_subtitle_text(segments)
+        text_review_path = task_dir / "text_review.json"
+        write_json(text_review_path, text_review)
+        if subtitle_report:
+            # Retain C's raw evidence and expose B's extra checks in the shared report.
+            c_report["b_text_review"] = text_review
+            c_report["c_validation"] = c_report["validation"]
+            counts = dict(c_report["validation"]["counts"])
+            issues = dict(c_report["validation"]["issues"])
+            for name, count in text_review["counts"].items():
+                counts[name] = max(counts.get(name, 0), count)
+                issues[name] = list(issues.get(name, [])) + text_review["issues"][name]
+            c_report["validation"] = dict(c_report["validation"], counts=counts, issues=issues,
+                ok=c_report["validation"]["ok"] and text_review["ok"])
+            write_json(subtitle_report, c_report)
+        warnings.append("字幕文本需要人工复核：" +
+                        (f"发现 {sum(text_review['counts'].values())} 处重复词、拆词或可疑标点。"
+                         if not text_review["ok"] else "规则未发现可疑项。") +
+                        "详情见 text_review.json；未自动改字或删音频。")
         srt_path = task_dir / "subtitles.srt"
         write_srt(segments, srt_path)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
@@ -274,17 +320,17 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         emit("动效", "running", "正在准备字幕渲染。")
         layout_report = None
         if adapters.effect_builder:
-            asset = Path(adapters.effect_builder(segments, template, task_dir, media)).resolve()
+            asset = Path(adapters.effect_builder(segments, template, task_dir, effective_media)).resolve()
             if asset.suffix.lower() not in {".srt", ".ass"} or not asset.is_file():
                 raise ValueError("动效模块没有提供有效的 ASS 或 SRT 渲染文件。")
         else:
             from .output.styled import prepare_subtitles
-            asset, layout_report = prepare_subtitles(segments, template, task_dir, media,
+            asset, layout_report = prepare_subtitles(segments, template, task_dir, effective_media,
                                                      preserve_lines=not adapters.subtitle_builder)
         if layout_report is None and (task_dir / "layout.json").is_file():
             layout_report = task_dir / "layout.json"
         if (task_dir / "d_contract.json").is_file():
-            warnings.append("D 适配器仅供联调，独立 PRD 验收尚未通过；契约检查不代表视觉验收。")
+            warnings.append("动效契约检查已执行；实际画面观感和音画同步仍需人工复核。")
         missing = [name for name, connected in integration.items() if not connected]
         if missing:
             warnings.append("联调版本：" + "、".join(missing) + " 模块尚未正式接入，未通过全队成片验收。")
@@ -295,10 +341,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         final_path = task_dir / "final.mp4"
         render_video(effective_video, asset, final_path)
         output_media = inspect_media(final_path)
-        tolerance = max(1.0 / media["fps"] if media["fps"] else 0.05, 0.05)
+        tolerance = max(1.0 / effective_media["fps"] if effective_media["fps"] else 0.05, 0.05)
         if (output_media["video_codec"] != "h264" or output_media["audio_codec"] != "aac"
-                or output_media["width"] != media["width"]
-                or output_media["height"] != media["height"]
+                or output_media["width"] != effective_media["width"]
+                or output_media["height"] != effective_media["height"]
                 or abs(output_media["duration"] - transcript.duration) > tolerance + 0.001
                 or not srt_path.stat().st_size):
             raise ValueError("导出文件的编码、画幅或时长不符合预期，请查看详细日志。")
@@ -310,6 +356,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       task_dir=str(task_dir), video=str(final_path), srt=str(srt_path),
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
                       subtitle_report=str(subtitle_report) if subtitle_report else None,
+                      text_review=str(text_review_path),
+                      fit=fit_plan,
+                      fit_report=str(fit_report) if fit_report else None,
                       effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,
                       quality_status="not_tested",
                       subtitles=str(task_dir / "subtitles.json"), input_media=media,
@@ -331,6 +380,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             except Exception as exc:
                 warnings.append(f"自检模块运行失败，成片已保存，请重新自检：{exc}")
                 report["error"] = str(exc)
+        report = attach_text_review(report, text_review, text_review_path)
+        if result["quality_status"] != "not_tested":
+            result["quality_status"] = validate_quality_report(report)
         write_json(task_dir / "checks.json", report)
         result["checks"] = str(task_dir / "checks.json")
         write_json(task_dir / "result.json", result)

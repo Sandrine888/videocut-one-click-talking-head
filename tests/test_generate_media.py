@@ -1,4 +1,5 @@
 """Actual FFmpeg export checks; ASR is isolated in separate real smoke runs."""
+import json
 from pathlib import Path
 import shutil
 
@@ -34,6 +35,13 @@ def test_actual_non_aac_export_preserves_size_and_duration(real_video, tmp_path,
     assert output["video_codec"] == "h264" and output["audio_codec"] == "aac"
     assert (output["width"], output["height"]) == (320, 180)
     assert abs(output["duration"] - 3.0) <= .05
+    assert all(result["integration"].values())
+    assert result["completion_level"] == "integrated"
+    report = json.loads(Path(result["checks"]).read_text(encoding="utf-8"))
+    assert report["owner"].startswith("E 自检")
+    assert result["quality_status"] == "partial"
+    assert next(c for c in report["checks"] if c["category"] == "输出完整")["status"] == "passed"
+    assert json.loads(Path(result["effect_report"]).read_text(encoding="utf-8"))["ok"]
     # Decode both streams, not only the container header.
     run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
 
@@ -57,3 +65,33 @@ def test_invalid_file_has_clear_media_failure(tmp_path):
 
 def test_audio_detector_does_not_infer_silence_from_no_asr_text(real_video):
     assert verified_silences(str(real_video), 3.0) == []
+
+
+def test_pipeline_fit_landscape_to_portrait_updates_subtitles_and_verify(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    result = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "fit-out"),
+        target_orientation="portrait", fit_mode="auto",
+    ))
+    output = result["output_media"]
+    assert (output["width"], output["height"]) == (1080, 1920)
+    assert output["video_codec"] == "h264" and output["audio_codec"] == "aac"
+    assert abs(output["duration"] - 3.0) <= 0.1
+    assert result["fit"] and result["fit"]["mode"] == "crop" and result["fit"]["subject_kept"]
+    assert Path(result["fit_report"]).is_file()
+    sub_report = json.loads(Path(result["subtitle_report"]).read_text(encoding="utf-8"))
+    assert sub_report["policy"]["orientation"] == "portrait"
+    assert sub_report["policy"]["max_chars_per_line"] == 16
+    layout = json.loads(Path(result["layout_report"]).read_text(encoding="utf-8"))
+    assert layout["style"]["orientation"] == "portrait"
+    checks = json.loads(Path(result["checks"]).read_text(encoding="utf-8"))
+    assert next(c for c in checks["checks"] if c["category"] == "输出完整")["status"] == "passed"
+    assert Path(result["text_review"]).is_file()
+    run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
+
+
+def test_pipeline_rejects_fit_without_target_orientation(real_video, tmp_path):
+    with pytest.raises(pipeline.GenerationError, match="目标画幅"):
+        pipeline.generate(pipeline.GenerateOptions(
+            str(real_video), str(tmp_path / "bad-fit"), fit_mode="auto",
+        ))

@@ -1,9 +1,10 @@
-# D 模块 · 跨模块接口契约 v1.3
+# D 模块 · 跨模块接口契约 v1.4
 
-> 目的：D（基础动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
+> 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
 > 所有输入均为 JSON 可序列化对象；D 只读不改 C 的文本、只读 A 的配置。
 > v1.3（2026-12-01）：按 PRD 验收报告修复换行保真、自检有效性、高亮跨行、错误契约四项。
+> v1.4（2026-12-07）：按新版分工说明新增横竖屏缩放/裁切（`crop_plan`/`fit_video`，`render(fit=...)`、CLI `--fit`）。
 
 ## 1. 输入约定
 
@@ -61,9 +62,13 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 只要字幕、不碰视频。**返回 ASS 文件路径（str）**。`out_path` 缺省写
 `effects_output/light.ass`（或 `noeffects.ass`）。
 
-### 2.2 `render(video, segments, template=None, chapters=None, out_dir="effects_output", orientation="auto", run_check=True) -> RenderResult`
+### 2.2 `render(video, segments, template=None, chapters=None, out_dir="effects_output", orientation="auto", run_check=True, fit="off") -> RenderResult`
 
 顶层配对入口，**返回渲染结果对象** `RenderResult`（dataclass，可 `.to_dict()`）：
+
+`fit`（v1.4）：横竖屏互转开关——`off`（默认，按原片方向烧录）/ `crop`（裁切铺满，保人物）
+/ `pad`（缩入黑边）/ `auto`（能裁则裁，否则黑边）。非 off 时在烧字幕前先跑一次
+`fit_video`，用转换后的中间片继续动效链路，时长与音频不变。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -74,6 +79,7 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 | `report_path` | str \| None | 自检报告 JSON（`run_check=False` 时 None） |
 | `checks` | dict | `{"face_block": int, "edge_touch": int, "over_two_lines": int}`（按违规帧数计） |
 | `valid` | bool | 自检报告是否逐条覆盖有效（`run_check=False` 时恒为 True） |
+| `fit` | dict \| None | 缩放/裁切方案（`fit="off"` 时 None）；含 `mode`/`filter`/`crop`/`subject_kept`/`video` |
 | `.ok` | property | bool，checks 全 0 **且** `valid` 为真才通过 |
 
 ### 2.4 `check_frames` 报告结构（v1.3 有效性强化）
@@ -89,6 +95,29 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 
 媒体不可用不再静默返回零违规：视频不存在或 ffprobe 读不出时长抛 `MediaError`；
 抽帧全部失败抛 `RenderError`。
+
+### 2.5 横竖屏缩放/裁切（v1.4，分工说明：处理缩放裁切、确保人物不被裁掉）
+
+**`crop_plan(src_w, src_h, dst_w, dst_h, mode="auto") -> Dict`** —— 纯几何、可单测，不碰文件。
+人物保守区 `SUBJECT_BOX = (0.36, 0.18, 0.64, 0.45)`（归一化：中央 28% 宽 × 18%–45% 高，人像肩头）。
+返回：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `mode` | str | `scale`（同比例仅缩放）/ `crop`（裁切铺满）/ `pad`（缩入黑边） |
+| `filter` | str | 可直接喂 ffmpeg `-vf` 的滤镜链 |
+| `crop` | [x,y,w,h] \| None | 裁切窗口；pad/scale 时 None |
+| `subject_box_px` | [x,y,w,h] | 保守区像素坐标，供调用方核验 |
+| `subject_kept` | bool | 保守区是否完整落在窗口内 |
+
+- `mode="crop"`：裁切窗口偏移保证 `subject_box_px` 完整保留；保守区宽/高超过窗口时 `subject_kept=False`（不隐瞒）。
+- `mode="pad"`：`scale=..:force_original_aspect_ratio=decrease,pad=..`，人物必然不裁。
+- `mode="auto"`：`crop` 能保人则裁，否则回退 `pad`。
+- 尺寸非法或 `mode` 非 crop/pad/auto 抛 `InputError`。
+
+**`fit_video(video, out_path, target, mode="auto") -> Dict`** —— 落地执行：读原片分辨率→`crop_plan`→单次 ffmpeg（`-c:a copy`，不改时长/帧率）。`target` 取 `"portrait"`/`"landscape"`（对应 1080×1920 / 1920×1080）或 `(w, h)`。已是目标画幅则 `skipped=True` 原样返回。视频缺失/读不出分辨率抛 `MediaError`；ffmpeg 失败或缺失抛 `RenderError`。
+
+> 说明：`fit` 只在烧字幕**之前**做一次画幅归一，动效（F1–F5）与两版对照逻辑完全不变。
 
 ### 2.3 底层函数（保留，供细粒度调用）
 
@@ -132,6 +161,8 @@ CLI：
 ```bash
 python -m videocut.render.effects --video x.mp4 --srt x.srt --template tpl.json --out out
 python -m videocut.render.effects --video x.mp4 --segments segs.json --chapters chaps.json
+# v1.4 横竖屏互转（先把原片缩放/裁切到目标画幅再烧字幕）：
+python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation portrait --fit auto
 ```
 
 ## 5. 待与其它模块确认的事项

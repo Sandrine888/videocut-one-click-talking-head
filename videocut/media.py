@@ -25,6 +25,8 @@ def run_process(args, *, timeout=3600, cwd=None):
 
 
 def tool(name):
+    from .runtime import prepare_runtime
+    prepare_runtime()
     executable = shutil.which(name)
     if not executable:
         raise MediaError(f"缺少 {name}，请安装 FFmpeg 并重新打开工具。")

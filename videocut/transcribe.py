@@ -18,6 +18,9 @@ from dataclasses import dataclass, asdict
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
+from .runtime import configure_console
+
+configure_console()
 console = Console()
 
 
@@ -214,12 +217,13 @@ def source_digest(video_path):
 
 
 def resolve_model_name(model):
+    from .runtime import application_root
     if model == "paraformer-zh":
         # Known default FunASR alias: use already downloaded weights directly,
         # avoiding a hub metadata request on every local run.
         cache_root = Path(os.environ.get("MODELSCOPE_CACHE", str(Path.home() / ".cache" / "modelscope")))
         name = "speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch"
-        for candidate in (Path(__file__).resolve().parent.parent / "models" / model, cache_root / "models" / ("iic--" + name) / "snapshots" / "master",
+        for candidate in (application_root() / "models" / model, cache_root / "models" / ("iic--" + name) / "snapshots" / "master",
                           cache_root / "hub" / "models" / "iic" / name,
                           cache_root / "hub" / "iic" / name):
             if (candidate / "model.pt").is_file() and (candidate / "config.yaml").is_file():
@@ -280,10 +284,21 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
     config_hash = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     directory = Path(cache_dir) if cache_dir else video_path.parent / ".videocut-cache"
     directory.mkdir(parents=True, exist_ok=True)
-    json_path = directory / f"{source_hash}_{config_hash}.transcript.json"
-    if json_path.exists():
+    # Keep cache filenames well under Windows MAX_PATH; full SHA-256 and
+    # configuration are still verified inside the JSON payload.
+    json_path = directory / f"{source_hash[:24]}_{config_hash[:24]}.transcript.json"
+    legacy_path = directory / f"{source_hash}_{config_hash}.transcript.json"
+    read_path = None
+    for candidate in (json_path, legacy_path):
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
+            if candidate.exists():
+                read_path = candidate
+                break
+        except OSError:
+            continue
+    if read_path is not None:
+        try:
+            data = json.loads(read_path.read_text(encoding="utf-8"))
             if (data["schema_version"] != 2 or data["source_sha256"] != source_hash
                     or data["configuration"] != settings or data["complete"] is not True):
                 raise ValueError("缓存身份不匹配")
@@ -292,11 +307,11 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
                                       raw["duration"], [CharTimestamp(**c) for c in raw["chars"]])
             validate_transcript(result)
             if on_event:
-                on_event("cache_hit", str(json_path))
+                on_event("cache_hit", str(read_path))
             return result
         except (ValueError, KeyError, TypeError, OSError):
             if on_event:
-                on_event("cache_invalid", str(json_path))
+                on_event("cache_invalid", str(read_path))
     if on_event:
         on_event("recognizing", "正在识别语音，首次准备模型可能需要较长时间。")
     if local_only:
@@ -310,7 +325,7 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
     payload = dict(schema_version=2, source_sha256=source_hash, configuration=settings,
                    complete=True, transcript=result.to_dict())
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                     suffix=".tmp", delete=False) as temporary:
+                                     prefix="vc", suffix=".tmp", delete=False) as temporary:
         temp_path = Path(temporary.name)
         json.dump(payload, temporary, ensure_ascii=False, indent=2)
     try:

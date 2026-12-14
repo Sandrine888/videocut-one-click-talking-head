@@ -4,7 +4,7 @@
 
 Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，点击生成，在页面预览并保存 MP4 和 SRT。默认保留全部内容。
 
-当前提供供团队接入的试运行页面，用于验证 B 的任务接口；E 可以替换页面并接入正式的预览、下载和自检。A 的模板、静态排版和 C 的语义字幕已默认接入。D 提供显式联调适配器，因独立验收未通过而未默认启用；E 正式自检待接入。当前标记联调版本，不代表完整成片验收通过。
+当前提供本机试用页面，支持两种模式、预览、下载和六类自检。默认入口统一接入 A 的模板和排版、C 的语义字幕、D 的基础动效与 E 的自检。实际听辨、音画同步、画面观感与跨机器统计仍待验收，不能把模块接入完成当作完整成片质量通过。本文后面的日期章节为历史记录，当前状态以本段和 2026-12-06 收尾说明为准。
 
 需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。新机器可先执行 `scripts/setup_runtime.ps1`，它会创建 `venv_build`、安装依赖并把模型下载到 `models/paraformer-zh/`。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为，但 `generate_srt` 默认已切到 C 的可读断句；需要旧行为时传 `readable=False`。
 
@@ -12,6 +12,8 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --output-dir results
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --trim-silence
+    .\venv_build\Scripts\python.exe -m videocut.cli generate "横片.mp4" --target-orientation portrait --fit auto
+    .\venv_build\Scripts\python.exe -m videocut.cli subtitles "transcript.json" --out "out.srt" --report "report.json"
     .\venv_build\Scripts\python.exe -m videocut.cli serve
     .\venv_build\Scripts\python.exe -m videocut.cli subtitles "mapped_transcript.json" --out readable.srt --report readable_report.json --width 720 --height 1280
 
@@ -32,7 +34,9 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 - final.mp4：烧录字幕的 H.264 / AAC 视频。
 - subtitles.srt 与 subtitles.json：同一份最终字幕条目。
-- subtitle_report.json：默认 C 模块的有效断句策略、逐条分行、阅读速度、规则检查和统计。丢字、术语拆分与时间异常阻止导出；速度等提示单独保留，不标质量通过。
+- subtitle_report.json：默认 C 模块的有效断句策略、逐条分行、阅读速度、规则检查和统计，同时合并 B 的最终文本复核计数（原始 C 结果保留在 `c_validation`）。丢字、术语拆分与时间异常阻止导出；速度与可疑文本提醒单独保留，不标质量通过。
+- text_review.json：B 对最终输出字幕分行和标点的复核记录（相邻重复、常见词拆词/词中逗号、可疑单字逗号），只提醒不自动改字或删音频。
+- fit_report.json：当启用横竖屏互转（`target_orientation` / `fit_mode`）时，D 的 `fit_video` 缩放/裁切方案与人物保守区保留记录。
 - d_effective_config.json、d_raw.ass、d_contract.json、effects.ass：显式 D 联调时的字段映射、原始输出、契约检查和最终渲染文件；失败保留原始输出和诊断。
 - subtitles.ass 与 layout.json：使用默认静态渲染时，A 输出的排版文件和逐条行数、估算宽度检查；不能代替人工视觉检查。
 - transcript.json、mapped_transcript.json：原始和映射后的识别结果。
@@ -40,7 +44,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 - effective_config.json、input_media.json：有效参数和媒体信息。
 - progress.json、result.json：事件和成功结果。
 - error.json、error.log：失败原因，失败不产生正常 result.json。
-- checks.json：检查状态；E 未接入时为 B 的基础交接记录，人工项目为未测。
+- checks.json：默认由 E 产出的六类检查；显式自定义适配器未接 E 时为 B 的基础交接记录，人工项目为未测。
 
 缓存位于输出目录的 cache 子目录。缓存键包含文件内容 SHA256 和识别配置 SHA256。配置涵盖后端、模型路径或名称、FunASR 版本、本地权重版本和分段长度。改画面样式不重复识别。旧同名 transcript.json 不直接信任。
 
@@ -48,7 +52,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 videocut.pipeline.generate(options, adapters=..., on_event=...) 是网页与命令共用的唯一主链。
 
-GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding；trim_silence 默认 False。内部时间统一为秒。
+GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding、mode、auto_apply、review_task、selected_ids、target_orientation、fit_mode；trim_silence 默认 False，target_orientation 默认 None，fit_mode 默认 "off"。内部时间统一为秒。
 
 进度事件含 task_id、stage、status、message、elapsed_seconds 和 UTC timestamp。校验是前置步骤；四阶段为识别、字幕、动效、导出。事件 status 为 running、completed、failed。动效阶段准备渲染文件，导出阶段实际编码。
 
@@ -56,7 +60,7 @@ GenerateOptions 包括 video、output_dir、trim_silence、template、model_name
 
 ## A C D E 适配器
 
-启动可传 --adapters 团队模块:工厂函数，工厂返回 videocut.pipeline.PipelineAdapters。
+不传 --adapters 时使用 `videocut.team_adapters:release_adapters`，接入 D 和 E。Python 的 `generate(options)`、命令行和网页共用此默认值。显式传 --adapters 团队模块:工厂函数时按提供的工厂执行，工厂返回 videocut.pipeline.PipelineAdapters；不会偷偷补齐调用方明确省略的回调。只需要静态字幕时可选 `videocut.team_adapters:static_adapters`，仍保留 E 自检。
 
 | 提供者 | 回调字段与参数 | 输出 |
 | --- | --- | --- |
@@ -69,7 +73,7 @@ GenerateOptions 包括 video、output_dir、trim_silence、template、model_name
 
 未提供 D 的 `effect_builder` 时，使用 `output.styled.prepare_subtitles` 生成静态 ASS，并核对 C 已确定的分行不被改变，视频仍由 B 单次编码。旧 `output.local` 保留旧 `cut` 的兼容接口；A 的独立 SRT 烧录入口为 `python -m videocut.output.styled`。
 
-D 联调入口（需要另行提供通过修复的 D 源码，并安装 `.[effects]`；该 extra 只提供 pysubs2 依赖）：
+D 的旧显式联调入口仍兼容（仅接 D，不接 E；正式试用请直接使用默认入口）：
 
     python -m videocut.cli generate "原片.mp4" --adapters videocut.team_adapters:d_preview_adapters
     python -m videocut.cli serve --adapters videocut.team_adapters:d_preview_adapters
@@ -91,13 +95,15 @@ E 报告约定：checks 为列表，每项含 category、status，可附 message
 | GET / | 无 | 页面和会话 |
 | GET /api/health | 会话 | ready、issues、模型提示 |
 | POST /api/import | 视频原始字节；URL 编码的 X-Filename；Content-Length 必填 | import_id、name、media |
-| POST /api/jobs | JSON 的 import_id、trim_silence | task_id、status、message |
+| POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/target_orientation/fit_mode | task_id、status、message |
 | GET /api/jobs/{task_id} | 任务标识 | 持久化状态、事件、成功结果 |
 | GET /files/{task_id}/video | 完成任务 | MP4，支持单区间 Range |
 | GET /files/{task_id}/srt | 完成任务 | SRT 下载 |
 | GET /files/{task_id}/checks | 完成任务 | 检查记录 |
 | GET /files/{task_id}/subtitles | 完成任务 | 唯一字幕条目 JSON，供 E 预览 |
-| GET /files/{task_id}/subtitle_report | 完成任务 | C 规则检查与统计 |
+| GET /files/{task_id}/subtitle_report | 完成任务 | C 规则检查与统计（含 B 文本复核汇总） |
+| GET /files/{task_id}/text_review | 完成任务 | B 最终字幕文本复核记录 JSON |
+| GET /files/{task_id}/fit_report | 完成任务且启用横竖屏互转 | D 缩放/裁切方案与人物保留记录 |
 | GET /files/{task_id}/layout_report | 完成任务 | A 排版检查 |
 | GET /files/{task_id}/effect_report | 完成任务且已生成报告 | B 对 D 的契约检查 |
 | GET /files/{task_id}/log | 失败任务 | 详细错误记录 |

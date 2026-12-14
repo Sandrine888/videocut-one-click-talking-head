@@ -30,6 +30,9 @@ def test_review_and_selected_cut_share_real_video_and_subtitle_clock(real_video,
     monkeypatch.setattr(advanced,'ask',lambda *a:pytest.fail('已审核的建议不应再次调用模型'))
     selected=pipeline.generate(replace(opts,review_task=review['task_id'],selected_ids=(1,)))
     for result in (automatic, selected):
+        assert all(result['integration'].values()) and result['quality_status'] == 'partial'
+        checks=json.loads(Path(result['checks']).read_text('utf-8'))['checks']
+        assert next(c for c in checks if c['category']=='输出完整')['status']=='passed'
         assert result['applied_ids']==[1] and abs(result['output_media']['duration']-2.2)<.051
         subs=json.loads(Path(result['subtitles']).read_text('utf-8'))
         # C restores punctuation and leads speech by its configured 50 ms.
