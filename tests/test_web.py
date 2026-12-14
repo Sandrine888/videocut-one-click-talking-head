@@ -83,8 +83,13 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
         srt.write_text("你好", encoding="utf-8")
         subtitles = directory / "subtitles.json"
         subtitles.write_text('[{"text":"你好"}]', encoding="utf-8")
+        text_review = directory / "text_review.json"
+        text_review.write_text('{"ok":true,"counts":{}}', encoding="utf-8")
+        fit_report = directory / "fit_report.json"
+        fit_report.write_text('{"mode":"crop","subject_kept":true}', encoding="utf-8")
         return {"video": str(video), "srt": str(srt), "task_dir": str(directory),
-                "subtitles": str(subtitles), "effect_report": None}
+                "subtitles": str(subtitles), "text_review": str(text_review),
+                "fit_report": str(fit_report), "effect_report": None}
     server.manager.runner = runner
     imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
                                              headers={"X-Filename": "source.mp4"})).read())
@@ -106,9 +111,27 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
         assert response.read().decode() == "你好"
     with client.open(base + "/subtitles") as response:
         assert json.loads(response.read()) == [{"text": "你好"}]
+    with client.open(base + "/text_review") as response:
+        assert json.loads(response.read())["ok"] is True
+    with client.open(base + "/fit_report") as response:
+        assert json.loads(response.read())["mode"] == "crop"
     with pytest.raises(HTTPError) as unavailable:
         client.open(base + "/effect_report")
     assert unavailable.value.code == 404
     with pytest.raises(HTTPError) as error:
         client.open(Request(base + "/video", headers={"Range": "bytes=99-100"}))
     assert error.value.code == 416
+
+
+def test_jobs_validate_fit_options(service):
+    _, url, client = service
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    with pytest.raises(HTTPError) as error:
+        client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "fit_mode": "auto"}).encode()))
+    assert error.value.code == 400
+    with pytest.raises(HTTPError) as error2:
+        client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "target_orientation": "square"}).encode()))
+    assert error2.value.code == 400

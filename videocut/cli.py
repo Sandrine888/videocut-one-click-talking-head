@@ -10,6 +10,7 @@ from rich.panel import Panel
 
 from . import __version__
 from .config import config_manager
+from .runtime import prepare_runtime
 
 # Rich 控制台用于美化输出
 console = Console()
@@ -23,7 +24,7 @@ def main():
 
     自动识别口误，一键生成精剪视频
     """
-    pass
+    prepare_runtime()
 
 
 @main.command()
@@ -69,14 +70,41 @@ def cut(video: str, output: str, skip_ai: bool):
 @click.option("--model-name", default="paraformer-zh", show_default=True)
 @click.option("--mode", type=click.Choice(["quick", "advanced"]), default="quick", show_default=True)
 @click.option("--auto-apply", is_flag=True, help="在进阶模式中自动应用可定位的删减建议。")
-def generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply):
+@click.option("--target-orientation", type=click.Choice(["portrait", "landscape"]), default=None,
+              help="横竖屏互转目标画幅（不填保持原画幅）。")
+@click.option("--fit", "fit_mode", type=click.Choice(["off", "auto", "crop", "pad"]),
+              default="off", show_default=True,
+              help="横竖屏缩放/裁切策略（auto 优先保人裁切，超宽自动黑边）。")
+def generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
+             target_orientation, fit_mode):
     """一次生成字幕成片，全程不询问。"""
     from .commands.generate_cmd import run_generate
     from .pipeline import GenerationError
     try:
-        run_generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply)
+        run_generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
+                     target_orientation=target_orientation, fit_mode=fit_mode)
     except GenerationError as exc:
         raise click.ClickException(f"{exc.stage}失败：{exc}；详细日志：{exc.task_dir}") from exc
+
+
+@main.command()
+@click.argument("transcript_json", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", required=True, type=click.Path(dir_okay=False), help="输出 SRT 路径")
+@click.option("--report", default=None, type=click.Path(dir_okay=False), help="输出校验 JSON 路径")
+@click.option("--width", default=720, show_default=True, type=int)
+@click.option("--height", default=1280, show_default=True, type=int)
+def subtitles(transcript_json, out, report, width, height):
+    """把已有 transcript.json 转成易读 SRT（不重新识别、不转码）。"""
+    from .readable import render_readable_srt, transcript_from_json
+
+    payload = render_readable_srt(
+        transcript_from_json(transcript_json), out,
+        width=width, height=height, report_path=report,
+    )
+    console.print(f"[green]✓ 已生成 {payload['cue_count']} 条字幕: {payload['srt']}[/green]")
+    if not payload["validation"]["ok"]:
+        console.print("[yellow]字幕规则检查有待复核项，请查看报告。[/yellow]")
+        raise SystemExit(2)
 
 
 @main.command()

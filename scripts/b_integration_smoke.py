@@ -35,8 +35,13 @@ def validate_result(result):
         assert cue["text"] == srt_cue.text == "\n".join(display["lines"])
         assert round(cue["start"] * 1000) == srt_cue.start_ms == display["start_ms"]
         assert round(cue["end"] * 1000) == srt_cue.end_ms == display["end_ms"]
-    assert result["quality_status"] == "not_tested"
-    assert result["integration"] == dict(A=True, C=True, D=False, E=False)
+    checks = read(result["checks"])
+    assert checks["owner"].startswith("E 自检")
+    assert result["quality_status"] == pipeline.validate_quality_report(checks) == "partial"
+    assert next(c for c in checks["checks"] if c["category"] == "输出完整")["status"] == "passed"
+    assert not any(c["status"] == "failed" for c in checks["checks"])
+    assert result["integration"] == dict(A=True, C=True, D=True, E=True)
+    assert result["completion_level"] == "integrated" and read(result["effect_report"])["ok"]
     assert result["cache_hit"]
     run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
     return dict(task_id=result["task_id"], video=result["video"],
@@ -114,7 +119,7 @@ def main():
             assert job["status"] == "completed", job
             report["runs"].append(dict(case="http", **validate_result(job["result"])))
             base = url + "/files/" + job["task_id"]
-            for kind in ("subtitles", "subtitle_report", "layout_report", "checks"):
+            for kind in ("subtitles", "subtitle_report", "layout_report", "effect_report", "checks"):
                 assert isinstance(json.loads(client.open(base + "/" + kind).read()), (list, dict))
             with client.open(Request(base + "/video", headers={"Range": "bytes=0-1023"})) as response:
                 assert response.status == 206 and len(response.read()) == 1024

@@ -1,7 +1,7 @@
 """B-owned bridges for the independently delivered A, C and D modules.
 
-C is bundled and used by default. D remains an explicit preview integration
-until its acceptance defects are fixed; importing this module does not load D.
+C, D and E are bundled in the default release workflow. Imports remain lazy
+so command help and startup do not load the speech recognition model.
 """
 
 from copy import deepcopy
@@ -23,7 +23,7 @@ def build_subtitles(transcript, template, media):
         width=style.width, height=style.height, orientation=style.orientation,
         max_lines=style.max_lines, max_chars=style.max_chars,
         min_chars=style.target_min_chars,
-        side_margin_ratio=template["side_margin_ratio"],
+        side_margin_ratio=style.margin_x / style.width,
         bottom_margin_ratio=template["bottom_margin_ratio"],
         fade_in_ms=style.fade_in_ms,
         font_short_edge_ratio=template[style.orientation]["font_short_edge_ratio"],
@@ -54,8 +54,8 @@ def map_d_template(template, media):
         "chars_per_line": {name: [template[name]["target_min_chars"], template[name]["max_chars"]]
                            for name in ("portrait", "landscape")},
         "max_lines": style.max_lines,
-        "safe_area": {"left_pct": template["side_margin_ratio"] * 100,
-                      "right_pct": template["side_margin_ratio"] * 100,
+        "safe_area": {"left_pct": style.margin_x / style.width * 100,
+                      "right_pct": style.margin_x / style.width * 100,
                       "bottom_pct": template["bottom_margin_ratio"] * 100},
         "font": {"name": style.font, "size_portrait": style.font_px,
                  "size_landscape": style.font_px},
@@ -80,7 +80,7 @@ def build_d_effects(segments, template, task_dir, media):
         effects = importlib.import_module("videocut.render.effects")
         import pysubs2
     except ModuleNotFoundError as exc:
-        raise ValueError("D 联调模块或 pysubs2 尚未安装；请使用默认静态模式，或先提供 D 模块和 effects 依赖。") from exc
+        raise ValueError("动效模块或 pysubs2 缺失，请重新解压完整试用包或安装项目依赖。") from exc
     task_dir = Path(task_dir)
     # A owns the final frame geometry and styles; D owns the effect tags.
     baseline_path, _ = prepare_subtitles(segments, template, task_dir, media, preserve_lines=True)
@@ -126,7 +126,7 @@ def build_d_effects(segments, template, task_dir, media):
                 issues.append({"code": "chapter_duration_exceeded"})
     report = dict(schema_version=1, owner="B", quality_status="not_tested",
                   accepted=False, ok=not issues, issues=issues,
-                  message="仅检查跨模块契约；D 的独立验收和 E 的视觉检查仍待完成。")
+                  message="本次只检查跨模块契约；实际画面观感仍需人工复核。")
     write_json(task_dir / "d_contract.json", report)
     if issues:
         raise ValueError("D 输出改变字幕正文、分行、时间或动效约定，已阻止导出；详情见 d_contract.json。")
@@ -165,3 +165,19 @@ def d_preview_adapters():
     from .pipeline import PipelineAdapters
 
     return PipelineAdapters(effect_builder=build_d_effects)
+
+
+def release_adapters():
+    """One default workflow for Python, CLI, HTTP and the double-click launcher."""
+    from .pipeline import PipelineAdapters
+    from .verify import verify
+
+    return PipelineAdapters(effect_builder=build_d_effects, verifier=verify)
+
+
+def static_adapters():
+    """Explicit static rendering option, retaining E's quality report."""
+    from .pipeline import PipelineAdapters
+    from .verify import verify
+
+    return PipelineAdapters(verifier=verify)

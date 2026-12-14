@@ -89,6 +89,8 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         issues.append(str(exc))
                     if importlib.util.find_spec("funasr") is None:
                         issues.append("当前 Python 环境缺少 FunASR，请使用已配置的识别环境。")
+                    if manager.adapters.effect_builder and importlib.util.find_spec("pysubs2") is None:
+                        issues.append("当前 Python 环境缺少 pysubs2，无法运行动效模块，请安装项目依赖或重新解压完整试用包。")
                     from .transcribe import resolve_model_name
                     if not Path(resolve_model_name("paraformer-zh")).is_dir():
                         issues.append("缺少本地模型。请把完整识别模型复制到工具目录下的 models/paraformer-zh，再刷新页面。")
@@ -96,7 +98,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -177,8 +179,14 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     auto = data.get('auto_apply', False)
                     review = data.get('review_task')
                     ids = data.get('selected_ids', [])
+                    target_orientation = data.get('target_orientation') or None
+                    fit_mode = data.get('fit_mode', 'off')
                     if mode not in ('quick', 'advanced') or type(auto) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
                         raise ValueError('无效的剪辑选项。')
+                    if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad'):
+                        raise ValueError('无效的画幅缩放/裁切选项。')
+                    if fit_mode != 'off' and not target_orientation:
+                        raise ValueError('开启缩放/裁切时请指定目标画幅。')
                     if mode == 'quick' and (auto or review or ids):
                         raise ValueError('快剪不接受 AI 参数。')
                     if mode == 'advanced' and not review:
@@ -187,8 +195,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                             raise ValueError('请先测试并保存 API 设置。')
                     options = GenerateOptions(video=metadata["media"]["path"],
                                               output_dir=str(root / "results"), trim_silence=trim, mode=mode, auto_apply=auto,
-                                              review_task=review, selected_ids=tuple(ids))
-                    self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}"), 202)
+                                              review_task=review, selected_ids=tuple(ids),
+                                              target_orientation=target_orientation, fit_mode=fit_mode)
+                    self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):

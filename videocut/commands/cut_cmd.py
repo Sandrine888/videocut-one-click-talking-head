@@ -45,6 +45,17 @@ def remap_transcript_for_cut(transcript, tasks):
     )
 
 
+def _media_size(video_path: str) -> tuple[int, int]:
+    """返回输出画幅，用于选择竖屏/横屏字幕策略；探测失败时按竖屏处理。"""
+    try:
+        from ..media import inspect_media
+
+        media = inspect_media(video_path)
+        return int(media["width"]), int(media["height"])
+    except Exception:
+        return 720, 1280
+
+
 def run_cut(video: str, output: str = None, skip_ai: bool = False):
     """
     运行剪辑流程
@@ -199,6 +210,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
 
     # 字幕必须按剪辑后的时间轴生成，否则会越来越错位
     cut_transcript = remap_transcript_for_cut(transcript, confirmed_tasks)
+    frame_width, frame_height = _media_size(cut_output)
 
     # ==================== 输出处理 ====================
     if output == "local":
@@ -206,7 +218,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
 
         # 生成字幕
         srt_path = str(Path(cut_output).with_suffix(".srt"))
-        generate_srt(cut_transcript, srt_path)
+        generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
 
         # 询问是否烧录字幕
         if Confirm.ask("是否将字幕烧录到视频中?", default=True):
@@ -224,7 +236,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
 
         # 生成字幕（剪映可以导入）
         srt_path = str(Path(cut_output).with_suffix(".srt"))
-        generate_srt(cut_transcript, srt_path)
+        generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
 
         # 推送到剪映
         success = push_to_jianying(cut_output)

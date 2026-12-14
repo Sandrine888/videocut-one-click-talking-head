@@ -14,15 +14,27 @@ from videocut.transcribe import CharTimestamp, TranscriptResult
 from tests.test_generate import workflow
 
 
+def test_b_validator_detects_common_word_chinese_number_splits():
+    cues = [
+        c.SubtitleCue(1, 0.0, 0.5, "超", char_from=0, char_to=1),
+        c.SubtitleCue(2, 0.5, 1.0, "越", char_from=1, char_to=2),
+    ]
+    assert c._common_word_splits("超越", cues)[0]["word"] == "超越"
+    punctuated = [c.SubtitleCue(1, 0.0, 1.0, "企，业", char_from=0, char_to=3)]
+    assert c._common_word_splits("企，业", punctuated)[0]["word"] == "企业"
+    match = c._RE_NUMBER.search("八十亿美元")
+    assert match and match.group() == "八十亿美元"
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def test_default_c_is_used_by_python_and_default_cli_factory(workflow):
     result = pipeline.generate(workflow, adapters=pipeline.load_adapters())
-    assert result["integration"] == {"A": True, "C": True, "D": False, "E": False}
-    assert result["quality_status"] == "not_tested"
-    assert result["completion_level"] == "integration"
+    assert result["integration"] == {"A": True, "C": True, "D": True, "E": True}
+    assert result["quality_status"] == "failed"  # fixture deliberately writes fake media
+    assert result["completion_level"] == "integrated"
     final = read_json(result["subtitles"])
     report = read_json(result["subtitle_report"])
     layout = read_json(result["layout_report"])
@@ -32,7 +44,9 @@ def test_default_c_is_used_by_python_and_default_cli_factory(workflow):
         assert value["text"] == cue.text == "\n".join(source["lines"]) == "\n".join(check["lines"])
         assert round(value["start"] * 1000) == cue.start_ms == check["start_ms"]
         assert round(value["end"] * 1000) == cue.end_ms == check["end_ms"]
-    assert "D、E" in result["warnings"][-1]
+    assert read_json(result["effect_report"])["ok"]
+    assert read_json(result["checks"])["owner"].startswith("E 自检")
+    assert not any("尚未正式接入" in row for row in result["warnings"])
 
 
 @pytest.mark.parametrize("width,height,orientation,max_chars", [
@@ -87,7 +101,9 @@ def test_c_reading_speed_warnings_are_not_quality_passes(workflow, monkeypatch):
         return report
     monkeypatch.setattr(c, "validate_plan", warning)
     result = pipeline.generate(workflow)
-    assert result["quality_status"] == "not_tested"
+    assert result["quality_status"] != "passed"
+    report = read_json(result["checks"])
+    assert next(c for c in report["checks"] if c["category"] == "断句与标点")["status"] == "partial"
     assert any("C 字幕规则检查" in value for value in result["warnings"])
 
 
@@ -101,6 +117,7 @@ def test_d_template_mapping_uses_a_colors_font_and_dimensions():
     assert mapped["font"]["name"] == style.font
     assert mapped["colors"]["primary"] == "&H00EFCDAB"
     assert mapped["colors"]["highlight"] == "&H00563412"
+    assert mapped["safe_area"]["left_pct"] == mapped["safe_area"]["right_pct"] == 6
     assert mapped["safe_area"]["bottom_pct"] == 15
 
 
@@ -207,7 +224,8 @@ def test_bad_e_schema_never_reports_quality_pass(workflow, report):
 def test_valid_e_quality_is_separate_from_generation(workflow, status):
     report = {"checks": [{"category": category, "status": status} for category in pipeline.CHECK_CATEGORIES]}
     result = pipeline.generate(workflow, adapters=pipeline.PipelineAdapters(verifier=lambda _: report))
-    assert result["status"] == "completed" and result["quality_status"] == status
+    expected = "partial" if status == "passed" else status
+    assert result["status"] == "completed" and result["quality_status"] == expected
 
 
 def test_standalone_c_import_remains_compatible():

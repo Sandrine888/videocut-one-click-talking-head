@@ -253,13 +253,15 @@ def _collect(result):
         input_info = declared_input or None
         input_error = "原片文件不在磁盘上，只能用生成时记录的信息"
 
+    fit_info = result.get("fit") if isinstance(result.get("fit"), dict) else None
+    style_media = (output_info or input_info) if (fit_info and not fit_info.get("skipped")) else (input_info or output_info)
     style = None
     if isinstance(layout, dict) and isinstance(layout.get("style"), dict):
         style = dict(layout["style"])
     if style is None:
-        style = _default_style(input_info or output_info)
+        style = _default_style(style_media)
     # A 的 check_layout 要的是 SubtitleStyle 实例，不能拿 JSON 字典糊弄。
-    a_style = _a_style_for(input_info or output_info)
+    a_style = _a_style_for(style_media)
 
     return {
         "task_dir": task_dir,
@@ -613,7 +615,16 @@ def _check_output(result, ctx):
                        + ("" if codec_ok else "（要求 H.264 + AAC）")))
 
     source = ctx["input_info"]
-    if source and _num(source.get("width")) and _num(source.get("height")):
+    fit_info = result.get("fit") if isinstance(result.get("fit"), dict) else None
+    dst_res = fit_info.get("dst_res") if fit_info and not fit_info.get("skipped") else None
+    if (isinstance(dst_res, (list, tuple)) and len(dst_res) == 2
+            and _num(dst_res[0]) and _num(dst_res[1])):
+        target_size = (int(dst_res[0]), int(dst_res[1]))
+        same = (info.get("width"), info.get("height")) == target_size
+        items.append(_item("画幅一致", "passed" if same else "failed",
+                           f"成片 {info.get('width')}x{info.get('height')}，"
+                           f"D 缩放/裁切（{fit_info.get('mode')}）目标 {target_size[0]}x{target_size[1]}"))
+    elif source and _num(source.get("width")) and _num(source.get("height")):
         same = (info.get("width"), info.get("height")) == (source.get("width"), source.get("height"))
         items.append(_item("画幅一致", "passed" if same else "failed",
                            f"成片 {info.get('width')}x{info.get('height')}，"

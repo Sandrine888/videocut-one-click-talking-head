@@ -42,10 +42,13 @@ def test_default_preserves_content_and_exports_without_any_deletions(workflow):
     assert Path(result["video"]).read_bytes() == b"final"
     assert "你好" in Path(result["srt"]).read_text(encoding="utf-8")
     assert {e["stage"] for e in events} == {"校验", *pipeline.STAGES}
-    assert result["completion_level"] == "integration"
+    assert result["completion_level"] == "integrated"
     report = json.loads(Path(result["checks"]).read_text(encoding="utf-8"))
     assert len(report["checks"]) == 6
-    assert not any(c["status"] == "passed" for c in report["checks"])
+    # Mocked rendering writes b'final', so E must detect that this is not media.
+    assert report["owner"].startswith("E 自检")
+    assert result["quality_status"] == "failed"
+    assert next(c for c in report["checks"] if c["category"] == "输出完整")["status"] == "failed"
 
 
 def test_export_failure_never_reports_success(workflow, monkeypatch):
@@ -155,6 +158,18 @@ def test_same_file_content_in_new_location_reuses_cache(tmp_path):
     result = transcribe_with_cache(second, cache_dir=tmp_path / "cache",
                                    recognizer=lambda *a, **k: pytest.fail("cache should be reused"))
     assert result.video_file == str(second.resolve())
+
+
+def test_cache_filename_stays_short_in_deep_windows_paths(tmp_path):
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"deep-path-video")
+    deep_cache = tmp_path / ("nested_" * 8) / "results" / "cache"
+    result = transcribe_with_cache(source, cache_dir=deep_cache, recognizer=lambda p, **k: transcript(p))
+    cached = list(deep_cache.glob("*.transcript.json"))
+    assert len(cached) == 1 and len(cached[0].name) <= 80
+    reused = transcribe_with_cache(source, cache_dir=deep_cache,
+                                   recognizer=lambda *a, **k: pytest.fail("should hit short cache"))
+    assert reused.full_text == result.full_text
 
 
 def test_jobs_prevent_parallel_duplicates_and_keep_status_after_refresh(tmp_path):
