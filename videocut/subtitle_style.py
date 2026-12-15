@@ -62,6 +62,27 @@ def load_template(overrides: dict | None = None) -> dict:
     return template
 
 
+def normalize_font_name(value: str | None) -> str:
+    """Validate an optional subtitle font family name.
+
+    Empty means "keep the template default".  Commas, braces and newlines are
+    rejected because they would break the ASS style line; path separators are
+    rejected to keep this a family name rather than a font file path.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("字幕字体名称必须是文本。")
+    value = value.strip()
+    if len(value) > 100:
+        raise ValueError("字幕字体名称不能超过 100 个字符。")
+    if any(char in value for char in ",\r\n{}"):
+        raise ValueError("字幕字体名称不能包含逗号、花括号或换行。")
+    if "/" in value or "\\" in value:
+        raise ValueError("字幕字体请填写字体名称，不要填写文件路径。")
+    return value
+
+
 def load_style(width: int, height: int, *, font: str | None = None,
                template: dict | None = None) -> SubtitleStyle:
     """Resolve the shared template in square-pixel output-frame units."""
@@ -71,9 +92,10 @@ def load_style(width: int, height: int, *, font: str | None = None,
     orientation = "portrait" if height > width else "landscape"
     preset = template[orientation]
     font_px = max(1, round(min(width, height) * preset["font_short_edge_ratio"]))
-    font_name = font or template["font_windows" if os.name == "nt" else "font_other"]
-    if any(c in font_name for c in ",\r\n"):
-        raise ValueError("The font family name cannot contain a comma or newline")
+    font_name = normalize_font_name(font) or normalize_font_name(
+        template["font_windows" if os.name == "nt" else "font_other"])
+    if not font_name:
+        raise ValueError("字幕字体名称不能为空。")
     return SubtitleStyle(
         width=width,
         height=height,

@@ -15,7 +15,7 @@ import uuid
 
 from .media import check_tools, inspect_media, render_video, verified_silences
 from .transcribe import transcribe_with_cache
-from .subtitle_style import load_template
+from .subtitle_style import load_template, normalize_font_name
 
 STAGES = ("识别", "字幕", "动效", "导出")
 CHECK_CATEGORIES = ("字幕准确", "断句与标点", "同步与时间轴", "视觉与动效", "输出完整", "速度与可靠性")
@@ -67,6 +67,7 @@ class GenerateOptions:
     target_orientation: Optional[str] = None
     fit_mode: str = "off"
     hotword: str = ""
+    font: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
 
@@ -179,6 +180,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
+        font = normalize_font_name(options.font)
         if bool(options.reburn_task) != bool(options.edited_subtitles):
             raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
         effective_fit = ("auto" if options.target_orientation and options.fit_mode == "off"
@@ -194,6 +196,11 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if not isinstance(template, dict):
             raise ValueError("模板配置必须是一个对象。")
         template = load_template(template)
+        if font:
+            # A owns typography; apply the user's choice to both platform slots
+            # so the same task stays portable and preserves one subtitle style.
+            template["font_windows"] = font
+            template["font_other"] = font
         write_json(task_dir / "effective_config.json",
                    dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "input_media.json", media)

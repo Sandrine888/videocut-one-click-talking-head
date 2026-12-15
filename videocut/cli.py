@@ -76,14 +76,16 @@ def cut(video: str, output: str, skip_ai: bool):
               default="off", show_default=True,
               help="横竖屏缩放/裁切策略（auto 优先保头肩，放不下回退黑边；blurpad 模糊背景保完整画面）。")
 @click.option("--hotword", default="", help="本地识别热词，空格分隔专名或易错词（如 '生芽 寒溪 惜花怜草'）。")
+@click.option("--font", default="", help="字幕字体名称（如 Microsoft YaHei、KaiTi）；留空使用模板默认。")
 def generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
-             target_orientation, fit_mode, hotword):
+             target_orientation, fit_mode, hotword, font):
     """一次生成字幕成片，全程不询问。"""
     from .commands.generate_cmd import run_generate
     from .pipeline import GenerationError
     try:
         run_generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
-                     target_orientation=target_orientation, fit_mode=fit_mode, hotword=hotword)
+                     target_orientation=target_orientation, fit_mode=fit_mode, hotword=hotword,
+                     font=font)
     except GenerationError as exc:
         raise click.ClickException(f"{exc.stage}失败：{exc}；详细日志：{exc.task_dir}") from exc
 

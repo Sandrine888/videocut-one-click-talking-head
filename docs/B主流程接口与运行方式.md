@@ -14,6 +14,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --trim-silence
     .\venv_build\Scripts\python.exe -m videocut.cli generate "横片.mp4" --target-orientation portrait --fit blurpad
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --hotword "生芽 寒溪 惜花怜草"
+    .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --font "KaiTi"
     .\venv_build\Scripts\python.exe -m videocut.cli subtitles "transcript.json" --out "out.srt" --report "report.json"
     .\venv_build\Scripts\python.exe -m videocut.cli serve
     .\venv_build\Scripts\python.exe -m videocut.cli subtitles "mapped_transcript.json" --out readable.srt --report readable_report.json --width 720 --height 1280
@@ -27,7 +28,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 `GET /api/advanced/settings` 返回服务商、模型、地址和配置状态。`POST /api/advanced/settings` 接受 provider、model、key、base_url，测试成功后才替换本机设置。任务参数和状态中不包含 Key。
 
-`POST /api/jobs` 支持 `mode`（默认 `quick`）和 `auto_apply`（默认 false）。`advanced` 默认返回一份保留发言的成片和 `suggestions`。用户确认后用同一 `import_id`、`mode=advanced`、来源 `review_task` 和勾选的 `selected_ids` 创建新成片，复用转写和原建议。各建议的 start、end 按原片秒数记录。`applied_ids` 表明实际执行的建议。
+`POST /api/jobs` 支持 `mode`（默认 `quick`）、`auto_apply`（默认 false）和 `font`（字幕字体名称，留空使用模板默认）。`advanced` 默认返回一份保留发言的成片和 `suggestions`。用户确认后用同一 `import_id`、`mode=advanced`、来源 `review_task` 和勾选的 `selected_ids` 创建新成片，复用转写和原建议。各建议的 start、end 按原片秒数记录。`applied_ids` 表明实际执行的建议。字体名称只接受字体族名，不能包含逗号、花括号或换行；重烧录时也会沿用或更新该字体。
 
 ## 文件交付
 
