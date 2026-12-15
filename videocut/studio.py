@@ -1,0 +1,95 @@
+"""Optional local finishing tools. Do not change the edited timeline."""
+from dataclasses import replace
+from pathlib import Path
+import re
+import tempfile
+import wave
+
+from .runtime import application_root
+from .media import run_process, tool
+
+
+def speaker_cues(video, segments):
+    """Cluster cue-level embeddings within this clip only, without identifying people."""
+    import numpy as np
+    import sherpa_onnx as sh
+    model = application_root() / "models/speaker.onnx"
+    if not model.is_file():
+        raise ValueError("本地说话人模型不可用。")
+    extractor = sh.SpeakerEmbeddingExtractor(sh.SpeakerEmbeddingExtractorConfig(
+        model=str(model), num_threads=3))
+    clusters, labelled = [], []
+    with tempfile.TemporaryDirectory() as work:
+        audio = Path(work)/"speech.wav"
+        run_process([tool("ffmpeg"), "-v", "error", "-i", video, "-vn", "-ar", "16000",
+                     "-ac", "1", "-c:a", "pcm_s16le", audio])
+        with wave.open(str(audio)) as wav:
+            for cue in segments:
+                wav.setpos(min(wav.getnframes(), int(cue.start*16000)))
+                samples = np.frombuffer(wav.readframes(int(min(8, cue.end-cue.start)*16000)), np.int16)
+                label = "待确认"
+                if len(samples) >= 14400:
+                    stream = extractor.create_stream()
+                    stream.accept_waveform(16000, samples.astype(np.float32)/32768)
+                    stream.input_finished()
+                    if extractor.is_ready(stream):
+                        v = np.asarray(extractor.compute(stream))
+                        v /= max(1.e-9, np.linalg.norm(v))
+                        scores = [float(c@v) for c in clusters]
+                        if not scores or max(scores) < .4:
+                            idx = len(clusters)
+                            clusters.append(v)
+                        else:
+                            idx = int(np.argmax(scores))
+                            merged = clusters[idx]*.8 + v*.2
+                            clusters[idx] = merged / max(np.linalg.norm(merged), 1.e-9)
+                        label = f"说话人{idx+1}"
+                labelled.append(replace(cue, text=f"【{label}】{cue.text}"))
+    return labelled
+
+
+def score(path):
+    """An original, quiet 16-second loop of softly plucked chords."""
+    import numpy as np
+    sr = 48000
+    mix = np.zeros(sr*16)
+    t = np.arange(sr*2)/sr
+    for bar, chord in enumerate([(50,57,62,66), (47,54,62,69), (43,50,59,66), (45,52,61,64)]):
+        for beat, index in enumerate((0,2,1,3,1,2,3,2)):
+            freq = 440 * 2**((chord[index]-69)/12)
+            offset = int((bar*4 + beat*.5)*sr)
+            env = (1-np.exp(-t*55))*np.exp(-t*3)*(1-t/2)
+            note = np.sin(t*freq*2*np.pi)+.19*np.sin(t*freq*4*np.pi)
+            np.add.at(mix, (offset+np.arange(len(t)))%len(mix), note*env)
+    with wave.open(str(path),"wb") as wav:
+        wav.setparams((1,2,sr,0,"NONE",""))
+        wav.writeframes((mix*1150).astype("<i2").tobytes())
+
+
+def cards(asset, raw, duration, folder):
+    import pysubs2
+    from .subtitle_style import _ass_text
+    subs = pysubs2.load(str(asset), encoding="utf8")
+    w,h = int(subs.info["PlayResX"]), int(subs.info["PlayResY"])
+    font = max(14, int(min(w,h)*.065))
+    subs.styles["Chapter"] = pysubs2.SSAStyle(fontname="Microsoft YaHei", fontsize=font,
+        bold=True, shadow=0, outline=0, alignment=5)
+    last = -1
+    for line in raw.strip().splitlines():
+        match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
+        if not match:
+            raise ValueError("章节格式应为「00:00 标题」，标题最多 12 字。")
+        start = int(match[1])*60+int(match[2])
+        if start < last or start >= duration:
+            raise ValueError("章节时间必须按顺序排列、至少相隔两秒且不能超过成片时长。")
+        last = start+2
+        timing = dict(style="Chapter", start=start*1000, end=int(min(start+1.8,duration)*1000))
+        # Negative layers keep the original subtitle visible over the full-frame card.
+        subs.append(pysubs2.SSAEvent(**timing, layer=-2, text=(
+            r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H30251B&\fad(120,200)}"
+            f"m 0 0 l {w} 0 {w} {h} 0 {h}")))
+        subs.append(pysubs2.SSAEvent(**timing, layer=-1, text=(
+            rf"{{\an5\pos({w//2},{h//2})\fad(160,240)}}" + _ass_text(match[3]))))
+    output = folder/"chapters.ass"
+    subs.save(str(output),encoding="utf8")
+    return output

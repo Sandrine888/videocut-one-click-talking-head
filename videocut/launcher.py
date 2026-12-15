@@ -28,6 +28,9 @@ def main():
         except (OSError, ValueError):
             pass
         from .web import serve
+        from .updates import check
+        import threading
+        threading.Thread(target=check, args=(root, work), daemon=True).start()
         serve(workspace=work)
     except Exception:
         traceback.print_exc()

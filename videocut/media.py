@@ -77,7 +77,9 @@ def inspect_media(path, *, require_audio=True):
     fps = float(num) / float(den or 1) if float(den or 1) else 0
     return dict(path=str(path), duration=duration, width=width, height=height,
                 rotation=rotation, direction="竖屏" if height > width else "横屏",
-                fps=fps, video_codec=video.get("codec_name"),
+                fps=fps, nominal_rate=video.get("r_frame_rate"), transfer=video.get("color_transfer"),
+                primaries=video.get("color_primaries"), matrix=video.get("color_space"),
+                pixel_format=video.get("pix_fmt"), video_codec=video.get("codec_name"),
                 audio_codec=audio.get("codec_name") if audio else None)
 
 
@@ -92,7 +94,7 @@ def with_bundled_fonts(filter_arg):
     return filter_arg + ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
 
 
-def render_video(input_path, subtitle_asset, output_path):
+def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, music=False):
     # Use a short relative asset name and a private cwd: Windows drive letters,
     # apostrophes and Unicode input paths never become FFmpeg filter syntax.
     subtitle_asset = Path(subtitle_asset).resolve()
@@ -105,16 +107,42 @@ def render_video(input_path, subtitle_asset, output_path):
     if suffix == ".ass":
         filter_arg = with_bundled_fonts(filter_arg)
     input_media = inspect_media(input_path)
+    from .quality import audio_plan, video_plan, color_args
+    video = video_plan(input_media)
+    audio = audio_plan(input_path, audio_mode)
+    filter_arg = ",".join([*video["filters"], filter_arg])
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
                      ["-c:a", "aac", "-b:a", "192k", "-t", str(input_media["duration"])])
+    if audio["filters"]:
+        # Dynamic loudnorm can pad its last block to 100 ms. Bound audio only,
+        # leaving video frames and the existing duration check untouched.
+        audio["filters"].append(f"atrim=end={input_media['duration']:.9f}")
+        audio_options = ["-af", ",".join(audio["filters"]), "-ar", "48000",
+                         "-c:a", "aac", "-b:a", "192k"]
+    music_input = []
+    audio_map = ["-map", "0:a:0"]
+    if music:
+        from .studio import score
+        score(workdir / "score.wav")
+        end = input_media["duration"]
+        voice = ",".join(audio["filters"]) or "anull"
+        graph = (f"[0:a:0]{voice},aresample=48000[voice];"
+                 f"[1:a]atrim=end={end},afade=t=in:d=0.4,afade=t=out:st={max(0,end-1)}:d=1[bg];"
+                 "[voice][bg]amix=inputs=2:duration=first:normalize=0,"
+                 "alimiter=limit=0.94:level=false:latency=1[mixed]")
+        music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
+        audio_map = ["-map", "[mixed]"]
+        audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+        audio["music"] = True
     run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
-        "-map", "0:v:0", "-map", "0:a:0", "-vf", filter_arg,
+        *music_input, "-map", "0:V:0", *audio_map, "-vf", filter_arg,
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-        "-pix_fmt", "yuv420p", *audio_options,
+        "-pix_fmt", "yuv420p", *color_args(video), *audio_options,
         "-metadata:s:v:0", "rotate=0", "-movflags", "+faststart",
         Path(output_path).resolve(),
     ], cwd=workdir)
+    return dict(video=video, audio=audio)
 
 
 def verified_silences(video, duration, *, threshold=1.8, padding=0.25):

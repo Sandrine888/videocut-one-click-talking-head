@@ -1434,7 +1434,11 @@ def _refine_cues(
 
     finished: list[SubtitleCue] = []
     guard = 0
-    while queue and guard < 500:
+    # Splitting consumes at least one atom per leaf. A fixed cap silently
+    # discards the end of long recordings.
+    while queue:
+        if guard > 2 * len(atoms) + len(ranges):
+            raise ValueError("字幕拆分未能收敛，请检查分段。")
         guard += 1
         cue = queue.pop(0)
         duration = max(cue.end - cue.start, 0.03)
@@ -1525,7 +1529,7 @@ def _merge_short_cues(
                 and prev_weak_end
                 and not starts_new_thought
             )
-        if can_merge:
+        if can_merge and wrap_text(merged[-1].text + cue.text, policy, glossary):
             prev = merged[-1]
             prev.text = prev.text + cue.text
             prev.end = cue.end
@@ -1567,7 +1571,7 @@ def _merge_for_speed(
                 and gap < 0.40
                 and not (cue.text[-1] in PUNCT_STRONG and gap > 0.15)
             )
-            if can:
+            if can and wrap_text(cue.text + nxt.text, policy, glossary):
                 cue.text = cue.text + nxt.text
                 cue.end = nxt.end
                 cue.atom_to = nxt.atom_to

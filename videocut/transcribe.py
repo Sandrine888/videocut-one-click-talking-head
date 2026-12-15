@@ -94,8 +94,8 @@ def extract_audio_segment(video_path: str, start: float, duration: float, output
     """
     cmd = [
         "ffmpeg", "-y",
-        "-i", video_path,
         "-ss", str(start),
+        "-i", video_path,
         "-t", str(duration),
         "-vn",  # 不要视频
         "-acodec", "pcm_s16le",  # 16-bit PCM
@@ -109,12 +109,19 @@ def extract_audio_segment(video_path: str, start: float, duration: float, output
 @lru_cache(maxsize=1)
 def _load_model(model_name: str):
     from funasr import AutoModel
-    return AutoModel(model=model_name, disable_update=True)
+    import torch
+    device = "cuda" if torch.cuda.is_available() and os.getenv("VIDEOCUT_DEVICE") != "cpu" else "cpu"
+    try:
+        return AutoModel(model=model_name, device=device, disable_update=True)
+    except RuntimeError:
+        if device == "cpu":
+            raise
+        return AutoModel(model=model_name, device="cpu", disable_update=True)
 
 
 def transcribe_video(video_path: str, segment_length: int = 30,
                      model_name: str = "paraformer-zh", on_progress=None,
-                     hotword: str = "") -> TranscriptResult:
+                     hotword: str = "", checkpoint=None) -> TranscriptResult:
     """
     转录视频
 
@@ -133,7 +140,12 @@ def transcribe_video(video_path: str, segment_length: int = 30,
 
     # 加载模型
     console.print("⏳ 加载语音识别模型...")
-    model = _load_model(model_name)
+    use_sense = model_name == "sensevoice"
+    if use_sense:
+        from .speech_tools import sensevoice, sense_segment
+        model = sensevoice()
+    else:
+        model = _load_model(model_name)
 
     # 计算分段
     import math
@@ -155,9 +167,23 @@ def transcribe_video(video_path: str, segment_length: int = 30,
             start = i * segment_length
             seg_duration = min(segment_length, duration - start)
 
-            if seg_duration <= 0:
+            if seg_duration < .04:
                 break
 
+            part = checkpoint / f"{i}.json" if checkpoint else None
+            if part and part.is_file():
+                try:
+                    saved = json.loads(part.read_text(encoding="utf-8"))
+                    chars = [CharTimestamp(**c) for c in saved["chars"]]
+                    if saved["range"] != [start, seg_duration] or any(
+                            not start <= c.start < c.end <= start+seg_duration+.05 for c in chars):
+                        raise ValueError()
+                    all_chars.extend(chars)
+                    progress.update(task, advance=1)
+                    continue
+                except (ValueError, KeyError, TypeError, OSError):
+                    pass
+            first = len(all_chars)
             # 提取音频段
             temp_dir = tempfile.TemporaryDirectory(prefix="videocut_audio_")
             wav_path = str(Path(temp_dir.name) / f"segment_{i}.wav")
@@ -165,6 +191,10 @@ def transcribe_video(video_path: str, segment_length: int = 30,
             # FunASR 转录
             try:
                 extract_audio_segment(video_path, start, seg_duration, wav_path)
+                import wave
+                with wave.open(wav_path) as pcm:
+                    if pcm.getnframes() < 400:
+                        continue
                 gen_kwargs = dict(
                     input=wav_path,
                     return_raw_text=True,
@@ -172,7 +202,11 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                 )
                 if hotword and hotword.strip():
                     gen_kwargs["hotword"] = hotword.strip()
-                result = model.generate(**gen_kwargs)
+                if use_sense:
+                    all_chars.extend(sense_segment(model, wav_path, start, seg_duration))
+                    result = []
+                else:
+                    result = model.generate(**gen_kwargs)
 
                 # 解析结果
                 for item in result:
@@ -195,6 +229,10 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                     os.remove(wav_path)
                 temp_dir.cleanup()
 
+            if part:
+                from .pipeline import write_json
+                write_json(part, {"range": [start, seg_duration],
+                                  "chars": [asdict(c) for c in all_chars[first:]]})
             progress.update(task, advance=1)
             if on_progress:
                 on_progress((i + 1) / num_segments)
@@ -260,7 +298,13 @@ def recognition_config(config=None):
     result = {"backend": "funasr", "model_name": model,
               "segment_length": int(config.get("segment_length", 30)),
               "funasr_version": version, "local_weights": local_version,
-              "adapter_version": 2}
+              "adapter_version": 3}
+    if model == "sensevoice":
+        from .speech_tools import assets
+        weights = assets("sensevoice") / "model.int8.onnx"
+        if hotword:
+            raise ValueError("SenseVoice 不支持热词，请清空热词或使用 Paraformer。")
+        result.update(backend="sensevoice", local_weights=[weights.stat().st_size, weights.stat().st_mtime_ns])
     if hotword:
         result["hotword"] = hotword
     return result
@@ -322,7 +366,7 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
                 on_event("cache_invalid", str(read_path))
     if on_event:
         on_event("recognizing", "正在识别语音，首次准备模型可能需要较长时间。")
-    if local_only:
+    if local_only and settings["backend"] != "sensevoice":
         path = Path(settings['model_name'])
         if not ((path / 'config.yaml').is_file() and (path / 'model.pt').is_file()):
             raise ValueError('本地识别模型尚未准备好。请将完整模型目录放入工具目录下的 models/paraformer-zh。')
@@ -331,6 +375,8 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
                       model_name=settings["model_name"])
     if settings.get("hotword"):
         rec_kwargs["hotword"] = settings["hotword"]
+    if recognizer is None:
+        rec_kwargs["checkpoint"] = directory / (source_hash[:24] + config_hash[:24] + ".parts")
     result = recognize(str(video_path), **rec_kwargs)
     validate_transcript(result)
     payload = dict(schema_version=2, source_sha256=source_hash, configuration=settings,

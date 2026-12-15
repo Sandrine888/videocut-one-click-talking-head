@@ -8,7 +8,7 @@
 fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:650}select,input[type=text],input[type=password],input[type=url]{box-sizing:border-box;max-width:100%;padding:7px;font:inherit}#advanced label:not(.switch){display:block;margin:8px 0}#suggestions label{display:block;margin:10px 0}#apply{margin-bottom:16px}
 </style>
 <main>
-<header><span class="brand">口播成片</span><span class="label">本机处理 · 一次一条</span></header>
+<header><span class="brand">口播成片</span><span class="label">本机处理 · 支持批量</span></header>
 <h1>选好视频，剩下交给工具。</h1>
 <p class="lead">自动添加字幕，保留原声。默认保留全部内容。</p>
 <p class="notice">当前为试用版，已接入字幕、基础动效和自动自检。字幕听辨、音画同步与画面观感仍需预览确认。</p>
@@ -24,12 +24,27 @@ fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:650}select,input[
 <label class="switch"><input id="auto" type="checkbox"> 自动应用精简</label>
 <p class="help">默认先看原话、时间和删减理由，再勾选要应用的建议。</p></div></fieldset>
 <h2 id="pick-title">选择口播视频</h2>
-<label class="file-picker" for="file">从电脑中选择视频<span>MP4 或 MOV，最大 2 GB</span><input id="file" type="file" accept=".mp4,.mov,video/mp4,video/quicktime"></label>
+<label class="file-picker" for="file">从电脑中选择视频<span>可多选 MP4 或 MOV，每条最大 2 GB</span><input id="file" type="file" multiple accept=".mp4,.mov,video/mp4,video/quicktime"></label>
+<p id="update-status" class="notice" hidden></p>
 <p id="fileinfo" hidden></p>
-<details><summary>可选设置</summary><label class="switch"><input type="checkbox" id="trim">自动删停顿</label><p class="help">仅尝试删除较长的低音量停顿，保留两端余量；不删除语气词或重复话语。安静的发言仍可能被误判，请预览结果。</p><label style="display:block;margin-top:12px">识别热词（可选） <input type="text" id="hotword" style="width:100%;margin-top:4px" placeholder="空格分隔专名或易错词，如：生芽 寒溪 惜花怜草"></label><p class="help">本地语音模型会优先参考这些词，减少同音错字。</p><label style="display:block;margin-top:12px">字幕字体（可选） <input type="text" id="font" list="font-options" style="width:100%;margin-top:4px" placeholder="留空使用预设内置思源黑体"></label><datalist id="font-options"><option value="Microsoft YaHei">微软雅黑</option><option value="SimHei">黑体</option><option value="SimSun">宋体</option><option value="KaiTi">楷体</option><option value="FangSong">仿宋</option><option value="DengXian">等线</option><option value="Source Han Sans SC">思源黑体</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Arial">Arial</option></datalist><p class="help">填写本机已安装的字体名称；缺失时系统可能回退到默认字体。</p><label style="display:block;margin-top:12px">输出画幅 <select id="target-orient"><option value="">保持原画幅</option><option value="portrait">转为竖屏（9:16）</option><option value="landscape">转为横屏（16:9）</option></select></label><label id="fit-mode-wrap" style="display:block;margin-top:8px" hidden>适配方式 <select id="fit-mode"><option value="blurpad">模糊背景保完整画面（推荐，不切头肩）</option><option value="pad">纯黑边保完整画面（不切头肩）</option><option value="auto">自动保人（能裁则裁，放不下回退黑边）</option><option value="crop">居中裁切铺满（近景可能切到边缘）</option></select></label><p class="help">横竖屏互转默认保护头肩完整，不改视频时长与原声。</p></details>
+<details><summary>可选设置</summary><label class="switch"><input type="checkbox" id="trim">自动删停顿</label><p class="help">仅尝试删除较长的低音量停顿，保留两端余量；不删除语气词或重复话语。安静的发言仍可能被误判，请预览结果。</p><label style="display:block;margin-top:12px">识别热词（可选） <input type="text" id="hotword" style="width:100%;margin-top:4px" placeholder="空格分隔专名或易错词，如：生芽 寒溪 惜花怜草"></label><p class="help">本地语音模型会优先参考这些词，减少同音错字。</p><label style="display:block;margin-top:12px">字幕字体（可选） <input type="text" id="font" list="font-options" style="width:100%;margin-top:4px" placeholder="留空使用预设内置思源黑体"></label><datalist id="font-options"><option value="Microsoft YaHei">微软雅黑</option><option value="SimHei">黑体</option><option value="SimSun">宋体</option><option value="KaiTi">楷体</option><option value="FangSong">仿宋</option><option value="DengXian">等线</option><option value="Source Han Sans SC">思源黑体</option><option value="Noto Sans CJK SC">Noto Sans CJK SC</option><option value="Arial">Arial</option></datalist><p class="help">填写本机已安装的字体名称；缺失时系统可能回退到默认字体。</p>
+<label style="display:block;margin-top:12px">本地识别 <select id="asr"><option value="paraformer-zh">Paraformer · 支持热词</option><option id="sense" disabled value="sensevoice">SenseVoice · 轻量识别</option></select></label>
+<label class="switch"><input type="checkbox" id="punctuation" disabled> 本地模型补标点</label>
+<label class="switch"><input type="checkbox" id="speakers" disabled> 另存说话人字幕（实验）</label>
+<label class="switch"><input type="checkbox" id="music"> 自动配乐 · 轻柔拨弦</label>
+<label style="display:block;margin-top:12px">全屏章节卡（可选）<textarea id="chapters" rows="2" placeholder="00:00 开场&#10;00:30 核心观点" style="display:block;width:100%;font:inherit"></textarea></label>
+<p class="help">每行填写成片时间和标题，标题最多 12 字。章节卡覆盖画面 1.8 秒，保留口播与字幕。</p>
+<label style="display:block;margin-top:12px">音频处理 <select id="audio-mode">
+<option value="normalize">统一响度（推荐）</option>
+<option value="denoise">轻度降噪并统一响度</option>
+<option value="original">保留原响度</option>
+</select></label>
+<p class="help">响度目标为 −16 LUFS。有持续底噪时可试用轻度降噪。</p>
+<label style="display:block;margin-top:12px">输出画幅 <select id="target-orient"><option value="">保持原画幅</option><option value="portrait">转为竖屏（9:16）</option><option value="landscape">转为横屏（16:9）</option></select></label><label id="fit-mode-wrap" style="display:block;margin-top:8px" hidden>适配方式 <select id="fit-mode"><option value="blurpad">模糊背景保完整画面（推荐，不切头肩）</option><option value="pad">纯黑边保完整画面（不切头肩）</option><option value="auto">自动跟随人脸（横转竖）</option><option value="crop">裁切铺满（近景可能切到边缘）</option></select></label><p class="help">横转竖时选择「自动跟随人脸」，多人或跟踪不稳时优先保留完整画面。字幕会尽量避开人脸。</p></details>
 <button id="generate" disabled>生成成片</button>
 <p class="help" id="environment">正在检查处理环境…</p>
 </section>
+<section class="section" id="queue" hidden><h2>处理队列</h2><p class="help">本机依次生成，退出后重开会恢复未完成的快剪任务。进阶任务需要手动重新提交。</p><div id="queue-list"></div></section>
 <section class="section" id="progress" hidden aria-labelledby="progress-title">
 <h2 id="progress-title">2 生成进度</h2>
 <ol class="steps"><li data-stage="识别">识别<span class="step-state">等待</span></li><li data-stage="字幕">字幕<span class="step-state">等待</span></li><li data-stage="动效">动效<span class="step-state">等待</span></li><li data-stage="导出">导出<span class="step-state">等待</span></li></ol>
@@ -40,19 +55,31 @@ fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:650}select,input[
 <div id="suggestions"></div><button id="apply" hidden>应用所选建议并导出</button>
 <video id="player" controls preload="metadata" playsinline></video>
 <div class="actions"><a id="video-download" class="link" download="口播成片.mp4">保存 MP4</a><a id="srt-download" class="link secondary" download="口播字幕.srt">保存字幕 SRT</a></div>
+<a class="quiet" id="speaker-file" hidden download="说话人.srt">下载说话人字幕（需人工核对）</a><div class="actions"><button type="button" class="secondary" id="draft">导出剪映草稿</button></div><p id="draft-note" class="help" style="overflow-wrap:anywhere"></p>
 <details><summary>查看检查状态</summary><p class="help">“已生成”表示文件生成成功，不代表所有质量检查通过。</p><div id="checks"></div><a id="checks-download" class="quiet">保存检查记录</a>　<a id="text-review-download" class="quiet" hidden>保存字幕文本复核记录</a></details>
-<details id="edit-box"><summary>校对字幕并重新烧录（改错字/补逗号，免重新识别）</summary><p class="help">可直接修改下方字幕文字或补标点（如需两行请按回车换行），保存后复用已有转写快速重新出片。</p><div id="subtitle-editor"></div><button type="button" id="reburn" class="secondary" style="margin-top:12px">保存字幕修改并重新烧录</button></details>
+<details id="edit-box"><summary>校对字幕并重新烧录（改错字/补逗号，免重新识别）</summary><p class="help">可直接修改下方字幕文字或补标点（如需两行请按回车换行），保存后复用已有转写快速重新出片。</p><p class="help">仅在点击后将当前成片的字幕文本和编号发送到已配置的进阶服务。逐项确认后才会写入编辑框。</p>
+<button type="button" class="secondary" id="correct">AI 检查同音错字</button><div id="diff"></div>
+<div id="subtitle-editor"></div><button type="button" id="reburn" class="secondary" style="margin-top:12px">保存字幕修改并重新烧录</button></details>
 </section>
 <footer><span>识别模型首次准备可能较慢。关闭网页不停止正在处理的任务。</span><button class="quiet" id="quit">退出工具</button></footer>
 </main>
 <script>
 const token='__SESSION_TOKEN__';
 const $=id=>document.getElementById(id);
+let hasPunctuation=false;
+request('/api/features').then(f=>{
+ if(f.installer){$('update-status').hidden=false;$('update-status').textContent='新版已下载，请退出工具后运行 '+f.installer;}
+ $('sense').disabled=!f.sensevoice;hasPunctuation=f.punctuation;
+ $('punctuation').disabled=busy||!hasPunctuation;
+ $('speakers').disabled=!f.speakers;
+ if(f.lite){$('hotword').disabled=true;$('asr').value='sensevoice';$('asr').options[0].disabled=true;}
+}).catch(()=>{});
 let configured=false,reviewJob=null,failedJob=null,completedJob=null,loadedSubtitles=[];
+let selectedImports=[], queueTimer;
 let imported=null,busy=false,ready=false,pollTimer=null,currentTask=null;
 async function request(path,options={}){const response=await fetch(path,{...options,headers:{'X-Videocut-Token':token,...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(data.error||'处理失败，请重试。');return data;}
 function setBusy(value){
- busy=value; $('file').disabled=value; $('trim').disabled=value; $('hotword').disabled=value; $('font').disabled=value; $('target-orient').disabled=value; $('fit-mode').disabled=value; $('controls').disabled=value; $('reburn').disabled=value;
+ busy=value; $('asr').disabled=value; $('punctuation').disabled=value||!hasPunctuation; $('file').disabled=value; $('trim').disabled=value; $('hotword').disabled=value||$('asr').value==='sensevoice'; $('font').disabled=value; $('target-orient').disabled=value; $('fit-mode').disabled=value; $('audio-mode').disabled=value; $('controls').disabled=value; $('reburn').disabled=value;
  $('generate').disabled=value||!imported||!ready||($('pro').checked&&!configured); $('quit').disabled=value;
  $('generate').textContent=value?'正在处理…':$('pro').checked&&!$('auto').checked?'生成精简建议':'生成成片';
 }
@@ -75,13 +102,26 @@ $('save-settings').onclick=async()=>{setBusy(true);$('config-status').textConten
  catch(error){$('config-status').textContent=error.message;}finally{setBusy(false);}};
 function message(text,error=false){$('progress').hidden=false;$('message').textContent=text;$('message').classList.toggle('error',error);}
 function resetSteps(){document.querySelectorAll('[data-stage]').forEach(el=>{el.className='';el.querySelector('span').textContent='等待';});}
-$('file').addEventListener('change',async()=>{const file=$('file').files[0];if(!file)return;if(file.size>2147483648){message('视频超过 2 GB，请先选择较小的视频。',true);return;}imported=null;$('fallback').hidden=true;$('result').hidden=true;$('log').hidden=true;$('fileinfo').hidden=true;resetSteps();setBusy(true);message('正在把视频交给本机程序并检查…');try{imported=await request('/api/import',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'},body:file});$('fileinfo').textContent=`${imported.name} · ${imported.media.duration.toFixed(1)} 秒 · ${imported.media.direction}`;$('fileinfo').hidden=false;message('视频检查通过，可以开始生成。');}catch(error){message(error.message,true);}finally{setBusy(false);}});
+$('file').addEventListener('change',async()=>{const files=Array.from($('file').files);if(!files.length)return;selectedImports=[];imported=null;if(files.some(file=>file.size>2147483648)){message('视频超过 2 GB，请先选择较小的视频。',true);return;}imported=null;$('fallback').hidden=true;$('result').hidden=true;$('log').hidden=true;$('fileinfo').hidden=true;resetSteps();setBusy(true);message('正在把视频交给本机程序并检查…');try{for(const file of files){message('正在导入 '+file.name);const item=await request('/api/import',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'},body:file});selectedImports.push(item);}imported=selectedImports[0];$('fileinfo').textContent=files.length>1?('已导入 '+files.length+' 条 · '+files.map(f=>f.name).join('、')):`${imported.name} · ${imported.media.duration.toFixed(1)} 秒 · ${imported.media.direction}`;$('fileinfo').hidden=false;message('视频检查通过，可以开始生成。');}catch(error){message(error.message,true);}finally{setBusy(false);}});
 function importFrom(job){return job.request_key.split(':')[0];}
 async function startJob(data){
+ data.audio_mode=$('audio-mode').value;
+ data.music=$('music').checked;data.speakers=$('speakers').checked;data.chapters=$('chapters').value;
+ data.asr=$('asr').value;data.punctuation=$('punctuation').checked;
+ if(data.review_task){data.asr=reviewJob.options.model_name;data.punctuation=reviewJob.options.punctuation;}
  if(busy)return;clearTimeout(pollTimer);$('result').hidden=true;$('log').hidden=true;$('fallback').hidden=true;resetSteps();setBusy(true);message('正在启动任务…');
- try{const job=await post('/api/jobs',data);currentTask=job.task_id;localStorage.setItem('videocut_task',currentTask);poll();}
+ try{
+  const batch=!data.review_task&&!data.reburn_task&&data.import_id===imported?.import_id&&selectedImports.length>1;
+  if(batch&&data.mode!=='quick')throw Error('批量出片请使用快剪，进阶版请逐条审阅。');
+  for(const id of batch?selectedImports.map(m=>m.import_id):[data.import_id]){
+   const job=await post('/api/jobs',{...data,import_id:id,enqueue:batch});
+   currentTask=job.task_id;localStorage.setItem('videocut_task',currentTask);
+  }
+  refreshQueue();poll();
+ }
  catch(error){message(error.message,true);setBusy(false);}
 }
+$('asr').onchange=()=>{if($('asr').value==='sensevoice')$('hotword').value='';setBusy(busy);};
 $('target-orient').onchange=()=>{$('fit-mode-wrap').hidden=!$('target-orient').value;};
 $('generate').onclick=()=>{if(imported){const target=$('target-orient').value||null;startJob({import_id:imported.import_id,trim_silence:$('trim').checked,mode:$('pro').checked?'advanced':'quick',auto_apply:$('pro').checked&&$('auto').checked,target_orientation:target,fit_mode:target?$('fit-mode').value:'off',hotword:$('hotword').value.trim(),font:$('font').value.trim()});}};
 $('fallback').onclick=()=>{$('quick').checked=true;modeDisplay();startJob({import_id:importFrom(failedJob),mode:'quick',trim_silence:failedJob.options.trim_silence,target_orientation:failedJob.options.target_orientation||null,fit_mode:failedJob.options.fit_mode||'off',hotword:failedJob.options.hotword||'',font:failedJob.options.font||''});};
@@ -89,8 +129,11 @@ $('apply').onclick=()=>{const ids=Array.from($('suggestions').querySelectorAll('
 $('reburn').onclick=()=>{if(!completedJob||!loadedSubtitles.length)return;const boxes=$('subtitle-editor').querySelectorAll('textarea');const edited=loadedSubtitles.map((seg,i)=>({...seg,text:boxes[i].value.replace(/\r\n?/g,'\n').trim()}));startJob({import_id:importFrom(completedJob),mode:'quick',trim_silence:completedJob.options.trim_silence,target_orientation:completedJob.options.target_orientation||null,fit_mode:completedJob.options.fit_mode||'off',reburn_task:completedJob.task_id,edited_subtitles:edited,font:$('font').value.trim()});};
 async function poll(){try{const job=await request('/api/jobs/'+currentTask);message(job.message,job.status==='failed');const stageEvents={};for(const event of job.events||[])stageEvents[event.stage]=event;document.querySelectorAll('[data-stage]').forEach(el=>{const event=stageEvents[el.dataset.stage];el.className=event?(event.status==='completed'?'done':event.status==='failed'?'failed':'active'):'';el.querySelector('span').textContent=event?(event.status==='completed'?'已完成':event.status==='failed'?'失败':'处理中'):'等待';});if(job.status==='completed'){await showResult(job);setBusy(false);}else if(job.status==='failed'){setBusy(false);failedJob=job;$('fallback').hidden=job.options.mode!=='advanced';if(job.task_dir){$('log').href='/files/'+currentTask+'/log';$('log').hidden=false;}}else{setBusy(true);pollTimer=setTimeout(poll,1500);}}catch(error){message('暂时无法取得进度。请保持工具运行，正在重新连接…',true);pollTimer=setTimeout(poll,4000);}}
 async function showResult(job){
- completedJob=job;
+ completedJob=job; $('diff').replaceChildren(); $('draft-note').textContent='';
  if(job.options&&job.options.font&&!$('font').value)$('font').value=job.options.font;
+ $('music').checked=!!job.options.music;$('speakers').checked=!!job.options.speakers;$('chapters').value=job.options.chapters||'';
+ $('speaker-file').hidden=!job.result.speakers;$('speaker-file').href='/files/'+job.task_id+'/speakers';
+ if(job.options.audio_mode)$('audio-mode').value=job.options.audio_mode;
  const base='/files/'+job.task_id, source=base+'/video', newline=String.fromCharCode(10);
  if($('player').getAttribute('src')!==source)$('player').src=source;
  $('video-download').href=source; $('srt-download').href=base+'/srt'; $('checks-download').href=base+'/checks';
@@ -116,6 +159,52 @@ async function showResult(job){
   for(const seg of loadedSubtitles){const row=document.createElement('div');row.style.margin='8px 0';const meta=document.createElement('div');meta.className='help';meta.textContent=`#${seg.index}  ${seg.start.toFixed(2)}s - ${seg.end.toFixed(2)}s`;const ta=document.createElement('textarea');ta.rows=seg.text.includes('\n')?2:1;ta.style.cssText='width:100%;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px';ta.value=seg.text;row.append(meta,ta);ed.append(row);}
  }catch{loadedSubtitles=[];}
 }
+async function refreshQueue(){
+ clearTimeout(queueTimer);
+ try{
+  const {jobs}=await request('/api/jobs');
+  const list=$('queue-list');list.replaceChildren();$('queue').hidden=!jobs.length;
+  let active=false;
+  for(const row of jobs){
+   const line=document.createElement('div');line.className='actions';
+   const label=document.createElement('span');
+   label.textContent=row.video_name+' · '+({queued:'等待',running:row.stage,failed:'失败 · '+row.message,completed:'已完成'}[row.status]||row.status);
+   line.append(label);
+   if(row.status==='completed'){
+    const open=document.createElement('button');open.className='quiet';open.textContent='预览与保存';
+    open.onclick=async()=>{if(busy){message('批量处理期间可直接下载，结束后可校对字幕。');return;}
+     const job=await request('/api/jobs/'+row.task_id);currentTask=row.task_id;await showResult(job);$('result').scrollIntoView();};
+    const link=document.createElement('a');link.href='/files/'+row.task_id+'/video';link.download=row.video_name+'.mp4';link.textContent='下载';
+    line.append(open,link);
+   }else if(row.status!=='failed')active=true;
+   list.append(line);
+  }
+  if(active)queueTimer=setTimeout(refreshQueue,2500);
+ }catch{queueTimer=setTimeout(refreshQueue,5000);}
+}
+refreshQueue();
+$('draft').onclick=async()=>{
+ const job=completedJob;$('draft').disabled=true;$('draft-note').textContent='正在保存视频与独立字幕轨…';
+ try{const r=await post('/api/jobs/'+job.task_id+'/draft',{});if(job===completedJob)$('draft-note').textContent='草稿目录　'+r.folder;}
+ catch(e){$('draft-note').textContent=e.message;}finally{$('draft').disabled=false;}
+};
+$('correct').onclick=async()=>{
+ const job=completedJob, list=$('diff');$('correct').disabled=true;list.textContent='正在核对字幕…';
+ try{
+  const {suggestions}=await post('/api/jobs/'+job.task_id+'/correct',{});
+  if(job!==completedJob)return;
+  list.textContent=suggestions.length?'请确认修改，保存字幕后生效。':'没有符合条件的同音字建议。';
+  for(const item of suggestions){
+   const line=document.createElement('div'),button=document.createElement('button');
+   line.className='actions';line.textContent='#'+item.index+'　'+item.before+' → '+item.after;
+   button.textContent='采用';button.className='quiet';button.onclick=()=>{
+    const box=$('subtitle-editor').querySelectorAll('textarea')[item.index-1];
+    if(box.value!==item.before){button.textContent='原文已修改，跳过';}
+    else{box.value=item.after;button.textContent='已采用';}button.disabled=true;
+   };line.append(button);list.append(line);
+  }
+ }catch(e){list.textContent=e.message;}finally{$('correct').disabled=false;}
+};
 $('quit').addEventListener('click',async()=>{if(busy)return;try{await request('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});clearTimeout(pollTimer);ready=false;setBusy(false);$('quit').disabled=true;message('工具已退出，可以关闭这个页面。');$('environment').textContent='下次使用时，请重新双击启动工具。';}catch(error){message(error.message,true);}});
 (async()=>{try{const health=await request('/api/health');ready=health.ready;$('environment').textContent=ready?'视频只交给本机程序处理。首次加载识别模型可能较慢。':health.issues.join(' ');$('environment').classList.toggle('error',!ready);}catch{$('environment').textContent='无法连接本机程序，请重新启动工具。';}setBusy(false);const saved=localStorage.getItem('videocut_task');if(saved){try{await request('/api/jobs/'+saved);currentTask=saved;poll();}catch{localStorage.removeItem('videocut_task');}}})();
 </script>
