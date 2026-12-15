@@ -95,10 +95,15 @@ E 报告约定：checks 为列表，每项含 category、status，可附 message
 | --- | --- | --- |
 | GET / | 无 | 页面和会话 |
 | GET /api/health | 会话 | ready、issues、模型提示 |
+| GET /api/presets | 会话 | 字幕样式预设列表（扫描 `videocut/presets/*.json`，保底含 `default`） |
+| GET /api/jobs | 会话 | 历史任务摘要列表与当前工作区磁盘占用 |
+| DELETE /api/jobs/{task_id} | 会话、非运行中任务 | 删除任务目录与记录，返回释放字节 |
+| POST /api/storage/cleanup | 会话、当前无运行任务 | 清理无关联 `imports/` 与孤立结果目录，返回释放字节 |
 | POST /api/import | 视频原始字节；URL 编码的 X-Filename；Content-Length 必填 | import_id、name、media |
-| POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/target_orientation/fit_mode | task_id、status、message |
+| POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/local_review/preset/hotword/target_orientation/fit_mode/reburn_task/edited_subtitles | task_id、status、message |
 | GET /api/jobs/{task_id} | 任务标识 | 持久化状态、事件、成功结果 |
 | GET /files/{task_id}/video | 完成任务 | MP4，支持单区间 Range |
+| GET /files/{task_id}/source_video | 有效任务 | 工作区内上传原片，支持 Range 供试听 |
 | GET /files/{task_id}/srt | 完成任务 | SRT 下载 |
 | GET /files/{task_id}/checks | 完成任务 | 检查记录 |
 | GET /files/{task_id}/subtitles | 完成任务 | 唯一字幕条目 JSON，供 E 预览 |

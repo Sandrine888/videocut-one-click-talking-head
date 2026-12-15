@@ -73,14 +73,16 @@ def calculate_keep_segments(
     return keep_segments
 
 
-def generate_ffmpeg_filter(segments: List[KeepSegment]) -> str:
+def generate_ffmpeg_filter(segments: List[KeepSegment], *, audio_fade_ms: int = 15) -> str:
     """
     生成 FFmpeg filter_complex 脚本
 
-    使用 trim + concat 方式实现无损剪辑
+    使用 trim + concat 方式实现无损剪辑；多段拼接时在内部剪辑点增加短音频
+    微淡入淡出（默认 15ms），避免硬切产生“咔哒”爆音。
 
     Args:
         segments: 保留片段列表
+        audio_fade_ms: 内部拼接点音频微淡入淡出时长（毫秒），0 表示关闭
 
     Returns:
         filter_complex 字符串
@@ -90,12 +92,23 @@ def generate_ffmpeg_filter(segments: List[KeepSegment]) -> str:
 
     filter_parts = []
     concat_inputs = []
+    fade_s = max(0.0, audio_fade_ms / 1000.0)
+    total = len(segments)
 
     for i, seg in enumerate(segments):
         # 视频 trim
         v_filter = f"[0:v]trim=start={seg.start:.3f}:end={seg.end:.3f},setpts=PTS-STARTPTS[v{i}]"
-        # 音频 trim
-        a_filter = f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS[a{i}]"
+        # 音频 trim + 内部拼接点微淡入淡出（避免爆音，不改变片段时长）
+        a_chain = [f"atrim=start={seg.start:.3f}:end={seg.end:.3f}", "asetpts=PTS-STARTPTS"]
+        dur = max(0.0, seg.end - seg.start)
+        if total > 1 and fade_s > 0 and dur > 0.004:
+            d = min(fade_s, dur / 3.0)
+            if i > 0:
+                a_chain.append(f"afade=t=in:st=0:d={d:.4f}")
+            if i < total - 1:
+                out_st = max(0.0, dur - d)
+                a_chain.append(f"afade=t=out:st={out_st:.4f}:d={d:.4f}")
+        a_filter = f"[0:a]{','.join(a_chain)}[a{i}]"
 
         filter_parts.append(v_filter)
         filter_parts.append(a_filter)

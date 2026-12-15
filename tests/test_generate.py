@@ -188,6 +188,33 @@ def test_hotword_passes_to_recognizer_and_keys_cache(tmp_path):
     assert seen == ["", "生芽 寒溪 惜花怜草"]
 
 
+def test_preset_discovery_and_quick_local_review_apply(workflow, tmp_path, monkeypatch):
+    presets = pipeline.list_presets()
+    assert any(item["id"] == "default" for item in presets)
+    with pytest.raises(pipeline.GenerationError, match="找不到字幕预设"):
+        pipeline.generate(pipeline.GenerateOptions(workflow.video, str(tmp_path / "bad-preset"), preset="nope"))
+
+    # Quick mode local_review -> review_task + selected_ids apply flow (no API needed)
+    from dataclasses import replace
+    fake_suggestions = [{"id": 1, "start": 0.1, "end": 0.25, "text": "呃", "kind": "语气词", "reason": "本地检测"}]
+    adapters = pipeline.PipelineAdapters(local_analyzer=lambda tr, media: fake_suggestions)
+    reviewed = pipeline.generate(replace(workflow, local_review=True), adapters=adapters)
+    assert reviewed["mode"] == "quick" and reviewed["action"] == "review"
+    assert reviewed["suggestions"] == fake_suggestions and reviewed["deletions"] == []
+
+    monkeypatch.setattr("videocut.editor.cut_video", lambda src, dst, tasks, dur: Path(dst).write_bytes(b"cut") > 0)
+    monkeypatch.setattr("videocut.commands.cut_cmd.remap_transcript_for_cut",
+                        lambda tr, tasks: TranscriptResult(tr.video_file, "好", 1.85, [CharTimestamp("好", 0.2, 0.9)]))
+    monkeypatch.setattr(pipeline, "inspect_media", lambda path: {
+        "path": str(path), "duration": 1.85 if Path(path).name == "final.mp4" else 2.0,
+        "width": 1280, "height": 720, "rotation": 0, "direction": "横屏",
+        "fps": 25.0, "video_codec": "h264", "audio_codec": "aac",
+    })
+    applied = pipeline.generate(replace(workflow, review_task=reviewed["task_id"], selected_ids=(1,)), adapters=adapters)
+    assert applied["mode"] == "quick" and applied["action"] == "apply"
+    assert applied["applied_ids"] == [1] and len(applied["deletions"]) == 1
+
+
 def test_jobs_prevent_parallel_duplicates_and_keep_status_after_refresh(tmp_path):
     entered, release = threading.Event(), threading.Event()
     def runner(options, **kwargs):

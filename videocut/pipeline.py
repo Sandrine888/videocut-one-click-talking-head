@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 import traceback
@@ -50,6 +51,49 @@ def write_json(path, value):
         pending.unlink(missing_ok=True)
 
 
+def list_presets():
+    """Discover Role A's bundled subtitle presets; always includes 'default'."""
+    presets_dir = Path(__file__).resolve().parent / "presets"
+    items = []
+    seen = set()
+    if presets_dir.is_dir():
+        for path in sorted(presets_dir.glob("*.json")):
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(raw, dict):
+                    continue
+                resolved = load_template(raw)
+                items.append(dict(
+                    id=path.stem,
+                    name=str(raw.get("label") or path.stem),
+                    description=str(raw.get("description") or ""),
+                    template=resolved,
+                ))
+                seen.add(path.stem)
+            except (OSError, ValueError):
+                continue
+    if "default" not in seen:
+        items.insert(0, dict(
+            id="default",
+            name="默认 · 暖白知识口播",
+            description="暖白细描边，默认横竖屏安全区。",
+            template=load_template(),
+        ))
+    return items
+
+
+def load_preset(name):
+    """Load one named preset from videocut/presets/ or built-in default."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise ValueError("预设名称无效。")
+    for item in list_presets():
+        if item["id"] == name:
+            return dict(item["template"])
+    raise ValueError(f"找不到字幕预设：{name}")
+
+
 @dataclass
 class GenerateOptions:
     video: str
@@ -69,6 +113,8 @@ class GenerateOptions:
     hotword: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
+    preset: Optional[str] = None
+    local_review: bool = False
 
 
 @dataclass
@@ -81,6 +127,8 @@ class PipelineAdapters:
     effect_builder: Optional[Callable] = None
     # E: (result_manifest) -> six-category quality report
     verifier: Optional[Callable] = None
+    # C (Phase 2): (TranscriptResult, media) -> list[dict] local slip/filler suggestions
+    local_analyzer: Optional[Callable] = None
 
 
 def load_adapters(spec=None):
@@ -165,12 +213,16 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         emit("校验", "running", "正在检查视频和处理环境。")
         if type(options.trim_silence) is not bool:
             raise ValueError("自动删停顿必须是开启或关闭。")
-        if options.mode not in ("quick", "advanced") or type(options.auto_apply) is not bool:
+        if options.mode not in ("quick", "advanced") or type(options.auto_apply) is not bool or type(options.local_review) is not bool:
             raise ValueError("无效的剪辑模式。")
-        if options.mode == "quick" and (options.auto_apply or options.review_task or options.selected_ids):
-            raise ValueError("快剪不接受 AI 删减参数。")
+        if options.mode == "quick" and options.auto_apply:
+            raise ValueError("快剪不支持自动应用精简，请先审阅后勾选。")
+        if options.mode == "advanced" and options.local_review:
+            raise ValueError("本地口误审阅仅用于快剪模式。")
         if options.selected_ids and not options.review_task or options.review_task and options.auto_apply:
             raise ValueError("请选择一种应用建议的方式。")
+        if options.review_task and options.local_review:
+            raise ValueError("不能同时生成建议并应用已有建议。")
         if options.target_orientation not in (None, "portrait", "landscape"):
             raise ValueError("目标画幅只能是 portrait、landscape 或留空。")
         if options.fit_mode not in ("off", "auto", "crop", "pad", "blurpad"):
@@ -185,15 +237,19 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                          else options.fit_mode)
         check_tools()
         media = inspect_media(options.video)
+        base_template = load_preset(options.preset) if options.preset else {}
         if options.template:
-            template = json.loads(Path(options.template).read_text(encoding="utf-8-sig"))
+            user_tpl = json.loads(Path(options.template).read_text(encoding="utf-8-sig"))
+            if not isinstance(user_tpl, dict):
+                raise ValueError("模板配置必须是一个对象。")
+            template = load_template({**base_template, **user_tpl}) if base_template else load_template(user_tpl)
         elif adapters.template_loader:
-            template = adapters.template_loader()
+            loaded = adapters.template_loader()
+            if not isinstance(loaded, dict):
+                raise ValueError("模板配置必须是一个对象。")
+            template = load_template({**base_template, **loaded}) if base_template else load_template(loaded)
         else:
-            template = {}
-        if not isinstance(template, dict):
-            raise ValueError("模板配置必须是一个对象。")
-        template = load_template(template)
+            template = load_template(base_template) if base_template else load_template({})
         write_json(task_dir / "effective_config.json",
                    dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "input_media.json", media)
@@ -252,27 +308,32 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             if abs(transcript.duration - media["duration"]) > 0.2:
                 raise ValueError("识别结果与原片时长不一致，请重新识别。")
             transcript.save(str(task_dir / "transcript.json"))
-            if options.mode == "advanced":
-                if options.review_task:
-                    previous = options.review_task
-                    if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
-                        raise ValueError("建议来源无效。")
-                    review_dir = task_dir.parent / previous
-                    review = json.loads((review_dir / "result.json").read_text(encoding="utf-8"))
-                    original = json.loads((review_dir / "transcript.json").read_text(encoding="utf-8"))
-                    if review.get("mode") != "advanced" or review.get("action") != "review" or original != transcript.to_dict():
-                        raise ValueError("原片或转写已改变，请重新生成建议。")
-                    suggestions = review["suggestions"]
-                    ids = options.selected_ids
-                    if not ids or any(type(i) is not int for i in ids) or not set(ids) <= {r['id'] for r in suggestions}:
-                        raise ValueError("请选择有效的建议。")
-                    chosen = [row for row in suggestions if row["id"] in ids]
+            if options.review_task:
+                previous = options.review_task
+                if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
+                    raise ValueError("建议来源无效。")
+                review_dir = task_dir.parent / previous
+                review = json.loads((review_dir / "result.json").read_text(encoding="utf-8"))
+                original = json.loads((review_dir / "transcript.json").read_text(encoding="utf-8"))
+                if review.get("mode") != options.mode or review.get("action") != "review" or original != transcript.to_dict():
+                    raise ValueError("原片或转写已改变，请重新生成建议。")
+                suggestions = review["suggestions"]
+                ids = options.selected_ids
+                if not ids or any(type(i) is not int for i in ids) or not set(ids) <= {r['id'] for r in suggestions}:
+                    raise ValueError("请选择有效的建议。")
+                chosen = [row for row in suggestions if row["id"] in ids]
+            elif options.mode == "advanced":
+                from .advanced import analyze
+                emit("识别", "running", "正在分析口播内容，查找可以精简的原话。")
+                suggestions = analyze(transcript)
+                if options.auto_apply:
+                    chosen = suggestions
+            elif options.local_review:
+                emit("识别", "running", "正在本地检测可疑口误与重复，生成待审阅建议。")
+                if adapters.local_analyzer:
+                    suggestions = list(adapters.local_analyzer(transcript, media) or [])
                 else:
-                    from .advanced import analyze
-                    emit("识别", "running", "正在分析口播内容，查找可以精简的原话。")
-                    suggestions = analyze(transcript)
-                    if options.auto_apply:
-                        chosen = suggestions
+                    suggestions = []
             if options.trim_silence:
                 emit("识别", "running", "正在检测长停顿。")
                 ranges = verified_silences(media["path"], media["duration"],
@@ -388,10 +449,16 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 or not srt_path.stat().st_size):
             raise ValueError("导出文件的编码、画幅或时长不符合预期，请查看详细日志。")
         timings[stage] = round(time.monotonic() - stage_started, 3)
+        action = (
+            "apply" if (options.auto_apply or options.review_task)
+            else "review" if (options.mode == "advanced" or options.local_review)
+            else "quick"
+        )
         result = dict(task_id=task_id, status="completed",
                       completion_level="integrated" if not missing else "integration",
                       mode=options.mode, suggestions=suggestions, applied_ids=[r['id'] for r in chosen],
-                      action=('quick' if options.mode == 'quick' else 'apply' if options.auto_apply or options.review_task else 'review'),
+                      action=action,
+                      preset=options.preset or "default",
                       task_dir=str(task_dir), video=str(final_path), srt=str(srt_path),
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
                       subtitle_report=str(subtitle_report) if subtitle_report else None,

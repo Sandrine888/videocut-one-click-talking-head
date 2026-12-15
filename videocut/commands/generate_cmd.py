@@ -6,14 +6,15 @@ from ..pipeline import GenerateOptions, generate, load_adapters
 
 def run_generate(video, output_dir="results", trim_silence=False, template=None,
                  adapters=None, model_name="paraformer-zh", mode="quick", auto_apply=False,
-                 target_orientation=None, fit_mode="off", hotword=""):
+                 target_orientation=None, fit_mode="off", hotword="", preset=None,
+                 local_review=False):
     def progress(event):
         print(f"[{event['stage']}] {event['message']}", flush=True)
     options = GenerateOptions(video=video, output_dir=output_dir,
                               trim_silence=trim_silence, template=template, model_name=model_name,
                               mode=mode, auto_apply=auto_apply,
                               target_orientation=target_orientation, fit_mode=fit_mode,
-                              hotword=hotword)
+                              hotword=hotword, preset=preset, local_review=local_review)
     result = generate(options, adapters=load_adapters(adapters), on_event=progress)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return result

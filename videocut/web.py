@@ -14,7 +14,7 @@ import webbrowser
 
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
-from .pipeline import GenerateOptions, load_adapters, write_json
+from .pipeline import GenerateOptions, list_presets, load_adapters, write_json
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -81,6 +81,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                 elif path == "/api/advanced/settings":
                     from .advanced import public_settings
                     self.json(public_settings())
+                elif path == "/api/presets":
+                    self.json({"presets": list_presets()})
+                elif path == "/api/jobs":
+                    jobs = manager.list_jobs()
+                    self.json({"jobs": jobs, "storage_bytes": manager._dir_size(root)})
                 elif path == "/api/health":
                     issues = []
                     try:
@@ -98,18 +103,21 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|source_video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
                     if kind == "log":
                         directory = job.get("task_dir") or result.get("task_dir")
                         file = Path(directory) / "error.log" if directory else None
+                    elif kind == "source_video":
+                        source = (result.get("input_media") or {}).get("path") or (job.get("options") or {}).get("video")
+                        file = Path(source) if source else None
                     else:
                         file = Path(result[kind]) if job["status"] == "completed" and result.get(kind) else None
                     if not file or not file.is_file() or not file.resolve().is_relative_to(root):
                         raise KeyError("该结果尚不可用。")
-                    self.send_file(file, download=kind != "video")
+                    self.send_file(file, download=kind not in {"video", "source_video"})
                 else:
                     raise KeyError("找不到该页面。")
             except (BrokenPipeError, ConnectionResetError):
@@ -157,6 +165,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError("配置过长。")
                     from .advanced import configure
                     self.json(configure(json.loads(self.rfile.read(length))))
+                elif path == "/api/storage/cleanup":
+                    if length > 65536:
+                        raise ValueError("请求过长。")
+                    self.rfile.read(length)
+                    self.json(manager.cleanup_storage())
                 elif path == "/api/shutdown":
                     if length > 65536:
                         raise ValueError("请求过长。")
@@ -182,9 +195,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
                     hotword = data.get('hotword', '')
+                    preset = data.get('preset') or None
+                    local_review = data.get('local_review', False)
                     reburn_task = data.get('reburn_task')
                     edited_subtitles = data.get('edited_subtitles')
-                    if mode not in ('quick', 'advanced') or type(auto) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
+                    if mode not in ('quick', 'advanced') or type(auto) is not bool or type(local_review) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
                         raise ValueError('无效的剪辑选项。')
                     if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad', 'blurpad'):
                         raise ValueError('无效的画幅缩放/裁切选项。')
@@ -192,14 +207,18 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError('开启缩放/裁切时请指定目标画幅。')
                     if not isinstance(hotword, str) or len(hotword) > 1000:
                         raise ValueError('识别热词必须是 1000 字以内的文本。')
+                    if preset is not None and (not isinstance(preset, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", preset)):
+                        raise ValueError('无效的字幕预设名称。')
                     if reburn_task is not None or edited_subtitles is not None:
                         if not isinstance(reburn_task, str) or not re.fullmatch(r"[a-f0-9]{32}", reburn_task):
                             raise ValueError('重新烧录来源任务无效。')
                         if not isinstance(edited_subtitles, list) or not edited_subtitles:
                             raise ValueError('修改后的字幕列表不能为空。')
                         edited_subtitles = tuple(edited_subtitles)
-                    if mode == 'quick' and (auto or review or ids):
-                        raise ValueError('快剪不接受 AI 参数。')
+                    if mode == 'quick' and auto:
+                        raise ValueError('快剪不支持自动应用精简，请先审阅后勾选。')
+                    if mode == 'advanced' and local_review:
+                        raise ValueError('本地口误审阅仅用于快剪模式。')
                     if mode == 'advanced' and not review and not reburn_task:
                         from .advanced import public_settings
                         if not public_settings()['configured']:
@@ -209,9 +228,24 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               review_task=review, selected_ids=tuple(ids),
                                               target_orientation=target_orientation, fit_mode=fit_mode,
                                               hotword=hotword, reburn_task=reburn_task,
-                                              edited_subtitles=edited_subtitles)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}"
+                                              edited_subtitles=edited_subtitles,
+                                              preset=preset, local_review=local_review)
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}"
                     self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
+                else:
+                    raise KeyError("找不到该接口。")
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                self.close_connection = True
+                self.handle_error(exc)
+
+        def do_DELETE(self):
+            try:
+                self.authorize()
+                path = urlsplit(self.path).path
+                if match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
+                    self.json(manager.delete_job(match[1]))
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):

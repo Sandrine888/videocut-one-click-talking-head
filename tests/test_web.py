@@ -140,3 +140,56 @@ def test_jobs_validate_fit_options(service):
             "import_id": imported["import_id"], "reburn_task": "bad-id",
             "edited_subtitles": [{"index": 1, "start": 0, "end": 1, "text": "好"}]}).encode()))
     assert error3.value.code == 400
+
+
+def test_presets_source_video_jobs_list_delete_and_cleanup(service):
+    server, url, client = service
+    # 1. GET /api/presets
+    presets = json.loads(client.open(url + "/api/presets").read())["presets"]
+    assert any(p["id"] == "default" for p in presets)
+
+    def runner(options, **kwargs):
+        directory = Path(options.output_dir) / kwargs["task_id"]
+        directory.mkdir(parents=True)
+        video = directory / "final.mp4"
+        video.write_bytes(b"final-bytes")
+        return {"video": str(video), "task_dir": str(directory),
+                "input_media": {"path": options.video}, "action": "quick", "preset": "default"}
+
+    server.manager.runner = runner
+    imp1 = json.loads(client.open(Request(url + "/api/import", data=b"0123456789",
+                                          headers={"X-Filename": "first.mp4"})).read())
+    imp2 = json.loads(client.open(Request(url + "/api/import", data=b"unused-video-data",
+                                          headers={"X-Filename": "unused.mp4"})).read())
+    job = json.loads(client.open(Request(url + "/api/jobs", data=json.dumps({
+        "import_id": imp1["import_id"], "preset": "default"}).encode())).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    assert status["status"] == "completed"
+
+    # 2. GET /files/{task_id}/source_video with Range for auditioning
+    with client.open(Request(f"{url}/files/{job['task_id']}/source_video",
+                             headers={"Range": "bytes=1-4"})) as resp:
+        assert resp.status == 206
+        assert resp.read() == b"1234"
+
+    # 3. GET /api/jobs lists history
+    listing = json.loads(client.open(url + "/api/jobs").read())
+    assert len(listing["jobs"]) == 1 and listing["jobs"][0]["task_id"] == job["task_id"]
+
+    # 4. POST /api/storage/cleanup removes unreferenced import imp2 but keeps imp1
+    cleaned = json.loads(client.open(Request(url + "/api/storage/cleanup", data=b"{}")).read())
+    assert cleaned["removed_imports"] == 1 and cleaned["freed_bytes"] > 0
+    assert not Path(imp2["media"]["path"]).exists()
+    assert Path(imp1["media"]["path"]).exists()
+
+    # 5. DELETE /api/jobs/{task_id} removes task and metadata
+    deleted = json.loads(client.open(Request(f"{url}/api/jobs/{job['task_id']}", method="DELETE")).read())
+    assert deleted["deleted"] == job["task_id"]
+    assert json.loads(client.open(url + "/api/jobs").read())["jobs"] == []
+    # Now imp1 is also unreferenced and cleaned up
+    cleaned2 = json.loads(client.open(Request(url + "/api/storage/cleanup", data=b"{}")).read())
+    assert cleaned2["removed_imports"] == 1
