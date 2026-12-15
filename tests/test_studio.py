@@ -115,3 +115,19 @@ def test_benchmark_uses_nearest_rank():
     from scripts.benchmark import summary
     report=summary([dict(machine="m",ok=True,elapsed=i) for i in range(1,11)]+[dict(machine="m",ok=False)])
     assert report["p90_seconds"]==9 and report["success"]==10 and report["runs"]==11
+
+def test_no_truncation_after_500_cues():
+    from videocut import subtitle_segmentation as c
+    policy = c.SubtitlePolicy.from_template()
+    atoms = [c._Atom("好", i, i+.8, "cjk", i, i+1) for i in range(520)]
+    result = c._refine_cues(atoms, [(i,i+1,"好。") for i in range(520)], policy)
+    assert len(result) == 520 and result[-1].char_to == 520
+
+
+def test_unwrappable_short_cue_stays_separate(monkeypatch):
+    from videocut import subtitle_segmentation as c
+    policy = c.SubtitlePolicy.from_template()
+    cues = [c.SubtitleCue(1,0,2,"前面的话，",["前面的话，"],5),
+            c.SubtitleCue(2,2,3,"末尾。",["末尾。"],3)]
+    monkeypatch.setattr(c,"wrap_text",lambda *a:None)
+    assert len(c._merge_short_cues(cues,policy)) == 2
