@@ -9,7 +9,24 @@ python -m videocut.output.styled "input.mp4" "captions.srt" "styled.mp4" --repor
 python -m unittest tests.test_subtitle_style -v
 ```
 
-默认读取 `videocut/template_defaults.json`。Windows 使用 Microsoft YaHei，其余系统使用 Noto Sans CJK SC。指定其他已安装字体时用 `--font`，并在目标机器复核字形和边距。成功输出 H.264 MP4。首路 AAC 音轨直接复制，其他音频转 AAC。字幕样式大小和边距由最终显示画幅计算。
+默认使用内置思源黑体 SC。Medium 与 Bold 字体来自 [Adobe Source Han Sans 2.005](https://github.com/adobe-fonts/source-han-sans)，随包提供 [SIL OFL 1.1](../videocut/presets/fonts/OFL.txt)。指定其他已安装字体时用 `--font`，并在目标机器复核字形和边距。成功输出 H.264 MP4。首路 AAC 音轨直接复制，其他音频转 AAC。字幕样式大小和边距由最终显示画幅计算。
+
+## 预设和网页预览
+
+独立烧录可用 `python -m videocut.output.styled input.mp4 captions.srt output.mp4 --preset bold_short --accent-term 重点`。主流程可将 `{"preset":"clean_box"}` 作为模板 JSON 传入。加载顺序为共享默认值、命名预设、任务覆盖值。更换预设时从原始覆盖值重新加载。
+
+| 名称 | 用途 | 720×1280 字号 | 1280×720 字号 |
+| --- | --- | --- | --- |
+| default | 知识口播，暖白细描边 | 40 | 50 |
+| bold_short | 短视频，黄白大字 | 48 | 60 |
+| clean_box | 复杂背景，68% 不透明黑底 | 40 | 50 |
+| minimal | 教程访谈，小字弱阴影 | 34 | 42 |
+
+通过 `videocut.subtitle_style.list_presets(width, height)` 取得四项 `{name, label, preview}`。传最终输出宽高。单个任务以 `layout.json` 中的 `preview` 为准，或调用 `preview_style(load_style(width, height, preset="minimal"))`。字段版本为 1。
+
+- 以视频可见内容区域为基准，所有像素量乘以显示宽度与输出宽度之比。底部居中，使用 `bottom_px` 或 `bottom_margin_ratio` 定位，已计入留白。按原分行显示。
+- `font_px` 和 `font_short_edge_ratio` 对应 ASS 字号。网页用 `font_file` 指定的包内字体、`font_weight`、`css_font_px` 和 `line_height_px`。水平缩放为 `scale_x / 100`。自选系统字体时 `font_file` 可为空。
+- `text_color`、`accent_color` 和 `outline_color` 使用 #RRGGBB。描边按 `outline_px` 和 `outline_opacity` 绘制。底板使用 `box_color`、`box_opacity` 和 `box_padding_px`。透明度字段均为 0 全透明、1 全不透明。高亮词按任务提供的实际命中结果显示。
 
 默认横屏字号为短边的 7%，左右各留 8%。竖屏字号为短边的 5.5%，左右各留 6%。`side_margin_ratio` 可统一覆盖左右边距，`portrait.side_margin_ratio` 或 `landscape.side_margin_ratio` 可接着单独覆盖对应画幅。
 

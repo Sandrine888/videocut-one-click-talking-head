@@ -1,0 +1,13 @@
+{
+  "preset": "bold_short",
+  "label": "短视频 · 黄白大字",
+  "text_color": "#FFFFFF",
+  "accent_color": "#FFDC24",
+  "font_weight": 700,
+  "font_windows": "Source Han Sans SC",
+  "font_other": "Source Han Sans SC",
+  "scale_x": 83,
+  "outline_ratio": 0.068,
+  "portrait": {"font_short_edge_ratio": 0.066},
+  "landscape": {"font_short_edge_ratio": 0.084}
+}

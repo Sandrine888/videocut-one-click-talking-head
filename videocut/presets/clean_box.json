@@ -1,0 +1,9 @@
+{
+  "preset": "clean_box",
+  "label": "室外口播 · 半透明黑底",
+  "text_color": "#FFFFFF",
+  "accent_color": "#FFE084",
+  "outline_ratio": 0,
+  "box_opacity": 0.68,
+  "shadow_opacity": 0
+}
