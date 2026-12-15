@@ -116,7 +116,7 @@ class TestGenerateFFmpegFilter:
         assert "n=1" in filter_str
 
     def test_multiple_segments(self):
-        """多个片段"""
+        """多个片段（内部拼接点带 15ms 防爆音微淡入淡出）"""
         segments = [
             KeepSegment(0, 3.0),
             KeepSegment(5.0, 8.0),
@@ -128,6 +128,21 @@ class TestGenerateFFmpegFilter:
         assert "[v0]" in filter_str
         assert "[v1]" in filter_str
         assert "[v2]" in filter_str
+        assert "afade=t=out:st=2.9850:d=0.0150" in filter_str
+        assert "afade=t=in:st=0:d=0.0150" in filter_str
+        # 首段无淡入、末段无淡出
+        seg0_audio = filter_str.split(";")[1]
+        seg2_audio = filter_str.split(";")[5]
+        assert "afade=t=in" not in seg0_audio
+        assert "afade=t=out" not in seg2_audio
+
+    def test_single_segment_has_no_splice_fade(self):
+        filter_str = generate_ffmpeg_filter([KeepSegment(0, 5.0)])
+        assert "afade" not in filter_str
+
+    def test_short_segment_clamps_audio_fade(self):
+        filter_str = generate_ffmpeg_filter([KeepSegment(0, 0.03), KeepSegment(1.0, 2.0)])
+        assert "afade=t=out:st=0.0200:d=0.0100" in filter_str
 
     def test_empty_segments(self):
         """空片段列表"""

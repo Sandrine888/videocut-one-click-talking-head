@@ -2053,6 +2053,126 @@ def generate_srt(
 
 
 # ---------------------------------------------------------------------------
+# Phase 2：字幕条合并 / 拆分纯函数（供前端编辑与重烧复用）
+# ---------------------------------------------------------------------------
+
+
+def _normalize_edit_segments(segments: Sequence[Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for pos, seg in enumerate(segments, 1):
+        if isinstance(seg, dict):
+            start, end, text = float(seg["start"]), float(seg["end"]), str(seg["text"])
+        else:
+            start = float(getattr(seg, "start"))
+            end = float(getattr(seg, "end"))
+            text = str(getattr(seg, "display_text", getattr(seg, "text")))
+        rows.append({"index": pos, "start": round(start, 3), "end": round(end, 3), "text": text})
+    return rows
+
+
+def merge_cues(
+    segments: Sequence[Any],
+    first_index: int,
+    second_index: int | None = None,
+    *,
+    max_line_chars: int = 16,
+) -> list[dict[str, Any]]:
+    """合并相邻两条字幕（1-based 编号），保持时间连续、不丢字、最多两行。"""
+    rows = _normalize_edit_segments(segments)
+    second_index = first_index + 1 if second_index is None else second_index
+    if (first_index < 1 or second_index != first_index + 1 or second_index > len(rows)):
+        raise ValueError(f"只能合并相邻且有效的字幕条：{first_index}, {second_index}")
+    a = rows[first_index - 1]
+    b = rows[second_index - 1]
+    a_lines = [ln.strip() for ln in a["text"].splitlines() if ln.strip()]
+    b_lines = [ln.strip() for ln in b["text"].splitlines() if ln.strip()]
+    a_flat = "".join(a_lines)
+    b_flat = "".join(b_lines)
+    if len(a_lines) == 1 and len(b_lines) == 1:
+        if visible_len(a_flat) + visible_len(b_flat) <= max_line_chars:
+            joined = a_flat + b_flat
+        else:
+            joined = a_flat + "\n" + b_flat
+    else:
+        joined = a_flat + "\n" + b_flat
+    merged = {
+        "index": first_index,
+        "start": a["start"],
+        "end": b["end"],
+        "text": joined,
+    }
+    out = rows[: first_index - 1] + [merged] + rows[second_index:]
+    for idx, row in enumerate(out, 1):
+        row["index"] = idx
+    return out
+
+
+def split_cue(
+    segments: Sequence[Any],
+    target_index: int,
+    split_pos: int | None = None,
+) -> list[dict[str, Any]]:
+    """将指定字幕条（1-based 编号）拆成两条，按可见字数比例分配时间，零丢字、无重叠。"""
+    rows = _normalize_edit_segments(segments)
+    if target_index < 1 or target_index > len(rows):
+        raise ValueError(f"字幕条编号超出范围：{target_index}")
+    target = rows[target_index - 1]
+    text = target["text"].strip()
+    if visible_len(text) < 2:
+        raise ValueError("字幕条可见字数少于 2 字，无法拆分。")
+    start, end = target["start"], target["end"]
+    if end - start < 0.02:
+        raise ValueError("字幕条时长过短，无法拆分。")
+
+    if split_pos is not None:
+        if not isinstance(split_pos, int) or split_pos <= 0 or split_pos >= len(text):
+            raise ValueError(f"拆分位置无效：{split_pos}")
+        left = text[:split_pos].strip()
+        right = text[split_pos:].strip()
+    elif "\n" in text:
+        part_a, part_b = text.split("\n", 1)
+        left, right = part_a.strip(), part_b.strip()
+    else:
+        mid = len(text) // 2
+        best_idx = mid
+        best_score = float("inf")
+        for idx in range(1, len(text)):
+            l_part, r_part = text[:idx].strip(), text[idx:].strip()
+            if not l_part or not r_part:
+                continue
+            dist = abs(idx - mid)
+            penalty = float(dist)
+            if l_part[-1] in PUNCT_ALL:
+                penalty -= 4.0
+            if _splits_word(l_part, r_part):
+                penalty += 8.0
+            if l_part[-1] in BIND_RIGHT or r_part[0] in BIND_LEFT:
+                penalty += 5.0
+            if r_part[0] in PUNCT_CLOSE:
+                penalty += 10.0
+            if penalty < best_score:
+                best_score = penalty
+                best_idx = idx
+        left = text[:best_idx].strip()
+        right = text[best_idx:].strip()
+
+    if not left or not right:
+        raise ValueError("拆分结果包含空字幕条，请调整拆分位置。")
+
+    lw = max(1, visible_len(left))
+    rw = max(1, visible_len(right))
+    ratio = lw / (lw + rw)
+    min_half = min(0.05, (end - start) / 3.0)
+    mid_t = round(max(start + min_half, min(end - min_half, start + (end - start) * ratio)), 3)
+    first = {"index": target_index, "start": start, "end": mid_t, "text": left}
+    second = {"index": target_index + 1, "start": mid_t, "end": end, "text": right}
+    out = rows[: target_index - 1] + [first, second] + rows[target_index:]
+    for idx, row in enumerate(out, 1):
+        row["index"] = idx
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 命令行入口
 # ---------------------------------------------------------------------------
 

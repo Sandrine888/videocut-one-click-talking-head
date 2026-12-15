@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import json
 from pathlib import Path
+import shutil
 import threading
 import time
 import uuid
@@ -94,3 +95,103 @@ class JobManager:
             if self._active:
                 raise BusyError("视频正在处理，完成后再退出工具。")
             self._closing = True
+
+    @staticmethod
+    def _dir_size(path: Path) -> int:
+        if not path.exists():
+            return 0
+        if path.is_file():
+            try:
+                return path.stat().st_size
+            except OSError:
+                return 0
+        total = 0
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    continue
+        return total
+
+    def list_jobs(self):
+        with self._lock:
+            rows = []
+            results_root = self.root / "results"
+            for job in self._jobs.values():
+                result = job.get("result") or {}
+                options = job.get("options") or {}
+                task_dir = Path(result["task_dir"]) if result.get("task_dir") else (results_root / job["task_id"])
+                source_path = (result.get("input_media") or {}).get("path") or options.get("video") or ""
+                rows.append(dict(
+                    task_id=job["task_id"],
+                    status=job["status"],
+                    stage=job.get("stage", ""),
+                    message=job.get("message", ""),
+                    mode=options.get("mode", "quick"),
+                    action=result.get("action"),
+                    preset=result.get("preset") or options.get("preset") or "default",
+                    quality_status=result.get("quality_status"),
+                    created_at=job.get("created_at", 0),
+                    video_name=Path(source_path).name if source_path else "",
+                    disk_bytes=self._dir_size(task_dir) if task_dir.exists() else 0,
+                ))
+            rows.sort(key=lambda item: item["created_at"], reverse=True)
+            return rows
+
+    def delete_job(self, task_id):
+        with self._lock:
+            if task_id not in self._jobs:
+                raise KeyError("找不到该任务。")
+            job = self._jobs[task_id]
+            if self._active == task_id or job.get("status") in {"queued", "running"}:
+                raise BusyError("正在处理的任务不能删除，请等待完成后再试。")
+            freed = 0
+            results_root = (self.root / "results").resolve()
+            task_dir = (results_root / task_id).resolve()
+            if task_dir.is_dir() and task_dir.is_relative_to(results_root):
+                freed += self._dir_size(task_dir)
+                shutil.rmtree(task_dir, ignore_errors=True)
+            meta_file = self.root / "jobs" / f"{task_id}.json"
+            if meta_file.is_file():
+                freed += self._dir_size(meta_file)
+                meta_file.unlink(missing_ok=True)
+            del self._jobs[task_id]
+            return dict(deleted=task_id, freed_bytes=freed, freed_mb=round(freed / 1048576, 2))
+
+    def cleanup_storage(self):
+        with self._lock:
+            if self._active:
+                raise BusyError("视频正在处理，完成后再清理缓存。")
+            imports_root = (self.root / "imports").resolve()
+            results_root = (self.root / "results").resolve()
+            referenced_imports = set()
+            for job in self._jobs.values():
+                req = job.get("request_key") or ""
+                if ":" in req:
+                    referenced_imports.add(req.split(":", 1)[0])
+                video = (job.get("options") or {}).get("video") or ""
+                if video:
+                    try:
+                        rel = Path(video).resolve().relative_to(imports_root)
+                        if rel.parts:
+                            referenced_imports.add(rel.parts[0])
+                    except ValueError:
+                        pass
+            removed_imports, removed_orphans, freed = 0, 0, 0
+            if imports_root.is_dir():
+                for entry in list(imports_root.iterdir()):
+                    if entry.is_dir() and entry.name not in referenced_imports:
+                        freed += self._dir_size(entry)
+                        shutil.rmtree(entry, ignore_errors=True)
+                        removed_imports += 1
+            if results_root.is_dir():
+                for entry in list(results_root.iterdir()):
+                    if entry.name == "cache":
+                        continue
+                    if entry.is_dir() and entry.name not in self._jobs:
+                        freed += self._dir_size(entry)
+                        shutil.rmtree(entry, ignore_errors=True)
+                        removed_orphans += 1
+            return dict(removed_imports=removed_imports, removed_orphans=removed_orphans,
+                        freed_bytes=freed, freed_mb=round(freed / 1048576, 2))

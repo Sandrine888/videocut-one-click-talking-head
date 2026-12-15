@@ -65,6 +65,10 @@ def main():
     for site in sites:
         shutil.copytree(site, target, dirs_exist_ok=True, ignore=ignore_packages)
     shutil.copytree(ROOT / "videocut", output / "videocut", ignore=ignore_runtime)
+    bundled_fonts = False
+    if (ROOT / "fonts").is_dir():
+        shutil.copytree(ROOT / "fonts", output / "fonts", ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        bundled_fonts = True
     shutil.copy2(ROOT / "launch_web.pyw", output / "launch_web.pyw")
     shutil.copy2(ROOT / "scripts" / "portable_smoke.py", output / "portable_smoke.py")
     print("Copying media tools and local recognition model...", flush=True)
@@ -89,7 +93,11 @@ def main():
         "import sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); "
         "import torch,torchaudio,funasr,modelscope,pysubs2,openai,anthropic,cryptography,tkinter; "
         "from videocut.runtime import prepare_runtime; prepare_runtime(); "
-        "from videocut.pipeline import load_adapters; a=load_adapters(); assert a.effect_builder and a.verifier; "
+        "from videocut.pipeline import list_presets, load_adapters; "
+        "a=load_adapters(); assert a.effect_builder and a.verifier and a.local_analyzer; "
+        "assert len(list_presets()) == 4; "
+        "from videocut.subtitle_segmentation import merge_cues, split_cue; "
+        "from videocut.media import with_bundled_fonts; with_bundled_fonts('subtitles=x.ass'); "
         "from videocut import readable, text_review; "
         "from videocut.render.effects import crop_plan, fit_video; "
         "assert crop_plan(1920, 1080, 1080, 1920, 'auto')['subject_kept']; "
@@ -109,8 +117,8 @@ def main():
                for p in (output / "videocut").rglob("*") if p.is_file()}
     manifest = dict(built_at=datetime.now(timezone.utc).isoformat(), base_revision=revision,
                     source_worktree_changes=changed, source_sha256=sources, python=sys.version,
-                    offline_model=True, bundled_media_tools=True, preflight="passed",
-                    manual_review="not_tested")
+                    offline_model=True, bundled_media_tools=True, bundled_fonts=bundled_fonts,
+                    preflight="passed", manual_review="not_tested")
     (output / "build_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     if args.zip:
         print("Creating ZIP...", flush=True)

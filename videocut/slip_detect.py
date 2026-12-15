@@ -307,6 +307,174 @@ def detect_all(transcript: TranscriptResult) -> SlipDetectResult:
     return result
 
 
+_ISOLATED_FILLERS = ("那个", "呃", "嗯", "啊")
+_NAGE_BLOCK_NEXT = frozenset("时候人事东西地方问题样子意思年代方面")
+
+
+def detect_local_suggestions(
+    transcript: TranscriptResult,
+    media: Optional[dict] = None,
+    *,
+    padding: float = 0.06,
+    filler_gap: float = 0.15,
+    silence_threshold: float = 1.8,
+    silence_padding: float = 0.25,
+) -> List[dict]:
+    """C Phase 2 保守本地口误/语气词/长停顿候选建议器（零 API）。
+
+    只生成供人工试听和勾选的建议列表（格式与进阶版一致），绝不静默删词：
+    1. 连续卡顿重复（如「就是就是」「不不」「就会就会就会」）：仅建议删前面重复部分，
+       保留最后一次流畅发音；复用 text_review._NORMAL_REDUPLICATIONS 排除正常叠词。
+    2. 孤立语气填充词（呃/嗯/啊/那个）：仅当两侧存在停顿间隙（>= filler_gap）且非词中字时出建议。
+    3. 长停顿：若传入真实媒体路径，复用音频能量门限 verified_silences 包装为同类建议。
+    """
+    from .text_review import _NORMAL_REDUPLICATIONS
+
+    chars = list(transcript.chars or [])
+    duration = float(transcript.duration or 0.0)
+    if not chars or duration <= 0:
+        return []
+
+    normal_dups = _NORMAL_REDUPLICATIONS | VALID_REPEATED_WORDS
+    candidates: List[dict] = []
+
+    def _safe_span(start_idx: int, end_idx: int) -> Optional[tuple[float, float]]:
+        raw_s = float(chars[start_idx].start)
+        raw_e = float(chars[end_idx].end)
+        if raw_e <= raw_s:
+            return None
+        # Keep a small safety buffer away from neighboring kept characters.
+        prev_end = float(chars[start_idx - 1].end) if start_idx > 0 else 0.0
+        next_start = float(chars[end_idx + 1].start) if end_idx + 1 < len(chars) else duration
+        pad_l = min(padding, max(0.0, (raw_s - prev_end) / 2.0))
+        pad_r = min(padding, max(0.0, (next_start - raw_e) / 2.0))
+        s = max(prev_end, round(raw_s - pad_l, 3))
+        e = min(next_start, round(raw_e + pad_r, 3))
+        if e - s < 0.04:
+            s, e = round(raw_s, 3), round(raw_e, 3)
+        if e <= s:
+            return None
+        return max(0.0, s), min(duration, e)
+
+    # 1. 连续卡顿重复（1–4 字单元），按最大单元优先匹配，仅删前面重复部分保留最后一遍
+    n = len(chars)
+    used = [False] * n
+    i = 0
+    while i < n:
+        if used[i] or not ("\u3400" <= chars[i].char <= "\u9fff"):
+            i += 1
+            continue
+        matched = False
+        for unit_len in (4, 3, 2, 1):
+            if i + unit_len * 2 > n:
+                continue
+            unit = "".join(chars[k].char for k in range(i, i + unit_len))
+            if not all("\u3400" <= ch <= "\u9fff" for ch in unit):
+                continue
+            count = 1
+            while i + (count + 1) * unit_len <= n:
+                nxt = "".join(chars[k].char for k in range(i + count * unit_len, i + (count + 1) * unit_len))
+                if nxt != unit:
+                    break
+                count += 1
+            if count < 2:
+                continue
+            full_rep = unit * count
+            if count == 2 and full_rep in normal_dups:
+                if unit_len == 1:
+                    i += 2
+                    matched = True
+                    break
+                continue
+            del_end_idx = i + (count - 1) * unit_len - 1
+            span = _safe_span(i, del_end_idx)
+            if span:
+                del_text = unit * (count - 1)
+                candidates.append({
+                    "start": span[0],
+                    "end": span[1],
+                    "text": del_text,
+                    "kind": "重复卡顿",
+                    "reason": f"连续重复「{full_rep}」，建议删去前 {count - 1} 次、保留最后一遍",
+                })
+                for k in range(i, i + count * unit_len):
+                    used[k] = True
+            i += count * unit_len
+            matched = True
+            break
+        if not matched:
+            i += 1
+
+    # 2. 孤立语气填充词（两侧停顿 >= filler_gap，避免剪断连读）
+    i = 0
+    while i < n:
+        if used[i]:
+            i += 1
+            continue
+        hit = None
+        for filler in _ISOLATED_FILLERS:
+            flen = len(filler)
+            if i + flen > n or any(used[k] for k in range(i, i + flen)):
+                continue
+            if "".join(chars[k].char for k in range(i, i + flen)) != filler:
+                continue
+            if filler == "那个" and i + flen < n and chars[i + flen].char in _NAGE_BLOCK_NEXT:
+                continue
+            gap_before = chars[i].start if i == 0 else (chars[i].start - chars[i - 1].end)
+            gap_after = (duration - chars[i + flen - 1].end) if (i + flen == n) else (chars[i + flen].start - chars[i + flen - 1].end)
+            if gap_before >= filler_gap and gap_after >= filler_gap:
+                hit = (filler, i, i + flen - 1)
+                break
+        if hit:
+            filler, s_idx, e_idx = hit
+            span = _safe_span(s_idx, e_idx)
+            if span:
+                candidates.append({
+                    "start": span[0],
+                    "end": span[1],
+                    "text": filler,
+                    "kind": "语气词",
+                    "reason": f"前后停顿明显的孤立语气词「{filler}」",
+                })
+            i = e_idx + 1
+        else:
+            i += 1
+
+    # 3. 音频能量复核的长停顿（仅当真实媒体可读时附加）
+    from pathlib import Path
+    media_path = (media or {}).get("path") if isinstance(media, dict) else None
+    if media_path and Path(media_path).is_file():
+        try:
+            from .media import verified_silences
+            for s, e in verified_silences(media_path, duration,
+                                          threshold=silence_threshold, padding=silence_padding):
+                if not any(c.start < e and c.end > s for c in chars):
+                    candidates.append({
+                        "start": round(s, 3),
+                        "end": round(e, 3),
+                        "text": f"[停顿 {e - s:.1f}s]",
+                        "kind": "长停顿",
+                        "reason": f"经音频检测的连续低音量停顿（{e - s:.1f} 秒）",
+                    })
+        except Exception:
+            pass
+
+    # 按时间排序并合并重叠区间，统一编号 1..N
+    candidates.sort(key=lambda item: (item["start"], item["end"]))
+    merged: List[dict] = []
+    for item in candidates:
+        if merged and item["start"] < merged[-1]["end"]:
+            prev = merged[-1]
+            prev["end"] = max(prev["end"], item["end"])
+            if item["text"] and item["text"] not in prev["text"]:
+                prev["text"] = f"{prev['text']} / {item['text']}"
+        else:
+            merged.append(dict(item))
+    for idx, item in enumerate(merged, 1):
+        item["id"] = idx
+    return merged
+
+
 if __name__ == "__main__":
     # 测试
     from .transcribe import TranscriptResult
