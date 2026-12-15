@@ -1,6 +1,7 @@
 """D 模块（render/effects.py）单元测试 —— PRD AC1/AC2 的机械检查 + v1.2 接口契约。"""
 
 from pathlib import Path
+import json
 import re
 
 import pysubs2
@@ -190,7 +191,7 @@ def test_render_result_to_dict_shape(tmp_path):
     d = res.to_dict()
     assert set(d) == {"orientation", "video", "ass_light", "ass_noeffects",
                       "mp4_light", "mp4_noeffects", "report_path", "checks",
-                      "valid", "fit"}
+                      "valid", "fit", "highlight_meta"}
     assert res.ok and d["checks"]["face_block"] == 0
     # v1.3: 零帧假阳性防护——valid=False 时 ok 必须为 False
     res.valid = False
@@ -423,3 +424,198 @@ def test_cli_usage_error_exit_64():
                capture_output=True, text=True, encoding="utf-8", errors="replace",
                cwd=str(repo_root))
     assert r.returncode == 64, r.stderr[-300:]
+
+
+# ---------------------------------------------------------------------------
+# v1.5 多预设尊重（角标时长封顶 / accent_terms 选词）+ 高亮元数据 + B 契约回归
+# ---------------------------------------------------------------------------
+
+def _body(subs):
+    return [e for e in subs if e.style != "Badge"]
+
+
+def _badges(subs):
+    return [e for e in subs if e.style == "Badge"]
+
+
+LONG_CHAPTERS = [{"start": 0.0, "label": "开场"},
+                 {"start": 6.5, "label": "第2节"},
+                 {"start": 12.0, "label": "结尾章"}]
+
+
+def test_badge_capped_by_chapter_badge_ms():
+    """角标不再占满整章/拖到片尾：时长封顶到 A 模板 chapter_badge_ms（B 契约）。"""
+    tpl = fx.load_template({"chapter_badge_ms": 900})
+    subs = fx.build_ass(fx.DEMO_SEGMENTS, tpl, LONG_CHAPTERS, effects_on=True)
+    badges = _badges(subs)
+    assert len(badges) == len(LONG_CHAPTERS)
+    for ch, b in zip(LONG_CHAPTERS, badges):
+        assert b.start == round(ch["start"] * 1000)
+        assert 0 < b.end - b.start <= 900 + 5
+
+
+def test_badge_default_1200_and_last_chapter_beyond_video():
+    tpl = fx.load_template()
+    subs = fx.build_ass(fx.DEMO_SEGMENTS, tpl, [{"start": 20.0, "label": "超出片尾"}])
+    badges = _badges(subs)
+    assert len(badges) == 1  # v1.5：每章恒 1 个角标，不再因超出 last_end 被丢弃
+    assert 1200 - 5 <= badges[0].end - badges[0].start <= 1200 + 5
+
+
+def test_badge_count_kept_on_tiny_chapter_gap():
+    subs = fx.build_ass(fx.DEMO_SEGMENTS, fx.load_template(),
+                        [{"start": 7.0, "label": "A"}, {"start": 7.0005, "label": "B"}])
+    assert len(_badges(subs)) == 2  # 章节间隔再小也不掉角标（防 chapter_count_changed）
+
+
+def test_accent_terms_list_order_first():
+    """预设词表按列表顺序取词（与 A 的 _accent_span 口径一致），非出现位置优先。"""
+    segs = [{"index": 1, "start": 0.0, "end": 2.0, "text": "先看30%再看效率"}]
+    tpl = fx.load_template({"accent_terms": ["效率", "30%"]})
+    assert fx.highlight_metadata(segs, tpl)[0]["highlight_word"] == "效率"
+    ev = _body(fx.build_ass(segs, tpl))[0]
+    m = re.search(r"\\c&H00FFFF&}([^{}]*)", ev.text)
+    assert m and m.group(1) == "效率"
+
+
+def test_accent_terms_no_number_fallback_but_legacy_keeps_it():
+    segs = [{"index": 1, "start": 0.0, "end": 2.0, "text": "提升了 30% 的效率"}]
+    tpl = fx.load_template({"accent_terms": ["API", "SDK"]})
+    assert fx.highlight_metadata(segs, tpl)[0]["highlight_word"] is None
+    # 未配置词表时维持 v1.0–v1.4 行为：样例词表 -> 数字兜底
+    assert fx.highlight_metadata(segs)[0]["highlight_word"] == "30%"
+
+
+@pytest.mark.parametrize("bad", [["", "x"], [3], "API", {"a": 1}])
+def test_accent_terms_bad_input_is_input_error(bad):
+    with pytest.raises(fx.InputError):
+        fx.highlight_metadata(fx.DEMO_SEGMENTS, fx.load_template({"accent_terms": bad}))
+
+
+@pytest.mark.parametrize("bad", [0, -5, "1200", True])
+def test_badge_ms_bad_input_is_input_error(bad):
+    with pytest.raises(fx.InputError):
+        fx.build_ass(fx.DEMO_SEGMENTS, fx.load_template({"chapter_badge_ms": bad}),
+                     [{"start": 0.0, "label": "A"}])
+
+
+def test_ass_embeds_highlights_matching_rendered_tags(tmp_path):
+    """ASS 内嵌 D-Highlights == highlight_metadata == 画面实际高亮词。"""
+    tpl = fx.load_template({"accent_terms": ["效率", "FunASR", "SRT"]})
+    subs = fx.build_ass(fx.DEMO_SEGMENTS, tpl, fx.DEMO_CHAPTERS, effects_on=True)
+    reloaded = _save_reload(subs, tmp_path)
+    embedded = json.loads(reloaded.info["D-Highlights"])
+    assert embedded == fx.highlight_metadata(fx.DEMO_SEGMENTS, tpl)
+    for meta, ev in zip(embedded, _body(reloaded)):
+        hl = meta["highlight_word"]
+        if hl is None:
+            assert "&H00FFFF&" not in ev.text
+        else:
+            m = re.search(r"\\c&H00FFFF&}([^{}]*)", ev.text)
+            assert m and m.group(1) == hl
+
+
+def test_render_ass_meta_path(tmp_path):
+    fx.render_ass(fx.DEMO_SEGMENTS, None, fx.DEMO_CHAPTERS,
+                  str(tmp_path / "d_raw.ass"), meta_path=str(tmp_path / "hl.json"))
+    data = json.loads((tmp_path / "hl.json").read_text(encoding="utf-8"))
+    assert data["owner"] == "D" and len(data["highlights"]) == len(fx.DEMO_SEGMENTS)
+    fx.render_ass(fx.DEMO_SEGMENTS, None, None, str(tmp_path / "n.ass"),
+                  effects_on=False, meta_path=str(tmp_path / "n.json"))
+    nd = json.loads((tmp_path / "n.json").read_text(encoding="utf-8"))
+    assert all(h["highlight_word"] is None for h in nd["highlights"])
+
+
+# --- 模拟 B 的 team_adapters.build_d_effects 校验口径（不依赖 B 文件在场） ---
+
+PRESETS = {
+    # A 计划的 4 套预设的代表性字段形态（颜色按 &HAABBGGRR）
+    "default":    {"primary": "&H00FFFFFF", "outline": "&H00000000",
+                   "highlight": "&H00FFDA96", "fade": 120, "badge_ms": 1200},
+    "bold_short": {"primary": "&H00FFFFFF", "outline": "&H00101010",
+                   "highlight": "&H0000E5FF", "fade": 90, "badge_ms": 1500},
+    "clean_box":  {"primary": "&H00F2F2F2", "outline": "&H00000000",
+                   "highlight": "&H009CDCFE", "fade": 150, "badge_ms": 1000},
+    "minimal":    {"primary": "&H00E8E8E8", "outline": "&H00202020",
+                   "highlight": "&H00A0F0A0", "fade": 80, "badge_ms": 800},
+}
+
+
+def _preset_template(name, orient):
+    p = PRESETS[name]
+    return fx.load_template({
+        "orientation": orient,
+        "colors": {"primary": p["primary"], "outline": p["outline"],
+                   "highlight": p["highlight"]},
+        "effects": {"fade_in_ms": p["fade"]},
+        "accent_terms": ["效率", "FunASR"],
+        "chapter_badge_ms": p["badge_ms"],
+    })
+
+
+def _assert_b_contract(subs, segments, tpl):
+    """复刻 build_d_effects 的 text/timing/fade/highlight/badge 契约检查。"""
+    body, badges = _body(subs), _badges(subs)
+    assert len(body) == len(segments)
+    fade = tpl["effects"]["fade_in_ms"]
+    hl = tpl["colors"]["highlight"][-6:].upper()
+    for seg, ev in zip(segments, body):
+        assert _plain(ev.text) == seg["text"]
+        assert abs(ev.start - round(seg["start"] * 1000)) <= 5
+        assert abs(ev.end - round(seg["end"] * 1000)) <= 5
+        assert re.findall(r"\\fad\((\d+),(\d+)\)", ev.text) == [(str(fade), "0")]
+        colors = re.findall(r"\\(?:1?c)&H([0-9A-Fa-f]+)&", ev.text)
+        assert len(colors) <= 2
+        assert sum(c[-6:].upper() == hl for c in colors) <= 1
+    assert len(badges) == len(LONG_CHAPTERS)
+    cap = tpl["chapter_badge_ms"] + 5
+    for ch, b in zip(LONG_CHAPTERS, badges):
+        assert _plain(b.text) == ch["label"]
+        assert abs(b.start - round(ch["start"] * 1000)) <= 5
+        assert b.end - b.start <= cap
+
+
+@pytest.mark.parametrize("orient", ["portrait", "landscape"])
+@pytest.mark.parametrize("name", list(PRESETS))
+def test_presets_pass_simulated_b_contract(name, orient):
+    tpl = _preset_template(name, orient)
+    subs = fx.build_ass(fx.DEMO_SEGMENTS, tpl, LONG_CHAPTERS, effects_on=True)
+    _assert_b_contract(subs, fx.validate_segments(fx.DEMO_SEGMENTS), tpl)
+
+
+_SKIP_FFMPEG = pytest.mark.skipif(
+    not __import__("shutil").which("ffmpeg"), reason="需要 ffmpeg")
+
+
+@_SKIP_FFMPEG
+def test_render_e2e_blurpad_preset_no_drift(tmp_path):
+    """横转竖 blurpad × 预设：烧录无遮挡、时长零漂移、元数据落盘。"""
+    src = tmp_path / "wide.mp4"
+    fx._make_test_video(src, "landscape", seconds=12)
+    src_dur = fx._ffprobe_duration(str(src))
+    tpl = _preset_template("clean_box", "portrait")
+    res = fx.render(str(src), fx.DEMO_SEGMENTS, tpl, LONG_CHAPTERS,
+                    out_dir=str(tmp_path / "blur"), orientation="portrait",
+                    run_check=True, fit="blurpad")
+    assert res.fit["mode"] == "blurpad" and res.fit["subject_kept"]
+    assert res.valid and all(v == 0 for v in res.checks.values())  # 挡脸/贴边/超两行 = 0
+    assert res.highlight_meta and Path(res.highlight_meta).exists()
+    assert json.loads(Path(res.highlight_meta).read_text(encoding="utf-8"))["highlights"]
+    out_dur = fx._ffprobe_duration(res.mp4_light)
+    assert abs(out_dur - src_dur) < 0.05  # 无时长漂移
+    _assert_b_contract(pysubs2.load(res.ass_light, encoding="utf-8"),
+                       fx.validate_segments(fx.DEMO_SEGMENTS), tpl)
+
+
+@pytest.mark.parametrize("mode", ["pad", "auto"])
+@_SKIP_FFMPEG
+def test_render_e2e_fit_modes(tmp_path, mode):
+    src = tmp_path / "wide.mp4"
+    fx._make_test_video(src, "landscape", seconds=4)
+    res = fx.render(str(src), fx.DEMO_SEGMENTS[:2], None, [],
+                    out_dir=str(tmp_path / mode), orientation="portrait",
+                    run_check=False, fit=mode)
+    assert res.fit["mode"] == "pad" and res.fit["subject_kept"]
+    assert res.highlight_meta and Path(res.highlight_meta).name == "d_highlights.json"
+    assert abs(fx._ffprobe_duration(res.mp4_light)
+               - fx._ffprobe_duration(str(src))) < 0.05

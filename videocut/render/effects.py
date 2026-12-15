@@ -25,11 +25,15 @@
       label : str   必填，非空；None/[] 表示不加角标
   video    : str | Path 必填（仅 render / render_pair / burn）。原片路径，须存在。
 输出：
-  render_ass(segments, template, chapters, ...) -> str   ASS 字幕文件路径
+  render_ass(segments, template, chapters, ..., meta_path=None) -> str  ASS 路径
+  highlight_metadata(segments, template) -> List[Dict]
+      v1.5 每条字幕实际高亮词 [{index,start,end,text,highlight_word}]（秒），
+      轻动效版 ASS 的 [Script Info] D-Highlights 内嵌同一份 JSON；
+      render()/render_pair() 另落盘 <out_dir>/d_highlights.json（RenderResult.highlight_meta）
   render(video, segments, template, chapters, ..., fit="off|auto|crop|pad") -> RenderResult
       字段：orientation / ass_light / ass_noeffects / mp4_light / mp4_noeffects
             / report_path / checks（挡脸/贴边/超两行违规计数）/ valid / fit
-            （缩放裁切方案），可 .to_dict()
+            （缩放裁切方案）/ highlight_meta（元数据 JSON 路径），可 .to_dict()
   crop_plan(src_w, src_h, dst_w, dst_h, mode) -> Dict    纯几何缩放/裁切方案
   fit_video(video, out_path, target, mode) -> Dict       烧字幕前的横竖屏互转
 错误处理（全部继承 EffectsError；CLI 退出码 2）：
@@ -280,6 +284,73 @@ def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Opti
     return m.group(0) if m else None
 
 
+def _template_terms(template: Dict) -> Optional[List[str]]:
+    """A 预设的高亮词表（accent_terms，兼容 glossary 键）；None=未配置，用 D 内置样例词表。
+
+    词表顺序即优先级（与 A 的 _accent_span「列表顺序优先」口径一致）。
+    """
+    terms = template.get("accent_terms", template.get("glossary"))
+    if terms is None:
+        return None
+    if not isinstance(terms, (list, tuple)) or any(
+            not isinstance(t, str) or not t.strip() for t in terms):
+        raise InputError(
+            f"accent_terms/glossary 必须是非空字符串列表，收到 {terms!r}")
+    return [t.strip() for t in terms]
+
+
+def _pick_highlight(c_lines: List[str], max_chars: int, template: Dict) -> Optional[str]:
+    """高亮选词唯一口径（build_ass 与 highlight_metadata 共用，保证预览=成片）。
+
+    配置了 A 预设词表时按词表顺序取第一个命中的词（不再落到数字规则，
+    避免 D 单方面高亮、A/E 预览不高的不一致）；未配置时沿用
+    pick_highlight_word（样例词表最早出现优先，其次数字）。
+    词跨 C 分行、或可见字数超一行时放弃高亮，绝不拆词。
+    """
+    text = "".join(c_lines)
+    terms = _template_terms(template)
+    if terms is not None:
+        cand = next((t for t in terms if t in text), None)
+    else:
+        cand = pick_highlight_word(text)
+    if cand and _visible_len(cand) <= max_chars and any(cand in ln for ln in c_lines):
+        return cand
+    return None
+
+
+def highlight_metadata(segments: List[Dict],
+                       template: Union[str, Dict, None] = None) -> List[Dict]:
+    """v1.5：暴露每条字幕实际选中的高亮词，供 E 前端叠加层同步高亮。
+
+    与 build_ass 完全相同的选词逻辑（含分行/字数约束），返回
+    [{"index", "start", "end", "text", "highlight_word": str|None}]，
+    时间单位为秒(float)。非法输入抛 InputError。
+    """
+    tpl = load_template(template)
+    max_chars = tpl["chars_per_line"][tpl["orientation"]][1]
+    out: List[Dict] = []
+    for seg in validate_segments(segments):
+        hl = _pick_highlight(seg["text"].split("\\N"), max_chars, tpl)
+        out.append({"index": seg["index"], "start": seg["start"], "end": seg["end"],
+                    "text": seg["text"], "highlight_word": hl})
+    return out
+
+
+def write_highlight_metadata(segments: List[Dict], template: Union[str, Dict, None],
+                             path: str) -> str:
+    """把 highlight_metadata() 以 d_contract.json 同款 schema 头写入 JSON，返回路径。"""
+    payload = {"schema_version": 1, "owner": "D",
+               "generated_by": "videocut.render.effects",
+               "highlights": highlight_metadata(segments, template)}
+    p = Path(path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as e:
+        raise RenderError(f"高亮元数据写入失败: {p}: {e}") from e
+    return str(p)
+
+
 # ---------------------------------------------------------------------------
 # 文本折行与宽度估算（几何自检用）
 # ---------------------------------------------------------------------------
@@ -384,15 +455,14 @@ def build_ass(
 
     # ---- 字幕事件（C 的分行是 canonical：先按 \N 拆，再逐行折行）----
     max_lines = int(template.get("max_lines", 2))
+    highlights: List[Dict] = []
     for seg in segments:
         text = seg["text"]
         c_lines = text.split("\\N")
 
-        hl_word = None
-        if effects_on:
-            cand = pick_highlight_word(text.replace("\\N", ""))
-            if cand and _visible_len(cand) <= max_chars and any(cand in ln for ln in c_lines):
-                hl_word = cand  # 词跨 C 分行或本身超一行 -> 放弃高亮，绝不拆词
+        hl_word = _pick_highlight(c_lines, max_chars, template) if effects_on else None
+        highlights.append({"index": seg["index"], "start": seg["start"],
+                           "end": seg["end"], "text": text, "highlight_word": hl_word})
 
         final_lines: List[str] = []
         for cl in c_lines:
@@ -429,6 +499,10 @@ def build_ass(
 
     # ---- 章节角标事件（仅轻动效版；PRD F3）----
     badge_cfg = template["effects"]["badge"]
+    if effects_on:
+        # v1.5：高亮元数据随 ASS 一起落盘（B/E 从 d_raw.ass 或 sidecar 读取）
+        subs.info["D-Highlights"] = json.dumps(
+            highlights, ensure_ascii=False, separators=(",", ":"))
     if effects_on and badge_cfg.get("enabled", True) and chapters:
         badge_fs = int(fs * 0.55)
         badge_margin_top = int(h * 0.06)
@@ -448,12 +522,24 @@ def build_ass(
             marginv=badge_margin_top,
             encoding=1,
         )
-        last_end = max((s["end"] for s in segments), default=0.0)
+        # v1.5：每条章节固定生成 1 个角标（数量=章节数，满足 B 的 chapter_count 契约），
+        # 显示时长封顶到 A 模板的 chapter_badge_ms（默认 1200ms），不再占满整章，
+        # 避免长章节持续遮挡画面、且与 B 的 chapter_duration_exceeded 校验兼容。
+        raw_ms = template.get("chapter_badge_ms",
+                              template["effects"].get("chapter_badge_ms", 1200))
+        if (isinstance(raw_ms, bool) or not isinstance(raw_ms, (int, float))
+                or raw_ms <= 0):
+            raise InputError(f"chapter_badge_ms 必须是正毫秒数，收到 {raw_ms!r}")
+        badge_s = max(raw_ms / 1000.0, 0.01)  # ASS 最小时间刻度 10ms
         for i, ch in enumerate(chapters):
             c_start = ch["start"]
-            c_end = chapters[i + 1]["start"] if i + 1 < len(chapters) else last_end
-            if c_end <= c_start:
-                continue
+            if i + 1 < len(chapters):
+                span = chapters[i + 1]["start"] - c_start
+                c_end = c_start + min(max(span, 0.0), badge_s)
+                if c_end <= c_start:
+                    c_end = c_start + badge_s  # 异常重叠章节也保证有角标、不丢数量
+            else:
+                c_end = c_start + badge_s  # 末章不拖到片尾，同样按时长封顶
             speaking = any(
                 s["start"] < c_end and s["end"] > c_start for s in segments
             )
@@ -520,23 +606,39 @@ def render_pair(
     chapters: Optional[List[Dict]],
     out_dir: str,
 ) -> Dict:
-    """一键出「无动效/轻动效」两版成片 + 两份 ASS。返回 {"noeffects": {...}, "light": {...}}。"""
+    """一键出「无动效/轻动效」两版成片 + 两份 ASS + 高亮元数据 JSON。
+
+    返回 {"noeffects": {...}, "light": {...}, "meta": d_highlights.json 路径}。
+    """
     if not Path(video).exists():
         raise MediaError(f"视频文件不存在: {video}")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stem = Path(video).stem
     paths = {}
+    meta_raw = None
     for key, effects_on in (("noeffects", False), ("light", True)):
         ass_path = out / f"{stem}_{key}.ass"
         mp4_path = out / f"{stem}_{key}.mp4"
         subs = build_ass(segments, template, chapters, effects_on=effects_on)
+        if effects_on:
+            meta_raw = subs.info.get("D-Highlights")
         try:
             subs.save(str(ass_path), encoding="utf-8")
         except OSError as e:
             raise RenderError(f"ASS 写入失败: {ass_path}: {e}") from e
         burn(video, str(ass_path), str(mp4_path))
         paths[key] = {"ass": str(ass_path), "mp4": str(mp4_path)}
+    if meta_raw is not None:  # v1.5：与轻动效 ASS 内嵌元数据逐字一致，供 E 前端叠加层
+        meta_path = out / "d_highlights.json"
+        payload = {"schema_version": 1, "owner": "D", "generated_by": "render_pair",
+                   "highlights": json.loads(meta_raw)}
+        try:
+            meta_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+        except OSError as e:
+            raise RenderError(f"高亮元数据写入失败: {meta_path}: {e}") from e
+        paths["meta"] = str(meta_path)
     return paths
 
 
@@ -550,11 +652,13 @@ def render_ass(
     chapters: Optional[List[Dict]] = None,
     out_path: Optional[str] = None,
     effects_on: bool = True,
+    meta_path: Optional[str] = None,
 ) -> str:
     """只生成 ASS 字幕、不碰视频。返回 ASS 文件路径（str）。
 
     template 可为 None（全默认）、dict 或 JSON 路径；非法输入抛 InputError，
-    落盘失败抛 RenderError。
+    落盘失败抛 RenderError。meta_path 给出时（v1.5）同步写高亮元数据 JSON，
+    内容与实际烧录的高亮词逐条一致（effects_on=False 时 highlight_word 全为 null）。
     """
     tpl = load_template(template)
     subs = build_ass(segments, tpl, chapters, effects_on=effects_on)
@@ -567,6 +671,21 @@ def render_ass(
         subs.save(str(p), encoding="utf-8")
     except OSError as e:
         raise RenderError(f"ASS 写入失败: {p}: {e}") from e
+    if meta_path is not None:
+        raw = subs.info.get("D-Highlights")
+        highlights = (json.loads(raw) if raw
+                      else [{"index": s["index"], "start": s["start"], "end": s["end"],
+                             "text": s["text"], "highlight_word": None}
+                            for s in validate_segments(segments)])
+        payload = {"schema_version": 1, "owner": "D", "generated_by": "render_ass",
+                   "highlights": highlights}
+        mp = Path(meta_path)
+        try:
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                          encoding="utf-8")
+        except OSError as e:
+            raise RenderError(f"高亮元数据写入失败: {mp}: {e}") from e
     return str(p)
 
 
@@ -584,6 +703,7 @@ class RenderResult:
     checks: Dict[str, int] = field(default_factory=dict)  # face_block/edge_touch/over_two_lines 违规数
     valid: bool = True                    # 抽帧是否覆盖了每条字幕（无覆盖记录时视为未自检=通过占位）
     fit: Optional[Dict] = None            # 缩放/裁切方案（fit="off" 时为 None，v1.4）
+    highlight_meta: Optional[str] = None  # 高亮元数据 JSON 路径（v1.5，含每条实际高亮词）
 
     @property
     def ok(self) -> bool:
@@ -649,6 +769,7 @@ def render(
         checks=checks,
         valid=valid,
         fit=fit_plan,
+        highlight_meta=paths.get("meta"),
     )
 
 
@@ -1104,6 +1225,8 @@ def run_demo(out_dir: str = "demo_output") -> int:
         )
         print(f"  无动效版: {paths['noeffects']['mp4']}")
         print(f"  轻动效版: {paths['light']['mp4']}")
+        if paths.get("meta"):
+            print(f"  高亮元数据: {paths['meta']}")
         print(f"  抽帧 {report['frames_extracted']} 张 -> {report['frame_dir']}")
         print(f"  自检: {report['checks']}  淡入: {report['fade']}  高亮: {report['highlight']}  有效: {report['valid']}")
         if any(report["checks"].values()) or not report["valid"]:
