@@ -1,4 +1,4 @@
-"""Loopback HTTP adapter and a small E-replaceable integration page."""
+"""Loopback HTTP adapter for the local editing workspace."""
 
 import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,9 +75,14 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Set-Cookie", f"videocut_session={token}; HttpOnly; SameSite=Strict; Path=/")
                     self.send_header("X-Frame-Options", "DENY")
-                    self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+                    self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'")
                     self.end_headers()
                     self.wfile.write(payload)
+                elif path in {"/studio.css", "/studio.js", "/icons.js", "/import.svg",
+                              "/valley.svg", "/green.svg"}:
+                    asset = Path(__file__).parent / "webui" / path[1:]
+                    mime = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+                    self.send_bytes(asset.read_bytes(), content_type=mime[asset.suffix])
                 elif path == "/api/advanced/settings":
                     from .advanced import public_settings
                     self.json(public_settings())
@@ -90,7 +95,8 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.json({"presets": list_presets()})
                 elif path == "/api/jobs":
                     jobs = manager.list_jobs()
-                    self.json({"jobs": jobs, "storage_bytes": manager._dir_size(root)})
+                    self.json({"jobs": jobs, "paused": manager.paused,
+                               "storage_bytes": manager._dir_size(root)})
                 elif path == "/api/health":
                     issues = []
                     try:
@@ -110,13 +116,17 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
                     if kind == "log":
                         directory = job.get("task_dir") or result.get("task_dir")
                         file = Path(directory) / "error.log" if directory else None
+                    elif kind == "waveform" and job["status"] == "completed":
+                        from .waveform import peaks
+                        self.json(peaks(Path(result["video"]), root))
+                        return
                     elif kind == "source_video":
                         source = (result.get("input_media") or {}).get("path") or (job.get("options") or {}).get("video")
                         file = Path(source) if source else None
@@ -124,7 +134,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         file = Path(result[kind]) if job["status"] == "completed" and result.get(kind) else None
                     if not file or not file.is_file() or not file.resolve().is_relative_to(root):
                         raise KeyError("该结果尚不可用。")
-                    self.send_file(file, download=kind not in {"video", "source_video"})
+                    self.send_file(file, download=kind not in {"video", "source_video", "clean_source"})
                 else:
                     raise KeyError("找不到该页面。")
             except (BrokenPipeError, ConnectionResetError):
@@ -172,6 +182,15 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError("配置过长。")
                     from .advanced import configure
                     self.json(configure(json.loads(self.rfile.read(length))))
+                elif path == "/api/queue" or (match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/cancel", path)):
+                    if length > 1024:
+                        raise ValueError("请求过大。")
+                    data = json.loads(self.rfile.read(length))
+                    if path == "/api/queue":
+                        manager.pause_queue(data.get("paused"))
+                    else:
+                        manager.cancel_waiting(match[1])
+                    self.json(dict(paused=manager.paused))
                 elif path == "/api/storage/cleanup":
                     if length > 65536:
                         raise ValueError("请求过长。")
@@ -232,6 +251,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
                     hotword = data.get('hotword', '')
+                    scale = data.get("subtitle_scale", 100)
+                    bottom = data.get("subtitle_bottom")
+                    if type(scale) is not int or not 75 <= scale <= 125 or (
+                            bottom is not None and (type(bottom) is not int or not 8 <= bottom <= 35)):
+                        raise ValueError("字幕大小或底边距超出范围。")
                     preset = data.get('preset') or None
                     local_review = data.get('local_review', False)
                     audio_mode = data.get('audio_mode')
@@ -271,8 +295,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
+                                              subtitle_scale=scale, subtitle_bottom=bottom,
                                               preset=preset, local_review=local_review)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}"
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}"
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")

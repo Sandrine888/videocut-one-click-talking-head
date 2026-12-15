@@ -68,7 +68,7 @@ where = ["."]
 include = ["videocut*"]
 
 [tool.setuptools.package-data]
-videocut = ["webui/*.html", "template_defaults.json", "presets/*.json", "assets/*.onnx", "assets/*.txt"]
+videocut = ["webui/*.html", "webui/*.css", "webui/*.js", "webui/*.svg", "webui/*.txt", "template_defaults.json", "presets/*.json", "assets/*.onnx", "assets/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

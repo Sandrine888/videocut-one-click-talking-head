@@ -22,6 +22,9 @@ class JobManager:
         self.root.mkdir(parents=True, exist_ok=True)
         self.adapters, self.runner = adapters, runner
         self._lock = threading.RLock()
+        self._queue = threading.Condition(self._lock)
+        self._paused = False
+        self._executing = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="videocut")
         self._jobs, self._active, self._closing = {}, None, False
         directory = self.root / "jobs"
@@ -95,9 +98,38 @@ class JobManager:
             self._submit(task_id, options)
             return self.snapshot(task_id)
 
-    def _run(self, task_id, options):
+    @property
+    def paused(self):
         with self._lock:
+            return self._paused
+
+    def pause_queue(self, paused):
+        with self._queue:
+            if type(paused) is not bool:
+                raise ValueError("请指定暂停或继续。")
+            self._paused = paused
+            self._queue.notify_all()
+
+    def cancel_waiting(self, task_id):
+        with self._queue:
+            job = self._jobs[task_id]
+            if job["status"] != "queued" or task_id == self._executing:
+                raise BusyError("只能移出尚未开始的任务。")
+            job.update(status="cancelled", message="已从等待队列移出。")
+            self._save(job)
+            self._queue.notify_all()
+
+    def _run(self, task_id, options):
+        with self._queue:
+            self._queue.wait_for(lambda: not self._paused or
+                                 self._jobs.get(task_id, {}).get("status") != "queued")
+            job = self._jobs.get(task_id)
+            if not job or job["status"] != "queued":
+                self._advance()
+                return
             self._active = task_id
+            self._executing = task_id
+
         def progress(event):
             with self._lock:
                 job = self._jobs[task_id]
@@ -118,10 +150,15 @@ class JobManager:
         finally:
             with self._lock:
                 self._save(self._jobs[task_id])
-                self._active = next((j["task_id"] for j in self._jobs.values()
-                                     if j["status"] in ("queued", "running")), None)
+                self._advance()
+
+    def _advance(self):
+        self._executing = None
+        self._active = next((j["task_id"] for j in self._jobs.values()
+                             if j["status"] in ("queued", "running")), None)
 
     def close(self):
+        self.pause_queue(False)
         self._pool.shutdown(wait=True)
 
     def begin_shutdown(self):

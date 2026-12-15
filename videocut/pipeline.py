@@ -120,6 +120,8 @@ class GenerateOptions:
     speakers: bool = False
     music: bool = False
     chapters: str = ""
+    subtitle_scale: int = 100
+    subtitle_bottom: Optional[int] = None
 
 
 @dataclass
@@ -255,6 +257,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             template = load_template({**base_template, **loaded}) if base_template else load_template(loaded)
         else:
             template = load_template(base_template) if base_template else load_template({})
+        if type(options.subtitle_scale) is not int or not 75 <= options.subtitle_scale <= 125:
+            raise ValueError("字幕大小应在 75% 至 125% 之间。")
+        for profile in ("portrait", "landscape"):
+            template[profile]["font_short_edge_ratio"] *= options.subtitle_scale / 100
+        if options.subtitle_bottom is not None:
+            if type(options.subtitle_bottom) is not int or not 8 <= options.subtitle_bottom <= 35:
+                raise ValueError("字幕底边距应在 8% 至 35% 之间。")
+            template["bottom_margin_ratio"] = options.subtitle_bottom / 100
         write_json(task_dir / "effective_config.json",
                    dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "input_media.json", media)

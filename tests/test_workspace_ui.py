@@ -1,0 +1,65 @@
+import json
+from threading import Event
+from urllib.request import build_opener, HTTPCookieProcessor
+from http.cookiejar import CookieJar
+from threading import Thread
+
+from videocut.jobs import JobManager
+from videocut.pipeline import GenerateOptions, list_presets
+from videocut.web import create_server
+
+
+def test_pause_and_remove_waiting(tmp_path):
+    started, gate = Event(), Event()
+    order = []
+
+    def runner(options, **kwargs):
+        order.append(options.video)
+        started.set()
+        gate.wait(4)
+        return {}
+
+    manager = JobManager(tmp_path, runner=runner)
+    try:
+        manager.start(GenerateOptions("first"))
+        assert started.wait(2)
+        manager.pause_queue(True)
+        second = manager.start(GenerateOptions("second"), enqueue=True)
+        third = manager.start(GenerateOptions("third"), enqueue=True)
+        manager.cancel_waiting(second["task_id"])
+        gate.set()
+        assert manager.snapshot(third["task_id"])["status"] == "queued"
+        assert manager.paused
+        manager.pause_queue(False)
+    finally:
+        gate.set()
+        manager.close()
+    assert order == ["first", "third"]
+    assert manager.snapshot(second["task_id"])["status"] == "cancelled"
+
+
+def test_workspace_resources_and_queue(tmp_path):
+    server = create_server(tmp_path, port=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    client = build_opener(HTTPCookieProcessor(CookieJar()))
+    try:
+        with client.open(base + "/") as response:
+            page = response.read().decode()
+            assert all(f'id="{panel}"' in page for panel in ("home", "editor", "queue"))
+            assert "__SESSION_TOKEN__" not in page
+        for path in ("studio.js", "studio.css", "icons.js", "import.svg", "valley.svg", "green.svg"):
+            with client.open(base + "/" + path) as response:
+                assert response.read()
+        for paused in (True, False):
+            with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
+                assert json.load(response)["paused"] is paused
+            with client.open(base + "/api/jobs") as response:
+                assert json.load(response)["paused"] is paused
+        assert {"default", "gold", "mint", "white"} <= {p["id"] for p in list_presets()}
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.manager.close()
+        thread.join(3)

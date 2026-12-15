@@ -1,0 +1,15 @@
+<svg viewBox="0 0 310 180" xmlns="http://www.w3.org/2000/svg"><defs>
+<linearGradient id="back" x1=".2" y1="0" x2=".9" y2="1"><stop stop-color="#87bbff"/><stop offset="1" stop-color="#1856da"/></linearGradient>
+<linearGradient id="front" x2=".25" y2="1"><stop stop-color="#a1d7ff"/><stop offset=".43" stop-color="#63a3ff"/><stop offset="1" stop-color="#3975fa"/></linearGradient>
+<linearGradient id="photo" x2=".2" y2="1"><stop stop-color="#253ec9"/><stop offset="1" stop-color="#8ae5ff"/></linearGradient>
+<filter id="drop" x="-50%" y="-60%" width="200%" height="230%"><feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#164bca" flood-opacity=".23"/></filter>
+</defs>
+<g fill="#75aaff"><path d="M63 34q2 11 11 12-10 1-11 12-2-11-12-12 10-1 12-12M233 21q2 9 10 10-8 1-10 10-2-9-10-10 8-1 10-10"/><circle cx="268" cy="98" r="3"/><circle cx="44" cy="121" r="2"/></g>
+<g transform="rotate(-5 150 110)" filter="url(#drop)">
+<path d="M75 67q0-12 13-12h38l18 13h65q12 0 12 11v65H75Z" fill="url(#back)"/>
+<g transform="rotate(-10 130 76)"><rect x="95" y="32" width="106" height="69" rx="9" fill="white"/><rect x="100" y="37" width="96" height="59" rx="6" fill="#a8d5ff"/><path d="M100 78l29-22 37 39h-66Z" fill="#5894f4"/></g>
+<g transform="rotate(16 182 73)" filter="url(#drop)"><rect x="128" y="28" width="93" height="78" rx="11" fill="white"/><rect x="133" y="33" width="83" height="68" rx="7" fill="url(#photo)"/><path d="M133 75q33-26 50-14t33 0v40h-83Z" fill="#536ff0"/><path d="M133 72q39 14 83-16v45h-83Z" fill="#3054ce"/><circle cx="174" cy="63" r="17" fill="#fff"/><path d="M170 54l13 9-13 8Z" fill="#4079fb"/></g>
+<path d="M74 83h60q7 0 12 6l5 5h76q10 0 8 12l-7 36q-2 12-15 12H88q-11 0-12-11l-8-49q-1-11 6-11Z" stroke="#bfe1ff" stroke-width="2" fill="url(#front)"/>
+<path d="M151 110v27m-10-16 10-11 10 11" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g transform="rotate(-15 65 99)" filter="url(#drop)"><rect x="39" y="83" width="49" height="32" rx="9" fill="white"/><path d="M51 97v4m6-10v16m6-12v8m6-10v12m6-8v4" fill="none" stroke-width="3" stroke-linecap="round" stroke="#3879ff"/></g>
+<g transform="rotate(10 234 121)" filter="url(#drop)"><rect x="211" y="104" width="48" height="34" rx="10" fill="#233762"/><path d="M231 117a6 6 0 1 0 0 8m13-8a6 6 0 1 0 0 8" stroke="white" fill="none" stroke-width="3" stroke-linecap="round"/></g></svg>
