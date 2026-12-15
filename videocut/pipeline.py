@@ -115,6 +115,7 @@ class GenerateOptions:
     edited_subtitles: Optional[tuple] = None
     preset: Optional[str] = None
     local_review: bool = False
+    audio_mode: Optional[str] = None
 
 
 @dataclass
@@ -260,6 +261,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         deleted, effective_video = [], media["path"]
         suggestions, chosen = [], []
         effective_media = dict(media)
+        from .quality import video_plan, prepare_for_edit
+        source_plan = video_plan(media)
         fit_plan, fit_report = None, None
         if options.reburn_task:
             previous = options.reburn_task
@@ -342,6 +345,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                     c.start < e and c.end > s for c in transcript.chars)]
             deleted.extend(dict(start=row['start'], end=row['end'], suggestion_id=row['id']) for row in chosen)
             deleted.sort(key=lambda item: item['start'])
+            if (deleted or effective_fit != "off") and source_plan["filters"]:
+                emit("识别", "running", "正在转换原片色彩或帧率。")
+                effective_video = prepare_for_edit(effective_video, task_dir / "prepared.mkv", source_plan)
             if deleted:
                 from .slip_detect import DeleteTask, SlipType
                 from .editor import cut_video, calculate_keep_segments
@@ -351,8 +357,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 keeps = calculate_keep_segments(tasks, transcript.duration)
                 if not keeps or sum(s.duration for s in keeps) < 0.2:
                     raise ValueError("剪辑将删除全部内容，请保留更多片段。")
+                edit_source = effective_video
                 effective_video = str(task_dir / "trimmed.mp4")
-                if not cut_video(media["path"], effective_video, tasks, transcript.duration):
+                if not cut_video(edit_source, effective_video, tasks, transcript.duration):
                     raise RuntimeError("剪辑失败，请查看日志后重试。")
                 transcript = remap_transcript_for_cut(transcript, tasks)
             write_json(task_dir / "deletions.json", deleted)
@@ -439,7 +446,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
 
         emit("导出", "running", "正在渲染视频，完成后检查输出文件。")
         final_path = task_dir / "final.mp4"
-        render_video(effective_video, asset, final_path)
+        from .framing import avoid_faces
+        asset, faces = avoid_faces(effective_video, asset, effective_media, task_dir)
+        if faces.get("unresolved"):
+            warnings.append("部分字幕没有足够空间避开人脸，请预览确认。")
+        if faces["status"] in {"missing_opencv", "missing_model", "detector_failed", "decode_failed"}:
+            warnings.append("人脸检测不可用，已沿用保守构图和原字幕位置。")
+        audio_options = {"audio_mode": options.audio_mode} if options.audio_mode else {}
+        rendered = render_video(effective_video, asset, final_path, **audio_options)
+        processing = rendered if isinstance(rendered, dict) else {}
+        processing["source_plan"] = source_plan
+        processing["faces"] = faces
+        write_json(task_dir / "processing.json", processing)
         output_media = inspect_media(final_path)
         tolerance = max(1.0 / effective_media["fps"] if effective_media["fps"] else 0.05, 0.05)
         if (output_media["video_codec"] != "h264" or output_media["audio_codec"] != "aac"
@@ -468,7 +486,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,
                       quality_status="not_tested",
                       subtitles=str(task_dir / "subtitles.json"), input_media=media,
-                      output_media=output_media, trim_silence=options.trim_silence,
+                      processing=processing, output_media=output_media, trim_silence=options.trim_silence,
                       deletions=deleted, cache_hit=cache_hit, integration=integration,
                       warnings=warnings, stage_seconds=timings,
                       elapsed_seconds=round(time.monotonic() - started, 3))
@@ -503,3 +521,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         write_json(task_dir / "error.json", error)
         emit(stage, "failed", str(exc))
         raise GenerationError(stage, str(exc), task_dir) from exc
+    finally:
+        try:
+            (task_dir / "prepared.mkv").unlink(missing_ok=True)
+        except OSError:
+            pass  # A Windows file lock must not mask an export error or invalidate a finished job.

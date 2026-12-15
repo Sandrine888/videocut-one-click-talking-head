@@ -26,7 +26,14 @@ fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:650}select,input[
 <h2 id="pick-title">选择口播视频</h2>
 <label class="file-picker" for="file">从电脑中选择视频<span>MP4 或 MOV，最大 2 GB</span><input id="file" type="file" accept=".mp4,.mov,video/mp4,video/quicktime"></label>
 <p id="fileinfo" hidden></p>
-<details><summary>可选设置</summary><label class="switch"><input type="checkbox" id="trim">自动删停顿</label><p class="help">仅尝试删除较长的低音量停顿，保留两端余量；不删除语气词或重复话语。安静的发言仍可能被误判，请预览结果。</p><label style="display:block;margin-top:12px">识别热词（可选） <input type="text" id="hotword" style="width:100%;margin-top:4px" placeholder="空格分隔专名或易错词，如：生芽 寒溪 惜花怜草"></label><p class="help">本地语音模型会优先参考这些词，减少同音错字。</p><label style="display:block;margin-top:12px">输出画幅 <select id="target-orient"><option value="">保持原画幅</option><option value="portrait">转为竖屏（9:16）</option><option value="landscape">转为横屏（16:9）</option></select></label><label id="fit-mode-wrap" style="display:block;margin-top:8px" hidden>适配方式 <select id="fit-mode"><option value="blurpad">模糊背景保完整画面（推荐，不切头肩）</option><option value="pad">纯黑边保完整画面（不切头肩）</option><option value="auto">自动保人（能裁则裁，放不下回退黑边）</option><option value="crop">居中裁切铺满（近景可能切到边缘）</option></select></label><p class="help">横竖屏互转默认保护头肩完整，不改视频时长与原声。</p></details>
+<details><summary>可选设置</summary><label class="switch"><input type="checkbox" id="trim">自动删停顿</label><p class="help">仅尝试删除较长的低音量停顿，保留两端余量；不删除语气词或重复话语。安静的发言仍可能被误判，请预览结果。</p><label style="display:block;margin-top:12px">识别热词（可选） <input type="text" id="hotword" style="width:100%;margin-top:4px" placeholder="空格分隔专名或易错词，如：生芽 寒溪 惜花怜草"></label><p class="help">本地语音模型会优先参考这些词，减少同音错字。</p>
+<label style="display:block;margin-top:12px">音频处理 <select id="audio-mode">
+<option value="normalize">统一响度（推荐）</option>
+<option value="denoise">轻度降噪并统一响度</option>
+<option value="original">保留原响度</option>
+</select></label>
+<p class="help">响度目标为 −16 LUFS。有持续底噪时可试用轻度降噪。</p>
+<label style="display:block;margin-top:12px">输出画幅 <select id="target-orient"><option value="">保持原画幅</option><option value="portrait">转为竖屏（9:16）</option><option value="landscape">转为横屏（16:9）</option></select></label><label id="fit-mode-wrap" style="display:block;margin-top:8px" hidden>适配方式 <select id="fit-mode"><option value="blurpad">模糊背景保完整画面（推荐，不切头肩）</option><option value="pad">纯黑边保完整画面（不切头肩）</option><option value="auto">自动跟随人脸（横转竖）</option><option value="crop">裁切铺满（近景可能切到边缘）</option></select></label><p class="help">横转竖时选择「自动跟随人脸」，多人或跟踪不稳时优先保留完整画面。字幕会尽量避开人脸。</p></details>
 <button id="generate" disabled>生成成片</button>
 <p class="help" id="environment">正在检查处理环境…</p>
 </section>
@@ -52,7 +59,7 @@ let configured=false,reviewJob=null,failedJob=null,completedJob=null,loadedSubti
 let imported=null,busy=false,ready=false,pollTimer=null,currentTask=null;
 async function request(path,options={}){const response=await fetch(path,{...options,headers:{'X-Videocut-Token':token,...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(data.error||'处理失败，请重试。');return data;}
 function setBusy(value){
- busy=value; $('file').disabled=value; $('trim').disabled=value; $('hotword').disabled=value; $('target-orient').disabled=value; $('fit-mode').disabled=value; $('controls').disabled=value; $('reburn').disabled=value;
+ busy=value; $('file').disabled=value; $('trim').disabled=value; $('hotword').disabled=value; $('target-orient').disabled=value; $('fit-mode').disabled=value; $('audio-mode').disabled=value; $('controls').disabled=value; $('reburn').disabled=value;
  $('generate').disabled=value||!imported||!ready||($('pro').checked&&!configured); $('quit').disabled=value;
  $('generate').textContent=value?'正在处理…':$('pro').checked&&!$('auto').checked?'生成精简建议':'生成成片';
 }
@@ -78,6 +85,7 @@ function resetSteps(){document.querySelectorAll('[data-stage]').forEach(el=>{el.
 $('file').addEventListener('change',async()=>{const file=$('file').files[0];if(!file)return;if(file.size>2147483648){message('视频超过 2 GB，请先选择较小的视频。',true);return;}imported=null;$('fallback').hidden=true;$('result').hidden=true;$('log').hidden=true;$('fileinfo').hidden=true;resetSteps();setBusy(true);message('正在把视频交给本机程序并检查…');try{imported=await request('/api/import',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'},body:file});$('fileinfo').textContent=`${imported.name} · ${imported.media.duration.toFixed(1)} 秒 · ${imported.media.direction}`;$('fileinfo').hidden=false;message('视频检查通过，可以开始生成。');}catch(error){message(error.message,true);}finally{setBusy(false);}});
 function importFrom(job){return job.request_key.split(':')[0];}
 async function startJob(data){
+ data.audio_mode=$('audio-mode').value;
  if(busy)return;clearTimeout(pollTimer);$('result').hidden=true;$('log').hidden=true;$('fallback').hidden=true;resetSteps();setBusy(true);message('正在启动任务…');
  try{const job=await post('/api/jobs',data);currentTask=job.task_id;localStorage.setItem('videocut_task',currentTask);poll();}
  catch(error){message(error.message,true);setBusy(false);}

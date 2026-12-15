@@ -43,6 +43,7 @@ dependencies = [
 
 [project.optional-dependencies]
 effects = ["pysubs2>=1.8.0"]
+faces = ["opencv-python-headless>=4.10"]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
@@ -67,7 +68,7 @@ where = ["."]
 include = ["videocut*"]
 
 [tool.setuptools.package-data]
-videocut = ["webui/*.html", "template_defaults.json", "presets/*.json"]
+videocut = ["webui/*.html", "template_defaults.json", "presets/*.json", "assets/*.onnx", "assets/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

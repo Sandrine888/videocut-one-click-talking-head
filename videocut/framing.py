@@ -1,0 +1,159 @@
+"""Offline YuNet sampling, conservative horizontal tracking and ASS face avoidance."""
+import math
+import os
+from pathlib import Path
+import subprocess
+
+from .media import tool
+
+SAMPLES = 3
+MODEL = Path(__file__).with_name("assets") / "yunet.onnx"
+
+
+def detect(video, width, height):
+    """Return a time series of normalized boxes, never retain frames or embeddings."""
+    if os.getenv("VIDEOCUT_FACES", "auto") == "off":
+        return [], "disabled"
+    try:
+        import cv2
+        import numpy as np
+    except (ImportError, OSError):
+        return [], "missing_opencv"
+    if not MODEL.is_file():
+        return [], "missing_model"
+    scale = min(1, 640 / max(width, height))
+    w, h = max(2, round(width * scale)), max(2, round(height * scale))
+    frames = []
+    try:
+        # Reading bytes avoids OpenCV's narrow Windows path conversion.
+        detector = cv2.FaceDetectorYN.create(
+            "onnx", np.frombuffer(MODEL.read_bytes(), np.uint8), np.array([], np.uint8),
+            (w, h), .79, .3, 100)
+        cmd = [tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(video), "-map", "0:V:0",
+               "-vf", f"fps={SAMPLES}:start_time=0,scale={w}:{h}", "-pix_fmt", "bgr24",
+               "-f", "rawvideo", "-"]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0) as proc:
+            try:
+                while True:
+                    raw = proc.stdout.read(w * h * 3)
+                    if not raw:
+                        break
+                    image = np.frombuffer(raw, np.uint8).reshape(h, w, 3)
+                    _, rows = detector.detect(image)
+                    boxes = []
+                    if rows is not None:
+                        for row in rows:
+                            x, y, bw, bh = map(float, row[:4])
+                            boxes.append((max(0, x/w), max(0, y/h),
+                                          min(1, (x+bw)/w), min(1, (y+bh)/h)))
+                    frames.append(boxes)
+                if proc.wait():
+                    return [], "decode_failed"
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    except (OSError, ValueError, TypeError, cv2.error, AttributeError):
+        return [], "detector_failed"
+    return frames, "detected" if any(frames) else "no_face"
+
+
+def tracking(frames, width, crop_width):
+    """Require one consistently visible subject. Clamp smoothing to safe face bounds."""
+    valid = [(i, boxes[0]) for i, boxes in enumerate(frames) if len(boxes) == 1]
+    if any(len(boxes) > 1 for boxes in frames):
+        return [], "multiple_faces"
+    if len(valid) < max(2, len(frames) * .75):
+        return [], "low_coverage"
+    if valid[0][0] > 1 or len(frames) - valid[-1][0] > 2:
+        return [], "missing_ends"
+    track = []
+    for j, (index, (left, _, right, _)) in enumerate(valid):
+        if j and index - valid[j-1][0] > SAMPLES:
+            return [], "lost_subject"
+        pad = .12 * (right - left)
+        minimum = max(0, math.ceil(((right + pad) * width - crop_width) / 2) * 2)
+        maximum = min(width - crop_width, math.floor((left - pad) * width / 2) * 2)
+        if minimum > maximum:
+            return [], "too_close"
+        centers = [(box[0] + box[2]) * width / 2 for _, box in valid[max(0, j-1):j+2]]
+        center = sum(centers) / len(centers)
+        x = max(minimum, min(maximum, 2 * round((center - crop_width/2) / 2)))
+        if track and abs(x - track[-1][1]) > crop_width * .6:
+            return [], "abrupt_motion"
+        if track and abs(x - track[-1][1]) < crop_width * .025:
+            x = max(minimum, min(maximum, track[-1][1]))
+        track.append((index / SAMPLES, x))
+    return track, "tracked"
+
+
+def dynamic_plan(video, plan, source, dest, mode, directory):
+    w, h = source
+    dw, dh = dest
+    if mode not in ("auto", "crop") or w <= h or dw >= dh:
+        return plan
+    frames, status = detect(video, w, h)
+    cw = max(2, 2 * round(h * dw / dh / 2))
+    path = []
+    if status == "detected":
+        path, status = tracking(frames, w, cw)
+    plan["tracking"] = dict(status=status, samples=len(frames), points=len(path))
+    if not path:
+        if mode == "auto" and status != "disabled" and plan["mode"] != "pad":
+            from .render.effects import crop_plan
+            plan.update(crop_plan(w, h, dw, dh, "pad"))
+        return plan
+    # sendcmd keeps command length bounded on Windows, even for a long talk.
+    commands = []
+    for (start, x), (end, next_x) in zip(path, path[1:]):
+        if x != next_x:
+            expression = f"{x}+({next_x-x})*clip((t-{start:.6f})/{end-start:.6f},0,1)"
+            commands.append(f"{start:.6f} crop x '{expression}';")
+    prefix = ""
+    if commands:
+        (directory / "track.txt").write_text("\n".join(commands), encoding="ascii")
+        prefix = "sendcmd=f=track.txt,"
+    x = path[0][1]
+    plan.update(mode="crop", crop=[x, 0, cw, h], subject_kept=True,
+                subject_box_px=None,
+                filter=f"{prefix}crop={cw}:{h}:{x}:0,scale={dw}:{dh},setsar=1,format=yuv420p")
+    return plan
+
+
+def avoid_faces(video, asset, info, directory):
+    """Use the fitted video's coordinate system. Move both layers for the whole cue."""
+    if asset.suffix.lower() != ".ass":
+        return asset, dict(status="unsupported")
+    import pysubs2
+    subs = pysubs2.load(str(asset), encoding="utf-8")
+    if "RoleA" not in subs.styles:
+        return asset, dict(status="custom_style")
+    frames, status = detect(video, info["width"], info["height"])
+    report = dict(status=status, samples=len(frames), moved=0, unresolved=0)
+    if status != "detected":
+        return asset, report
+    height = int(subs.info["PlayResY"])
+    style = subs.styles["RoleA"]
+    for event in subs:
+        if event.style not in {"RoleA", "RoleAShadow"} or event.is_comment or r"\pos(" in event.text:
+            continue
+        first = max(0, int(event.start * SAMPLES / 1000) - 1)
+        last = math.ceil(event.end * SAMPLES / 1000) + 1
+        bands = [(top * height - height*.04, bottom * height + height*.04)
+                 for frame in frames[first:last] for _, top, _, bottom in frame]
+        size = math.ceil(style.fontsize * 1.4 * (event.text.count(r"\N") + 1))
+        def clear(bottom):
+            return all(bottom <= lo or bottom - size >= hi for lo, hi in bands)
+        if clear(height - style.marginv):
+            continue
+        candidates = [int(lo) for lo, _ in bands if lo >= height*.10 + size]
+        y = max((v for v in candidates if clear(v)), default=None)
+        if y is None:
+            report["unresolved"] += int(event.style == "RoleA")
+        else:
+            event.marginv = height - y + subs.styles[event.style].marginv - style.marginv
+            report["moved"] += int(event.style == "RoleA")
+    if report["moved"]:
+        asset = directory / "face_safe.ass"
+        subs.save(str(asset), encoding="utf-8")
+    return asset, report

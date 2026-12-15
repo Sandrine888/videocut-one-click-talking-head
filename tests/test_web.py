@@ -123,6 +123,16 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
     assert error.value.code == 416
 
 
+def test_jobs_reject_arbitrary_audio_filter(service):
+    _, url, client = service
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    with pytest.raises(HTTPError) as error:
+        client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "audio_mode": "volume=10"}).encode()))
+    assert error.value.code == 400
+
+
 def test_jobs_validate_fit_options(service):
     _, url, client = service
     imported = json.loads(client.open(Request(url + "/api/import", data=b"video",

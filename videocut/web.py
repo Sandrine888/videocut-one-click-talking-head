@@ -197,6 +197,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     hotword = data.get('hotword', '')
                     preset = data.get('preset') or None
                     local_review = data.get('local_review', False)
+                    audio_mode = data.get('audio_mode')
+                    if audio_mode not in (None, 'normalize', 'denoise', 'original'):
+                        raise ValueError('无效的音频处理模式。')
                     reburn_task = data.get('reburn_task')
                     edited_subtitles = data.get('edited_subtitles')
                     if mode not in ('quick', 'advanced') or type(auto) is not bool or type(local_review) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
@@ -227,10 +230,10 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               output_dir=str(root / "results"), trim_silence=trim, mode=mode, auto_apply=auto,
                                               review_task=review, selected_ids=tuple(ids),
                                               target_orientation=target_orientation, fit_mode=fit_mode,
-                                              hotword=hotword, reburn_task=reburn_task,
+                                              hotword=hotword, reburn_task=reburn_task, audio_mode=audio_mode,
                                               edited_subtitles=edited_subtitles,
                                               preset=preset, local_review=local_review)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}"
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}"
                     self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")

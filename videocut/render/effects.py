@@ -856,13 +856,17 @@ def fit_video(video: str, out_path: str,
     audio_codec = _ffprobe_audio_codec(video)
     audio_opts = (["-c:a", "copy"] if audio_codec in (None, "aac")
                   else ["-c:a", "aac", "-b:a", "192k"])
-    cmd = ["ffmpeg", "-y", "-i", str(video), "-vf", plan["filter"],
-           "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-           *audio_opts, "-metadata:s:v:0", "rotate=0",
-           "-movflags", "+faststart", str(out)]
+    from tempfile import TemporaryDirectory
+    from videocut.framing import dynamic_plan
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
+        with TemporaryDirectory(prefix="videocut-fit-") as work:
+            plan = dynamic_plan(video, plan, (src_w, src_h), (dst_w, dst_h), mode, Path(work))
+            cmd = ["ffmpeg", "-y", "-i", str(Path(video).resolve()), "-vf", plan["filter"],
+                   "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                   *audio_opts, "-metadata:s:v:0", "rotate=0",
+                   "-movflags", "+faststart", str(out.resolve())]
+            r = subprocess.run(cmd, capture_output=True, text=True, cwd=work,
+                               encoding="utf-8", errors="replace")
     except FileNotFoundError as e:
         raise RenderError("未找到 ffmpeg，请安装并加入 PATH") from e
     if r.returncode != 0:
