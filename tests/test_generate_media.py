@@ -77,7 +77,8 @@ def test_pipeline_fit_landscape_to_portrait_updates_subtitles_and_verify(real_vi
     assert (output["width"], output["height"]) == (1080, 1920)
     assert output["video_codec"] == "h264" and output["audio_codec"] == "aac"
     assert abs(output["duration"] - 3.0) <= 0.1
-    assert result["fit"] and result["fit"]["mode"] == "crop" and result["fit"]["subject_kept"]
+    # 16:9 -> 9:16 裁切窗仅 31.6% < 头肩保守区 38%，auto 自动回退 pad 不切头肩
+    assert result["fit"] and result["fit"]["mode"] == "pad" and result["fit"]["subject_kept"]
     assert Path(result["fit_report"]).is_file()
     sub_report = json.loads(Path(result["subtitle_report"]).read_text(encoding="utf-8"))
     assert sub_report["policy"]["orientation"] == "portrait"
@@ -88,6 +89,25 @@ def test_pipeline_fit_landscape_to_portrait_updates_subtitles_and_verify(real_vi
     assert next(c for c in checks["checks"] if c["category"] == "输出完整")["status"] == "passed"
     assert Path(result["text_review"]).is_file()
     run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
+
+    # blurpad 柔和模糊背景 + 校对字幕快速重烧录（免重新识别）
+    blur = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "fit-out"),
+        target_orientation="portrait", fit_mode="blurpad",
+    ))
+    assert blur["fit"]["mode"] == "blurpad" and blur["fit"]["subject_kept"]
+    assert (blur["output_media"]["width"], blur["output_media"]["height"]) == (1080, 1920)
+    monkeypatch.setattr(pipeline, "transcribe_with_cache",
+                        lambda *a, **k: pytest.fail("reburn must not re-run ASR"))
+    reburned = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "fit-out"),
+        reburn_task=blur["task_id"],
+        edited_subtitles=({"index": 1, "start": 0.2, "end": 0.9, "text": "拂过枯木生芽。"},),
+    ))
+    assert reburned["cache_hit"] is True
+    assert (reburned["output_media"]["width"], reburned["output_media"]["height"]) == (1080, 1920)
+    assert "拂过枯木生芽。" in Path(reburned["srt"]).read_text(encoding="utf-8")
+    run_process([tool("ffmpeg"), "-v", "error", "-i", reburned["video"], "-f", "null", "-"])
 
 
 def test_pipeline_rejects_fit_without_target_orientation(real_video, tmp_path):

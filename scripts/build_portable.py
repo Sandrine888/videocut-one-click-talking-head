@@ -93,6 +93,7 @@ def main():
         "from videocut import readable, text_review; "
         "from videocut.render.effects import crop_plan, fit_video; "
         "assert crop_plan(1920, 1080, 1080, 1920, 'auto')['subject_kept']; "
+        "assert crop_plan(1920, 1080, 1080, 1920, 'blurpad')['mode'] == 'blurpad'; "
         "from videocut.transcribe import resolve_model_name; "
         "assert Path(resolve_model_name('paraformer-zh')) == Path.cwd()/'models'/'paraformer-zh'; "
         "from videocut.media import check_tools; check_tools(); print('Portable runtime preflight passed')"

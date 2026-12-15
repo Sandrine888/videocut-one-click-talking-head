@@ -66,6 +66,9 @@ class GenerateOptions:
     selected_ids: tuple = ()
     target_orientation: Optional[str] = None
     fit_mode: str = "off"
+    hotword: str = ""
+    reburn_task: Optional[str] = None
+    edited_subtitles: Optional[tuple] = None
 
 
 @dataclass
@@ -170,10 +173,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("请选择一种应用建议的方式。")
         if options.target_orientation not in (None, "portrait", "landscape"):
             raise ValueError("目标画幅只能是 portrait、landscape 或留空。")
-        if options.fit_mode not in ("off", "auto", "crop", "pad"):
-            raise ValueError("缩放/裁切模式只能是 off、auto、crop 或 pad。")
+        if options.fit_mode not in ("off", "auto", "crop", "pad", "blurpad"):
+            raise ValueError("缩放/裁切模式只能是 off、auto、crop、pad 或 blurpad。")
         if options.fit_mode != "off" and not options.target_orientation:
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
+        if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
+            raise ValueError("识别热词必须是 1000 字以内的文本。")
+        if bool(options.reburn_task) != bool(options.edited_subtitles):
+            raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
         effective_fit = ("auto" if options.target_orientation and options.fit_mode == "off"
                          else options.fit_mode)
         check_tools()
@@ -194,90 +201,122 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
 
         emit("识别", "running", "正在准备本地语音识别，首次加载模型可能较慢。")
         cache_hit = False
-
-        def recognition_event(kind, message):
-            nonlocal cache_hit
-            if kind == "cache_hit":
-                cache_hit = True
-                emit("识别", "running", "正在使用匹配的已有识别结果。")
-            elif kind == "cache_invalid":
-                emit("识别", "running", "已有识别结果不匹配，正在重新识别。")
-
-        transcript = transcribe_with_cache(
-            media["path"], cache_dir=Path(options.output_dir).resolve() / "cache",
-            config=dict(model_name=options.model_name, segment_length=options.segment_length),
-            on_event=recognition_event, local_only=True)
-        if not transcript.chars:
-            raise ValueError("未识别到语音，请选择包含清晰口播的原片。")
-        if abs(transcript.duration - media["duration"]) > 0.2:
-            raise ValueError("识别结果与原片时长不一致，请重新识别。")
-        transcript.save(str(task_dir / "transcript.json"))
         deleted, effective_video = [], media["path"]
         suggestions, chosen = [], []
-        if options.mode == "advanced":
-            if options.review_task:
-                previous = options.review_task
-                if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
-                    raise ValueError("建议来源无效。")
-                review_dir = task_dir.parent / previous
-                review = json.loads((review_dir / "result.json").read_text(encoding="utf-8"))
-                original = json.loads((review_dir / "transcript.json").read_text(encoding="utf-8"))
-                if review.get("mode") != "advanced" or review.get("action") != "review" or original != transcript.to_dict():
-                    raise ValueError("原片或转写已改变，请重新生成建议。")
-                suggestions = review["suggestions"]
-                ids = options.selected_ids
-                if not ids or any(type(i) is not int for i in ids) or not set(ids) <= {r['id'] for r in suggestions}:
-                    raise ValueError("请选择有效的建议。")
-                chosen = [row for row in suggestions if row["id"] in ids]
-            else:
-                from .advanced import analyze
-                emit("识别", "running", "正在分析口播内容，查找可以精简的原话。")
-                suggestions = analyze(transcript)
-                if options.auto_apply:
-                    chosen = suggestions
-        if options.trim_silence:
-            emit("识别", "running", "正在检测长停顿。")
-            ranges = verified_silences(media["path"], media["duration"],
-                                       threshold=options.silence_threshold, padding=options.silence_padding)
-            deleted = [dict(start=s, end=e) for s, e in ranges if not any(
-                c.start < e and c.end > s for c in transcript.chars)]
-        deleted.extend(dict(start=row['start'], end=row['end'], suggestion_id=row['id']) for row in chosen)
-        deleted.sort(key=lambda item: item['start'])
-        if deleted:
-            from .slip_detect import DeleteTask, SlipType
-            from .editor import cut_video, calculate_keep_segments
-            from .commands.cut_cmd import remap_transcript_for_cut
-            tasks = [DeleteTask(SlipType.REPLACE if 'suggestion_id' in r else SlipType.SILENCE,
-                                r['start'], r['end'], '', '') for r in deleted]
-            keeps = calculate_keep_segments(tasks, transcript.duration)
-            if not keeps or sum(s.duration for s in keeps) < 0.2:
-                raise ValueError("剪辑将删除全部内容，请保留更多片段。")
-            effective_video = str(task_dir / "trimmed.mp4")
-            if not cut_video(media["path"], effective_video, tasks, transcript.duration):
-                raise RuntimeError("剪辑失败，请查看日志后重试。")
-            transcript = remap_transcript_for_cut(transcript, tasks)
-        write_json(task_dir / "deletions.json", deleted)
-        transcript.save(str(task_dir / "mapped_transcript.json"))
         effective_media = dict(media)
         fit_plan, fit_report = None, None
-        if effective_fit != "off" and options.target_orientation:
-            emit("识别", "running", "正在按目标画幅缩放/裁切视频（保护人物主体）。")
-            from .render.effects import fit_video
-            fitted_path = task_dir / "fitted.mp4"
-            fit_plan = fit_video(effective_video, str(fitted_path),
-                                 options.target_orientation, effective_fit)
-            fit_report = task_dir / "fit_report.json"
-            write_json(fit_report, fit_plan)
-            if not fit_plan.get("skipped"):
-                effective_video = fit_plan["video"]
+        if options.reburn_task:
+            previous = options.reburn_task
+            if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
+                raise ValueError("重新烧录来源任务无效。")
+            prev_dir = task_dir.parent / previous
+            prev_result = json.loads((prev_dir / "result.json").read_text(encoding="utf-8"))
+            from .transcribe import CharTimestamp, TranscriptResult
+            raw_mapped = json.loads((prev_dir / "mapped_transcript.json").read_text(encoding="utf-8"))
+            transcript = TranscriptResult(
+                raw_mapped["video_file"], raw_mapped["full_text"], raw_mapped["duration"],
+                [CharTimestamp(**c) for c in raw_mapped["chars"]],
+            )
+            deleted = list(prev_result.get("deletions") or [])
+            fit_plan = prev_result.get("fit")
+            if fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
+                effective_video = str(prev_dir / "fitted.mp4")
                 effective_media = inspect_media(effective_video)
-            if not fit_plan.get("subject_kept", True):
-                warnings.append("强制裁切模式下人物保守区未能完整保留，建议改用 auto 或 pad 模式。")
-        emit("识别", "completed", "语音识别完成。" +
-             (f"已剪去 {len(deleted)} 处。" if deleted else "保留全部原片内容。"))
+                fit_report = task_dir / "fit_report.json"
+                write_json(fit_report, fit_plan)
+            elif deleted and (prev_dir / "trimmed.mp4").is_file():
+                effective_video = str(prev_dir / "trimmed.mp4")
+                effective_media = inspect_media(effective_video)
+            cache_hit = True
+            write_json(task_dir / "deletions.json", deleted)
+            transcript.save(str(task_dir / "mapped_transcript.json"))
+            emit("识别", "completed", "已复用原任务的识别与剪辑结果，跳过重新识别。")
+        else:
+            def recognition_event(kind, message):
+                nonlocal cache_hit
+                if kind == "cache_hit":
+                    cache_hit = True
+                    emit("识别", "running", "正在使用匹配的已有识别结果。")
+                elif kind == "cache_invalid":
+                    emit("识别", "running", "已有识别结果不匹配，正在重新识别。")
+
+            rec_cfg = dict(model_name=options.model_name, segment_length=options.segment_length)
+            if options.hotword.strip():
+                rec_cfg["hotword"] = options.hotword.strip()
+            transcript = transcribe_with_cache(
+                media["path"], cache_dir=Path(options.output_dir).resolve() / "cache",
+                config=rec_cfg,
+                on_event=recognition_event, local_only=True)
+            if not transcript.chars:
+                raise ValueError("未识别到语音，请选择包含清晰口播的原片。")
+            if abs(transcript.duration - media["duration"]) > 0.2:
+                raise ValueError("识别结果与原片时长不一致，请重新识别。")
+            transcript.save(str(task_dir / "transcript.json"))
+            if options.mode == "advanced":
+                if options.review_task:
+                    previous = options.review_task
+                    if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
+                        raise ValueError("建议来源无效。")
+                    review_dir = task_dir.parent / previous
+                    review = json.loads((review_dir / "result.json").read_text(encoding="utf-8"))
+                    original = json.loads((review_dir / "transcript.json").read_text(encoding="utf-8"))
+                    if review.get("mode") != "advanced" or review.get("action") != "review" or original != transcript.to_dict():
+                        raise ValueError("原片或转写已改变，请重新生成建议。")
+                    suggestions = review["suggestions"]
+                    ids = options.selected_ids
+                    if not ids or any(type(i) is not int for i in ids) or not set(ids) <= {r['id'] for r in suggestions}:
+                        raise ValueError("请选择有效的建议。")
+                    chosen = [row for row in suggestions if row["id"] in ids]
+                else:
+                    from .advanced import analyze
+                    emit("识别", "running", "正在分析口播内容，查找可以精简的原话。")
+                    suggestions = analyze(transcript)
+                    if options.auto_apply:
+                        chosen = suggestions
+            if options.trim_silence:
+                emit("识别", "running", "正在检测长停顿。")
+                ranges = verified_silences(media["path"], media["duration"],
+                                           threshold=options.silence_threshold, padding=options.silence_padding)
+                deleted = [dict(start=s, end=e) for s, e in ranges if not any(
+                    c.start < e and c.end > s for c in transcript.chars)]
+            deleted.extend(dict(start=row['start'], end=row['end'], suggestion_id=row['id']) for row in chosen)
+            deleted.sort(key=lambda item: item['start'])
+            if deleted:
+                from .slip_detect import DeleteTask, SlipType
+                from .editor import cut_video, calculate_keep_segments
+                from .commands.cut_cmd import remap_transcript_for_cut
+                tasks = [DeleteTask(SlipType.REPLACE if 'suggestion_id' in r else SlipType.SILENCE,
+                                    r['start'], r['end'], '', '') for r in deleted]
+                keeps = calculate_keep_segments(tasks, transcript.duration)
+                if not keeps or sum(s.duration for s in keeps) < 0.2:
+                    raise ValueError("剪辑将删除全部内容，请保留更多片段。")
+                effective_video = str(task_dir / "trimmed.mp4")
+                if not cut_video(media["path"], effective_video, tasks, transcript.duration):
+                    raise RuntimeError("剪辑失败，请查看日志后重试。")
+                transcript = remap_transcript_for_cut(transcript, tasks)
+            write_json(task_dir / "deletions.json", deleted)
+            transcript.save(str(task_dir / "mapped_transcript.json"))
+            if effective_fit != "off" and options.target_orientation:
+                emit("识别", "running", "正在按目标画幅缩放/裁切视频（保护人物主体）。")
+                from .render.effects import fit_video
+                fitted_path = task_dir / "fitted.mp4"
+                fit_plan = fit_video(effective_video, str(fitted_path),
+                                     options.target_orientation, effective_fit)
+                fit_report = task_dir / "fit_report.json"
+                write_json(fit_report, fit_plan)
+                if not fit_plan.get("skipped"):
+                    effective_video = fit_plan["video"]
+                    effective_media = inspect_media(effective_video)
+                if not fit_plan.get("subject_kept", True):
+                    warnings.append("强制裁切模式下人物保守区未能完整保留，建议改用 auto、blurpad 或 pad 模式。")
+            emit("识别", "completed", "语音识别完成。" +
+                 (f"已剪去 {len(deleted)} 处。" if deleted else "保留全部原片内容。"))
 
         emit("字幕", "running", "正在整理字幕与时间轴。")
-        if adapters.subtitle_builder:
+        if options.edited_subtitles:
+            segments = list(options.edited_subtitles)
+            subtitle_report = None
+        elif adapters.subtitle_builder:
             segments = adapters.subtitle_builder(transcript, template)
             subtitle_report = None
         else:

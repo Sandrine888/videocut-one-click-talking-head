@@ -613,8 +613,8 @@ def render(
     """
     if orientation not in ("auto", "portrait", "landscape"):
         raise InputError(f"orientation 必须是 auto/portrait/landscape，收到 {orientation!r}")
-    if fit not in ("off", "auto", "crop", "pad"):
-        raise InputError(f"fit 必须是 off/auto/crop/pad，收到 {fit!r}")
+    if fit not in ("off", "auto", "crop", "pad", "blurpad"):
+        raise InputError(f"fit 必须是 off/auto/crop/pad/blurpad，收到 {fit!r}")
     if not Path(video).exists():
         raise MediaError(f"视频文件不存在: {video}")
     tpl = load_template(template)
@@ -730,9 +730,10 @@ def detect_orientation(video: str) -> str:
 # 3b. 横竖屏缩放/裁切（分工说明新版 D：处理缩放、裁切，确保人物不被裁掉）
 # ---------------------------------------------------------------------------
 
-# 人物保守区（源画面归一化坐标 x0,y0,x1,y1）：中央 28% 宽 × 18%~45% 高，
-# 口播人像肩头的保守范围；裁切窗口必须完整容纳它，否则回退黑边模式。
-SUBJECT_BOX = (0.36, 0.18, 0.64, 0.45)
+# 人物保守区（源画面归一化坐标 x0,y0,x1,y1）：中央 38% 宽 × 14%~55% 高，
+# 覆盖近景口播人像的头顶、头发、双耳与双肩安全边距；裁切窗口必须完整容纳它，
+# 否则 auto 模式自动回退不裁切（pad），避免 16:9→9:16 切掉头发/耳朵/双肩。
+SUBJECT_BOX = (0.31, 0.14, 0.69, 0.55)
 
 
 def _even(n: float) -> int:
@@ -745,9 +746,10 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
     """计算缩放/裁切方案（纯几何，可单测）。
 
     mode：
-      crop —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
-      pad  —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
-      auto —— 保守区放得下用 crop，放不下自动回退 pad。
+      crop    —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
+      pad     —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
+      blurpad —— 等比缩到画幅内，背景铺满柔和模糊原画（人物必然不裁，观感优于纯黑边）；
+      auto    —— 保守区放得下用 crop，放不下自动回退 pad。
     返回 {"mode", "filter"(ffmpeg -vf), "crop"(x,y,w,h|None),
           "subject_box_px", "subject_kept"}。非法参数抛 InputError。
     """
@@ -755,8 +757,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
                     ("dst_w", dst_w), ("dst_h", dst_h)):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
             raise InputError(f"crop_plan: {name} 必须是正数，收到 {v!r}")
-    if mode not in ("crop", "pad", "auto"):
-        raise InputError(f"crop_plan: mode 必须是 crop/pad/auto，收到 {mode!r}")
+    if mode not in ("crop", "pad", "blurpad", "auto"):
+        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto，收到 {mode!r}")
 
     bx0, by0 = SUBJECT_BOX[0] * src_w, SUBJECT_BOX[1] * src_h
     bx1, by1 = SUBJECT_BOX[2] * src_w, SUBJECT_BOX[3] * src_h
@@ -771,11 +773,24 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
         return {"mode": "pad", "filter": vf, "crop": None,
                 "subject_box_px": box_px, "subject_kept": True}
 
+    def _blurpad() -> Dict:
+        vf = (
+            f"split=2[bg][fg];"
+            f"[bg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase,"
+            f"crop={dst_w}:{dst_h},boxblur=20:5[bgb];"
+            f"[fg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease[fgs];"
+            f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p"
+        )
+        return {"mode": "blurpad", "filter": vf, "crop": None,
+                "subject_box_px": box_px, "subject_kept": True}
+
     src_ar, dst_ar = src_w / src_h, dst_w / dst_h
     if abs(src_ar - dst_ar) < 1e-6:
         return {"mode": "scale",
                 "filter": f"scale={dst_w}:{dst_h},format=yuv420p",
                 "crop": None, "subject_box_px": box_px, "subject_kept": True}
+    if mode == "blurpad":
+        return _blurpad()
 
     if src_ar > dst_ar:  # 源更宽：裁宽保高，横向移动窗口
         cw, ch = min(_even(src_h * dst_ar), _even(src_w)), _even(src_h)
@@ -1117,8 +1132,8 @@ def main() -> int:
     parser.add_argument("--template", help="模板配置 JSON 路径（缺省用内置默认）")
     parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"),
                         default="auto", help="按视频实际宽高自动判定方向（默认）")
-    parser.add_argument("--fit", choices=("off", "auto", "crop", "pad"), default="off",
-                        help="横竖屏互转：先缩放/裁切到目标画幅再烧字幕（auto 保证人物不被裁）")
+    parser.add_argument("--fit", choices=("off", "auto", "crop", "pad", "blurpad"), default="off",
+                        help="横竖屏互转：先缩放/裁切到目标画幅再烧字幕（auto 保证头肩不被裁，blurpad 模糊背景保完整画面）")
     parser.add_argument("--chapters", help="章节切换点 JSON 路径（缺省自动生成）")
     parser.add_argument("--out", default="effects_output", help="输出目录")
     args = parser.parse_args()

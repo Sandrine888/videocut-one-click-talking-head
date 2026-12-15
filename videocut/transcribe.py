@@ -113,7 +113,8 @@ def _load_model(model_name: str):
 
 
 def transcribe_video(video_path: str, segment_length: int = 30,
-                     model_name: str = "paraformer-zh", on_progress=None) -> TranscriptResult:
+                     model_name: str = "paraformer-zh", on_progress=None,
+                     hotword: str = "") -> TranscriptResult:
     """
     转录视频
 
@@ -164,11 +165,14 @@ def transcribe_video(video_path: str, segment_length: int = 30,
             # FunASR 转录
             try:
                 extract_audio_segment(video_path, start, seg_duration, wav_path)
-                result = model.generate(
+                gen_kwargs = dict(
                     input=wav_path,
                     return_raw_text=True,
-                    timestamp_granularity="character"
+                    timestamp_granularity="character",
                 )
+                if hotword and hotword.strip():
+                    gen_kwargs["hotword"] = hotword.strip()
+                result = model.generate(**gen_kwargs)
 
                 # 解析结果
                 for item in result:
@@ -233,7 +237,7 @@ def resolve_model_name(model):
 
 def recognition_config(config=None):
     config = dict(config or {})
-    if set(config) - {"model_name", "segment_length", "model_revision"}:
+    if set(config) - {"model_name", "segment_length", "model_revision", "hotword"}:
         raise ValueError("存在不支持的语音识别配置。")
     # A local model directory identifies its actual weights as well as its name.
     model = resolve_model_name(str(config.get("model_name", "paraformer-zh")))
@@ -252,10 +256,14 @@ def recognition_config(config=None):
     # by the adapter; the current backend supports only its installed default.
     if config.get("model_revision"):
         raise ValueError("当前 FunASR 适配器暂不支持指定模型版本。")
-    return {"backend": "funasr", "model_name": model,
-            "segment_length": int(config.get("segment_length", 30)),
-            "funasr_version": version, "local_weights": local_version,
-            "adapter_version": 2}
+    hotword = " ".join(str(config.get("hotword") or "").split())
+    result = {"backend": "funasr", "model_name": model,
+              "segment_length": int(config.get("segment_length", 30)),
+              "funasr_version": version, "local_weights": local_version,
+              "adapter_version": 2}
+    if hotword:
+        result["hotword"] = hotword
+    return result
 
 
 def validate_transcript(transcript):
@@ -319,8 +327,11 @@ def transcribe_with_cache(video_path: str, *, cache_dir=None, config=None,
         if not ((path / 'config.yaml').is_file() and (path / 'model.pt').is_file()):
             raise ValueError('本地识别模型尚未准备好。请将完整模型目录放入工具目录下的 models/paraformer-zh。')
     recognize = recognizer or transcribe_video
-    result = recognize(str(video_path), segment_length=settings["segment_length"],
-                       model_name=settings["model_name"])
+    rec_kwargs = dict(segment_length=settings["segment_length"],
+                      model_name=settings["model_name"])
+    if settings.get("hotword"):
+        rec_kwargs["hotword"] = settings["hotword"]
+    result = recognize(str(video_path), **rec_kwargs)
     validate_transcript(result)
     payload = dict(schema_version=2, source_sha256=source_hash, configuration=settings,
                    complete=True, transcript=result.to_dict())

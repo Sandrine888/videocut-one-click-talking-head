@@ -140,3 +140,14 @@ def test_portrait_16_char_line_with_ai_passes_full_pipeline_with_both_adapters(w
         assert layout["ok"] is True
         assert layout["cues"][0]["lines"] == [cue_text]
         assert layout["style"]["margin_x"] == 44
+
+
+def test_normal_chinese_reduplications_are_not_flagged_as_stutter():
+    segments = [
+        SubtitleSegment(1, 0.0, 2.0, "它年年赴约，息息相关，方方面面，人人有责，谢谢大家。"),
+    ]
+    review = review_subtitle_text(segments)
+    assert review["counts"]["adjacent_repetition"] == 0, review
+    # Real stuttering is still caught
+    stutter = review_subtitle_text([SubtitleSegment(1, 0.0, 2.0, "就是就是，谢谢谢，年，年")])
+    assert stutter["counts"]["adjacent_repetition"] == 3, stutter

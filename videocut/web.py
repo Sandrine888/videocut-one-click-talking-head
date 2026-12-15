@@ -165,7 +165,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.json({"message": "工具已退出。"})
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
                 elif path == "/api/jobs":
-                    if length > 65536:
+                    if length > 262144:
                         raise ValueError("启动参数过长。")
                     data = json.loads(self.rfile.read(length))
                     import_id = data.get("import_id", "")
@@ -181,23 +181,37 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     ids = data.get('selected_ids', [])
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
+                    hotword = data.get('hotword', '')
+                    reburn_task = data.get('reburn_task')
+                    edited_subtitles = data.get('edited_subtitles')
                     if mode not in ('quick', 'advanced') or type(auto) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
                         raise ValueError('无效的剪辑选项。')
-                    if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad'):
+                    if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad', 'blurpad'):
                         raise ValueError('无效的画幅缩放/裁切选项。')
                     if fit_mode != 'off' and not target_orientation:
                         raise ValueError('开启缩放/裁切时请指定目标画幅。')
+                    if not isinstance(hotword, str) or len(hotword) > 1000:
+                        raise ValueError('识别热词必须是 1000 字以内的文本。')
+                    if reburn_task is not None or edited_subtitles is not None:
+                        if not isinstance(reburn_task, str) or not re.fullmatch(r"[a-f0-9]{32}", reburn_task):
+                            raise ValueError('重新烧录来源任务无效。')
+                        if not isinstance(edited_subtitles, list) or not edited_subtitles:
+                            raise ValueError('修改后的字幕列表不能为空。')
+                        edited_subtitles = tuple(edited_subtitles)
                     if mode == 'quick' and (auto or review or ids):
                         raise ValueError('快剪不接受 AI 参数。')
-                    if mode == 'advanced' and not review:
+                    if mode == 'advanced' and not review and not reburn_task:
                         from .advanced import public_settings
                         if not public_settings()['configured']:
                             raise ValueError('请先测试并保存 API 设置。')
                     options = GenerateOptions(video=metadata["media"]["path"],
                                               output_dir=str(root / "results"), trim_silence=trim, mode=mode, auto_apply=auto,
                                               review_task=review, selected_ids=tuple(ids),
-                                              target_orientation=target_orientation, fit_mode=fit_mode)
-                    self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}"), 202)
+                                              target_orientation=target_orientation, fit_mode=fit_mode,
+                                              hotword=hotword, reburn_task=reburn_task,
+                                              edited_subtitles=edited_subtitles)
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}"
+                    self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):

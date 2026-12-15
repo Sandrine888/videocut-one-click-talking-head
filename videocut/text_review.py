@@ -8,6 +8,14 @@ import re
 
 
 REVIEW_TERMS = ("概念", "操控", "物理", "风险", "利用", "媒体", "物质")
+_NORMAL_REDUPLICATIONS = frozenset({
+    "年年", "天天", "常常", "慢慢", "好好", "刚刚", "看看", "想想", "说说", "听听",
+    "试试", "走走", "坐坐", "聊聊", "谢谢", "人人", "处处", "家家", "时时", "事事",
+    "渐渐", "悄悄", "轻轻", "紧紧", "稳稳", "远远", "深深", "小小", "大大", "多多",
+    "少少", "早早", "晚晚", "息息", "方方", "面面", "种种", "层层", "步步", "次次",
+    "个个", "条条", "句句", "字字", "点点", "滴滴", "往往", "仅仅", "偏偏", "明明",
+    "默默", "纷纷", "阵阵", "片片", "颗颗", "朵朵", "堂堂", "满满", "实实", "真真",
+})
 _HAN = re.compile(r"[\u3400-\u9fff]")
 _REPEAT = re.compile(r"([\u3400-\u9fff]{1,4})\1+")
 _COMMA = re.compile(r"[，,、]")
@@ -54,9 +62,14 @@ def review_subtitle_text(segments):
         positions = [p for p in range(run.start(), run.end()) if _HAN.fullmatch(text[p])]
         clean = "".join(text[p] for p in positions)
         for match in _REPEAT.finditer(clean):
+            span_start = positions[match.start()]
+            span_end = positions[match.end() - 1] + 1
+            occurrences = len(match.group()) // len(match[1])
+            if (occurrences == 2 and match.group() in _NORMAL_REDUPLICATIONS
+                    and text[span_start:span_end] == match.group()):
+                continue
             issues["adjacent_repetition"].append(evidence(
-                positions[match.start()], positions[match.end() - 1] + 1,
-                unit=match[1], occurrences=len(match.group()) // len(match[1])))
+                span_start, span_end, unit=match[1], occurrences=occurrences))
 
     # No dictionary is needed for this heuristic. A comma after a lone Han
     # fragment can indicate an interrupted word, but can also be valid speech.

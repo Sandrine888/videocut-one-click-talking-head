@@ -172,6 +172,22 @@ def test_cache_filename_stays_short_in_deep_windows_paths(tmp_path):
     assert reused.full_text == result.full_text
 
 
+def test_hotword_passes_to_recognizer_and_keys_cache(tmp_path):
+    source = tmp_path / "poem.mp4"
+    source.write_bytes(b"poem-audio")
+    cache = tmp_path / "cache"
+    seen = []
+    def recognize(path, **kwargs):
+        seen.append(kwargs.get("hotword", ""))
+        return transcript(path)
+    transcribe_with_cache(source, cache_dir=cache, recognizer=recognize)
+    transcribe_with_cache(source, cache_dir=cache, config={"hotword": "生芽 寒溪 惜花怜草"},
+                          recognizer=recognize)
+    transcribe_with_cache(source, cache_dir=cache, config={"hotword": "生芽   寒溪 惜花怜草"},
+                          recognizer=lambda *a, **k: pytest.fail("normalized hotword should hit cache"))
+    assert seen == ["", "生芽 寒溪 惜花怜草"]
+
+
 def test_jobs_prevent_parallel_duplicates_and_keep_status_after_refresh(tmp_path):
     entered, release = threading.Event(), threading.Event()
     def runner(options, **kwargs):

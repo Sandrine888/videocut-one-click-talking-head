@@ -12,7 +12,8 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --output-dir results
     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --trim-silence
-    .\venv_build\Scripts\python.exe -m videocut.cli generate "横片.mp4" --target-orientation portrait --fit auto
+    .\venv_build\Scripts\python.exe -m videocut.cli generate "横片.mp4" --target-orientation portrait --fit blurpad
+    .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --hotword "生芽 寒溪 惜花怜草"
     .\venv_build\Scripts\python.exe -m videocut.cli subtitles "transcript.json" --out "out.srt" --report "report.json"
     .\venv_build\Scripts\python.exe -m videocut.cli serve
     .\venv_build\Scripts\python.exe -m videocut.cli subtitles "mapped_transcript.json" --out readable.srt --report readable_report.json --width 720 --height 1280
@@ -52,7 +53,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 videocut.pipeline.generate(options, adapters=..., on_event=...) 是网页与命令共用的唯一主链。
 
-GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding、mode、auto_apply、review_task、selected_ids、target_orientation、fit_mode；trim_silence 默认 False，target_orientation 默认 None，fit_mode 默认 "off"。内部时间统一为秒。
+GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding、mode、auto_apply、review_task、selected_ids、target_orientation、fit_mode、hotword、reburn_task、edited_subtitles；trim_silence 默认 False，target_orientation 默认 None，fit_mode 默认 "off"（可选 auto/blurpad/pad/crop），hotword 默认空字符串。提供 reburn_task 与 edited_subtitles 时复用原任务转写与裁切结果直接重新烧录。内部时间统一为秒。
 
 进度事件含 task_id、stage、status、message、elapsed_seconds 和 UTC timestamp。校验是前置步骤；四阶段为识别、字幕、动效、导出。事件 status 为 running、completed、failed。动效阶段准备渲染文件，导出阶段实际编码。
 

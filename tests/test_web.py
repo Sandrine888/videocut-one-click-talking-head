@@ -135,3 +135,8 @@ def test_jobs_validate_fit_options(service):
         client.open(Request(url + "/api/jobs", data=json.dumps({
             "import_id": imported["import_id"], "target_orientation": "square"}).encode()))
     assert error2.value.code == 400
+    with pytest.raises(HTTPError) as error3:
+        client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "reburn_task": "bad-id",
+            "edited_subtitles": [{"index": 1, "start": 0, "end": 1, "text": "好"}]}).encode()))
+    assert error3.value.code == 400
