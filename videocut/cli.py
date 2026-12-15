@@ -10,6 +10,7 @@ from rich.panel import Panel
 
 from . import __version__
 from .config import config_manager
+from .runtime import prepare_runtime
 
 # Rich 控制台用于美化输出
 console = Console()
@@ -23,7 +24,7 @@ def main():
 
     自动识别口误，一键生成精剪视频
     """
-    pass
+    prepare_runtime()
 
 
 @main.command()
@@ -58,6 +59,64 @@ def cut(video: str, output: str, skip_ai: bool):
 
     from .commands.cut_cmd import run_cut
     run_cut(video, output, skip_ai)
+
+
+@main.command()
+@click.argument("video", type=click.Path(exists=True, dir_okay=False))
+@click.option("--output-dir", default="results", show_default=True, type=click.Path(file_okay=False))
+@click.option("--trim-silence", is_flag=True, help="仅删除经音频检测的长停顿，默认不删。")
+@click.option("--template", type=click.Path(exists=True, dir_okay=False))
+@click.option("--adapters", help="团队适配器 模块名:工厂函数")
+@click.option("--model-name", default="paraformer-zh", show_default=True)
+@click.option("--mode", type=click.Choice(["quick", "advanced"]), default="quick", show_default=True)
+@click.option("--auto-apply", is_flag=True, help="在进阶模式中自动应用可定位的删减建议。")
+@click.option("--target-orientation", type=click.Choice(["portrait", "landscape"]), default=None,
+              help="横竖屏互转目标画幅（不填保持原画幅）。")
+@click.option("--fit", "fit_mode", type=click.Choice(["off", "auto", "crop", "pad", "blurpad"]),
+              default="off", show_default=True,
+              help="横竖屏缩放/裁切策略（auto 优先保头肩，放不下回退黑边；blurpad 模糊背景保完整画面）。")
+@click.option("--hotword", default="", help="本地识别热词，空格分隔专名或易错词（如 '生芽 寒溪 惜花怜草'）。")
+def generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
+             target_orientation, fit_mode, hotword):
+    """一次生成字幕成片，全程不询问。"""
+    from .commands.generate_cmd import run_generate
+    from .pipeline import GenerationError
+    try:
+        run_generate(video, output_dir, trim_silence, template, adapters, model_name, mode, auto_apply,
+                     target_orientation=target_orientation, fit_mode=fit_mode, hotword=hotword)
+    except GenerationError as exc:
+        raise click.ClickException(f"{exc.stage}失败：{exc}；详细日志：{exc.task_dir}") from exc
+
+
+@main.command()
+@click.argument("transcript_json", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", required=True, type=click.Path(dir_okay=False), help="输出 SRT 路径")
+@click.option("--report", default=None, type=click.Path(dir_okay=False), help="输出校验 JSON 路径")
+@click.option("--width", default=720, show_default=True, type=int)
+@click.option("--height", default=1280, show_default=True, type=int)
+def subtitles(transcript_json, out, report, width, height):
+    """把已有 transcript.json 转成易读 SRT（不重新识别、不转码）。"""
+    from .readable import render_readable_srt, transcript_from_json
+
+    payload = render_readable_srt(
+        transcript_from_json(transcript_json), out,
+        width=width, height=height, report_path=report,
+    )
+    console.print(f"[green]✓ 已生成 {payload['cue_count']} 条字幕: {payload['srt']}[/green]")
+    if not payload["validation"]["ok"]:
+        console.print("[yellow]字幕规则检查有待复核项，请查看报告。[/yellow]")
+        raise SystemExit(2)
+
+
+@main.command()
+@click.option("--port", default=8765, type=click.IntRange(0, 65535), show_default=True)
+@click.option("--no-browser", is_flag=True)
+@click.option("--workspace", default=".videocut-work", show_default=True, type=click.Path(file_okay=False))
+@click.option("--adapters", help="团队适配器 模块名:工厂函数")
+def serve(port, no_browser, workspace, adapters):
+    """打开本机网页入口。关闭服务窗口后停止服务。"""
+    from .web import serve as run_server
+    run_server(port=port, open_browser=not no_browser, workspace=workspace, adapters_spec=adapters)
 
 
 @main.command()

@@ -99,21 +99,22 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 ### 2.5 横竖屏缩放/裁切（v1.4，分工说明：处理缩放裁切、确保人物不被裁掉）
 
 **`crop_plan(src_w, src_h, dst_w, dst_h, mode="auto") -> Dict`** —— 纯几何、可单测，不碰文件。
-人物保守区 `SUBJECT_BOX = (0.36, 0.18, 0.64, 0.45)`（归一化：中央 28% 宽 × 18%–45% 高，人像肩头）。
+人物保守区 `SUBJECT_BOX = (0.31, 0.14, 0.69, 0.55)`（归一化：中央 38% 宽 × 14%–55% 高，覆盖近景人像头顶、头发、双耳与双肩）。
 返回：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `mode` | str | `scale`（同比例仅缩放）/ `crop`（裁切铺满）/ `pad`（缩入黑边） |
+| `mode` | str | `scale`（同比例仅缩放）/ `crop`（裁切铺满）/ `pad`（缩入黑边）/ `blurpad`（模糊背景保完整画面） |
 | `filter` | str | 可直接喂 ffmpeg `-vf` 的滤镜链 |
-| `crop` | [x,y,w,h] \| None | 裁切窗口；pad/scale 时 None |
+| `crop` | [x,y,w,h] \| None | 裁切窗口；pad/blurpad/scale 时 None |
 | `subject_box_px` | [x,y,w,h] | 保守区像素坐标，供调用方核验 |
 | `subject_kept` | bool | 保守区是否完整落在窗口内 |
 
-- `mode="crop"`：裁切窗口偏移保证 `subject_box_px` 完整保留；保守区宽/高超过窗口时 `subject_kept=False`（不隐瞒）。
+- `mode="crop"`：裁切窗口偏移保证 `subject_box_px` 完整保留；保守区宽/高超过窗口时（如 16:9→9:16 窗口仅 31.6% < 38%）`subject_kept=False`（不隐瞒）。
 - `mode="pad"`：`scale=..:force_original_aspect_ratio=decrease,pad=..`，人物必然不裁。
+- `mode="blurpad"`：模糊放大原画铺满背景 + 清晰原画居中叠加，人物必然不裁且观感优于纯黑边。
 - `mode="auto"`：`crop` 能保人则裁，否则回退 `pad`。
-- 尺寸非法或 `mode` 非 crop/pad/auto 抛 `InputError`。
+- 尺寸非法或 `mode` 非 crop/pad/blurpad/auto 抛 `InputError`。
 
 **`fit_video(video, out_path, target, mode="auto") -> Dict`** —— 落地执行：读原片分辨率→`crop_plan`→单次 ffmpeg（`-c:a copy`，不改时长/帧率）。`target` 取 `"portrait"`/`"landscape"`（对应 1080×1920 / 1920×1080）或 `(w, h)`。已是目标画幅则 `skipped=True` 原样返回。视频缺失/读不出分辨率抛 `MediaError`；ffmpeg 失败或缺失抛 `RenderError`。
 

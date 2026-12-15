@@ -218,19 +218,30 @@ def test_crop_plan_same_aspect_scale_only():
 
 
 def test_crop_plan_landscape_to_portrait_keeps_subject():
-    p = fx.crop_plan(1920, 1080, 1080, 1920, "crop")
+    # 16:9 -> 4:5：裁切窗宽 45% >= 保守区 38%，安全裁切且居中
+    p = fx.crop_plan(1920, 1080, 1080, 1350, "crop")
     assert p["mode"] == "crop" and p["subject_kept"]
     x, y, cw, ch = p["crop"]
-    assert (y, ch) == (0, 1080)      # 横转竖：保全高，只裁宽
+    assert (y, ch) == (0, 1080)      # 保全高，只裁宽
     assert cw < 1920                  # 确实裁掉了两侧
+    assert x == (1920 - cw) // 2      # 主体已居中时裁切窗口保持居中，不偏移
     assert _subject_in_window(p)
+    # 16:9 -> 9:16：裁切窗仅 31.6% < 头肩保守区 38%，auto 自动回退 pad 不切头肩
+    auto_916 = fx.crop_plan(1920, 1080, 1080, 1920, "auto")
+    assert auto_916["mode"] == "pad" and auto_916["subject_kept"]
+    forced_916 = fx.crop_plan(1920, 1080, 1080, 1920, "crop")
+    assert not forced_916["subject_kept"]
+    # blurpad：柔和模糊背景保留完整头肩画面
+    blur = fx.crop_plan(1920, 1080, 1080, 1920, "blurpad")
+    assert blur["mode"] == "blurpad" and blur["subject_kept"] and "boxblur=" in blur["filter"]
 
 
 def test_crop_plan_portrait_to_landscape_keeps_subject():
-    p = fx.crop_plan(1080, 1920, 1920, 1080, "crop")
+    # 9:16 -> 4:3：裁切窗高 42.2% >= 保守区 41%，安全裁切且完整包含头肩
+    p = fx.crop_plan(1080, 1920, 1440, 1080, "crop")
     assert p["mode"] == "crop" and p["subject_kept"]
     x, y, cw, ch = p["crop"]
-    assert (x, cw) == (0, 1080)      # 竖转横：保全宽，只裁高
+    assert (x, cw) == (0, 1080)      # 保全宽，只裁高
     assert y <= p["subject_box_px"][1] and y + ch >= p["subject_box_px"][1] + p["subject_box_px"][3]
     assert _subject_in_window(p)
 
@@ -259,12 +270,16 @@ def test_fit_video_convert_and_keep_duration(tmp_path):
     fx._make_test_video(src, "landscape", seconds=3)
     out = tmp_path / "tall.mp4"
     plan = fx.fit_video(str(src), str(out), "portrait", "auto")
-    assert plan["mode"] == "crop" and plan["subject_kept"] and out.exists()
+    assert plan["mode"] == "pad" and plan["subject_kept"] and out.exists()
     w, h = fx.ffprobe_size(str(out))
     assert (w, h) == (1080, 1920)
     assert abs(fx._ffprobe_duration(str(out)) -
                fx._ffprobe_duration(str(src))) < 0.05  # 时长不变
     assert fx.detect_orientation(str(out)) == "portrait"
+    blur_out = tmp_path / "tall_blur.mp4"
+    blur_plan = fx.fit_video(str(src), str(blur_out), "portrait", "blurpad")
+    assert blur_plan["mode"] == "blurpad" and blur_plan["subject_kept"] and blur_out.exists()
+    assert fx.ffprobe_size(str(blur_out)) == (1080, 1920)
 
 
 def test_fit_video_missing_and_bad_target(tmp_path):

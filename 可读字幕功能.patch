@@ -1,0 +1,1118 @@
+diff --git a/.gitignore b/.gitignore
+index b56f803..bfbdbcb 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -61,6 +61,10 @@ Thumbs.db
+ *.avi
+ *.wav
+ *.srt
++# 保留三段对照样片 SRT
++!SRT_原片A.srt
++!SRT_原片B.srt
++!SRT_原片C.srt
+ 
+ # 二次开发新增：构建环境、打包产物与运行期缓存
+ venv_build/
+diff --git a/README.md b/README.md
+index b33accc..3ec51ac 100644
+--- a/README.md
++++ b/README.md
+@@ -18,12 +18,33 @@ Windows 下准备好项目依赖、FFmpeg 和模型后，双击根目录的 **
+ 
+ 网页使用 `python -m videocut.cli serve` 启动。命令行 `python -m videocut.cli generate 原片.mp4` 默认快剪。进阶模式使用 `--mode advanced`，需要先在本机网页配置，选加 `--auto-apply` 执行自动精简。
+ 
+-**当前为 A+B+C 联调版本：** 快剪和进阶版均默认使用 C 的语义断句和 A 的静态模板，JSON、SRT、ASS 共用最终字幕与分行。D 已提供显式联调适配器和编码前契约检查，独立验收未通过，尚未默认启用；E 的正式自检和人工验收仍待完成。环境准备与接口见 [B 主流程接口与运行方式](docs/B主流程接口与运行方式.md)，本轮验证见 [B 接入与回归交付](docs/B联调验收_2026-12-01.md)。
++### 只有转录 JSON 时：直接生成可读 SRT
++
++```bash
++python -m videocut.cli subtitles mapped_transcript.json \
++  --out readable.srt \
++  --report readable_report.json \
++  --width 720 --height 1280
++```
++
++断句、标点、术语/数字/英文缩写保护、每行字数与 9 字/秒上限都由 C 模块负责，
++不重新识别、不转码。`--width/--height` 决定竖屏 12–16 字或横屏 16–22 字策略。
++详细规则见 [C 可读字幕](docs/C_可读字幕.md)。
++
++**当前为 A+B+C 联调版本：** 快剪和进阶版均默认使用 C 的语义断句和 A 的静态模板，JSON、SRT、ASS 共用最终字幕与分行。旧 `cut` 的 `generate_srt` 也已默认切到 C；需要旧行为时传 `readable=False`。D 已提供显式联调适配器和编码前契约检查，独立验收未通过，尚未默认启用；E 的正式自检和人工验收仍待完成。环境准备与接口见 [B 主流程接口与运行方式](docs/B主流程接口与运行方式.md)，本轮验证见 [B 接入与回归交付](docs/B联调验收_2026-12-01.md)。
+ 
+ ## 环境与约定
+ 
+ - Python 3.11 + FFmpeg（含 libass / libx264）；转写默认用本地 FunASR，离线、免费、自带逐字时间戳。
+-- 旧 `cut` 命令保留原有交互，`--skip-ai` 仅适用于该命令。
++- 新机器首次运行：
++
++  ```powershell
++  powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
++  ```
++
++  脚本会创建 `venv_build`、安装 `pyproject.toml` 依赖，并把 `paraformer-zh` 下载到
++  `models/paraformer-zh/`（约 1 GB）。完成后双击 `打开口播工具.bat`。
++- 旧 `cut` 命令保留原有交互，`--skip-ai` 仅适用于该命令；`generate_srt` 默认已使用 C 的可读断句，需要旧「满 15 字 / 3 秒」行为时传 `readable=False`。
+ - 旧命令的 API 与模型在 `llm_profiles.json` 中按方案名配置，用 `vc.bat -p 方案名` 切换；Key 用 `vc.bat --set-key 方案名` 加密保存，不要写进仓库。
+ - 构建环境 `venv/`、`venv_build/`、`installer/`、`dist/`、`build/`，以及 `output/`、`results/`、演示视频和字幕产物均不入库。
+ 
+diff --git "a/README_\344\272\244\344\273\230\350\257\264\346\230\216.md" "b/README_\344\272\244\344\273\230\350\257\264\346\230\216.md"
+index 365d644..e3750bd 100644
+--- "a/README_\344\272\244\344\273\230\350\257\264\346\230\216.md"
++++ "b/README_\344\272\244\344\273\230\350\257\264\346\230\216.md"
+@@ -1,337 +1,114 @@
+-# 字幕断句模块 · 交付说明
++# 可读字幕功能 · 交付说明
+ 
+-> 分工：B（文字与时间）  
+-> 版本：subtitle_segmentation v1.0.0  
+-> 日期：2026-11-28  
+-> 边界：本模块只负责字幕的**文本、分行、标点、术语保护、cue 起止时间、剪辑后时间轴**；字体、字号、颜色、描边、阴影、位置、淡入动效由 A 的 `subtitle_style.py` 负责。本次**未改动仓库内任何已有文件**。
++> 基线：`Sandrine888/videocut-one-click-talking-head` main（`36eb153`）
++> 日期：2026-12-08
++> 范围：把语音识别结果分成容易阅读的字幕；不改变 A 的样式、不改变视频时长。
+ 
+----
++## 1. 这次补了什么
+ 
+-## 1. 交付物
++仓库 main 已有 C 的语义断句模块和主流程接入。本次补齐两个缺口：
+ 
+-| 文件 | 说明 |
+-| --- | --- |
+-| `subtitle_segmentation.py` | 断句模块，单文件、仅标准库，可独立运行。含语义断句、标点恢复、术语表、阅读速度控制、`remap_transcript_for_cut`、`generate_srt`、验收自检和命令行。 |
+-| `subtitle_glossary.json` | 术语表：188 个规范词条（195 个匹配面，含 7 个别名），6 类，另含 6 条数字、日期、英文型号正则。 |
+-| `字幕断句对照_原片A.png` | 三段原片之一：旧版 15 字硬切 vs 新版语义断句，含时间轴、指标表。 |
+-| `字幕断句对照_原片B.png` | 同上，重点展示 `生成式人工智能` 被旧版切断、新版完整保留。 |
+-| `字幕断句对照_原片C.png` | 同上，重点展示旧版第 5 条以「的」开头、新版恢复完整句与标点。 |
+-| `SRT_原片A.srt` / `B` / `C` | 新版断句生成的 SRT，可直接给 A 的烧录/剪映使用。 |
+-| `clip_manifest.json` | 三段原片的源文件、入出点、模拟删除区间、剪后时长。 |
+-| `layout_contract.json` | 给 A 的版式契约：安全区、每行字数、最多行数、淡入时长。只描述约束，不写样式。 |
+-| `验收报告.json` | 三段对照指标、VAD 对齐实测、SRT↔烧录 ASS 一致性、14 项自检结果。 |
+-| `README_交付说明.md` | 本文件。 |
+-
+----
+-
+-## 2. 结论摘要
+-
+-三段原片（720×1280 竖屏，30 fps）各模拟 1–4 处删减后重新断句：
+-
+-| 片段 | 旧版条数 | 新版条数 | 术语/专名跨条（旧→新） | 缺句末标点（旧→新） | 峰值语速 字/秒（旧→新） | 剪后嘴型最大偏差 |
+-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+-| A 国家安全认知 | 4 | 3 | 0 → 0 | 4 → 0 | 5.1 → 5.5 | **0.162 s** |
+-| B AI 与数据安全 | 4 | 3 | **1 → 0** | 4 → 0 | 6.4 → 5.5 | **0.013 s** |
+-| C 深度伪造与法律风险 | 5 | 3 | 0 → 0 | 5 → 0 | 5.6 → 5.3 | **0.053 s** |
+-
+-- 三段全部：术语跨条 0、缺标点 0、超过 9 字/秒 0、超过 2 行 0。
+-- 三段 SRT 与 A 的 `build_ass` 烧录事件逐条一致：**9/9 条文本一致、时间一致（±5 ms）**。
+-- 14 项自检全部通过（见 `验收报告.json`）。
+-- 嘴型偏差按 VAD 实测最大 **0.162 s**，低于 0.2 s 上限。
+-
+----
+-
+-## 3. 旧逻辑与新逻辑
+-
+-### 3.1 旧逻辑（`output/local.py`）
+-
+-```python
+-# 满 15 字硬切 / 满 3 秒硬切 / 遇标点切
+-if len(current_chars) >= 15:
+-    should_break = True
+-if char.end - current_chars[0].start >= 3.0:
+-    should_break = True
+-if char.char in '。！？，、；：':
+-    should_break = True
+-```
+-
+-问题：
+-
+-1. **按字数切，不按意思切**：15 字处可能在「生成 / 式人工智能」「严重 / 的法律风险」中间断开。
+-2. **没有标点恢复**：一条字幕停在半句话上，下一条从「的」「就是」开头。
+-3. **术语、公司名、数字、英文缩写没有保护**：`生成式人工智能`、`120 亿元`、`OpenAI GPT-4o` 都可能跨条。
+-4. **预览、烧录、SRT 各自生成**：一旦剪辑删段，时间轴容易各算各的。
+-
+-### 3.2 新逻辑（`subtitle_segmentation.py`）
+-
+-1. **原子化**
+-   - 术语、公司名、产品名、英文缩写/型号、数字+单位、日期、「第 N」先合并成不可拆原子。
+-   - 断句只允许发生在原子边界，从结构上保证「专业词不跨条」。
+-
+-2. **语义断句（动态规划）**
+-   - 断点打分综合：停顿长度、句末/句内标点、篇章连接词（但是/所以/如果/也就是/这里…）、句末语气词（吗/呢/吧…）。
+-   - 粘着成分前后禁止硬断：的/了/着/过/吗/呢/个/位/家、很/最/不/把/被/和/与/在…
+-   - 常用词表避免「我 / 们」「生 / 活」「这 / 件事」被拆到两行或两条。
+-   - 在全局代价上同时约束目标字数、时长、阅读速度，而不是到 15 字才后悔。
+-
+-3. **标点恢复**
+-   - 每条句末必须有标点：疑问语气用「？」，祈使用「！」，长停顿/末条用「。」，其余用「，」。
+-   - 句内停顿 ≥ 0.32 s 补「，」；转折、举例、话题转换前补「，」或「。」。
+-   - `、` 结尾统一改成「，」，避免「、」孤零零挂在条尾。
+-
+-4. **版式**
+-   - 竖屏每行 12–16 字，横屏每行 16–22 字，最多 2 行。
+-   - 行内优先在标点、连接词、词边界断开；左右各留 8%，底部留 15%，淡入 120 ms（80–150 ms 区间内）。
+-   - 行宽同时用「可见字数」和「估算宽度」检查，英文/数字不会因半角窄而被误判。
+-
+-5. **阅读速度**
+-   - 硬上限 9 字/秒。超速时优先在合法断点拆条；拆完仍超速则标记 `speed_over`，不静默放行。
+-   - 若并入相邻条可以回到 9 字/秒内，则合并，避免出现「根据数据安全法，」这种为凑速度产生的碎条。
+-
+-6. **剪辑时间轴**
+-   - `remap_transcript_for_cut` 使用与 `editor.calculate_keep_segments` 相同的保留段逻辑。
+-   - 字符跨剪切点时按重叠部分裁剪，不再整字丢弃；每个字符最多映射一次。
+-   - `build_subtitle_plan` 一次生成 cues；SRT、预览、烧录用**同一份 cues**，不会各算一套时间。
+-
+----
+-
+-## 4. 术语表
+-
+-`subtitle_glossary.json`：
+-
+-- 188 个规范词条（195 个匹配面，含 7 个别名），6 类：
+-  - `tech` 51：总体国家安全观、生成式人工智能、大语言模型、数据安全、深度伪造、认知战、媒介素养…
+-  - `org` 55：字节跳动、腾讯、阿里巴巴、华为、OpenAI、Anthropic、纳斯达克、科创板…
+-  - `en` 44：AI、LLM、ASR、GPT-4o、IPO、GDP、5G、Wi-Fi、A/B 测试…
+-  - `product` 21：ChatGPT、DeepSeek、Claude、Sora、鸿蒙、抖音…
+-  - `metric` 10：国内生产总值、居民消费价格指数、采购经理指数…
+-  - `law` 7：数据安全法、网络安全法、个人信息保护法、反间谍法…
+-- 6 条正则：数字+单位、百分比、日期、「第 N」、英文词组/型号、英文缩写。
+-- 匹配规则：最长优先；英文按 ASCII 边界匹配（`AI` 不会误伤 `AIGC`）；ASR 常见错字作为别名保护（如「生成是人工智能」→「生成式人工智能」）。
+-- 术语只用于**断句保护**，不改写原文；显示文本仍以校对后的转录为准。
+-
+----
+-
+-## 5. 协作边界（与 A）
+-
+-| 归属 | 负责内容 | 文件/接口 |
+-| --- | --- | --- |
+-| B（本模块） | 文本、分行、标点、术语、cue 起止时间、剪辑时间轴、SRT 文本/时间 | `subtitle_segmentation.py` |
+-| A | 字体、字号、颜色、描边、阴影、位置、淡入动效、最终烧录 | `subtitle_style.py` |
+-
+-- 本模块输出 `layout_contract.json`，只包含安全区比例/像素、每行字数、最多行数、淡入时长、字段归属，不写字体和颜色。
+-- A 的 `build_ass` 直接消费 `plan.to_role_a_cues()` 的 `cue_id / start_ms / end_ms / text`；`text` 已按 ≤2 行切好，A 不需要再拆条。
+-- 本次验证用 A 的 `build_ass` 生成 ASS 做文本/时间比对，但**没有改动 A 的任何文件**，也没有把 A 的样式复制进本模块。
+-
+----
+-
+-## 6. 接入方式（不改变现有文件的前提下，三步替换）
+-
+-> 以下只是接入说明；本次交付没有改仓库文件。
+-
+-### 6.1 `output/local.py`
+-
+-把 `create_subtitle_segments` 的实现替换为模块入口（保留旧函数名，调用方不用改）：
+-
+-```python
+-from ..subtitle_segmentation import (
+-    SubtitlePolicy, Glossary, create_subtitle_segments as _semantic_segments,
+-    generate_srt as _semantic_srt,
+-)
+-
+-def create_subtitle_segments(chars, max_chars=None, max_duration=None):
+-    return _semantic_segments(
+-        chars,
+-        SubtitlePolicy.from_template("portrait", 720, 1280,
+-                                     template_path="videocut/template_defaults.json"),
+-        Glossary.default(),
+-    )
+-
+-def generate_srt(transcript, output_path, max_chars=None, max_duration=None):
+-    return _semantic_srt(transcript, output_path)
+-```
+-
+-`SubtitleCue` 保留了 `index / start / end / text` 字段，旧的 `SubtitleSegment` 消费方可以直接用；新增的 `lines / chars / cps` 不影响旧代码。
++1. **旧 `cut` 入口也走可读断句**
++   - `videocut/output/local.py` 的 `generate_srt` 默认调用 C；
++   - `videocut/commands/cut_cmd.py` 把成片宽高传进去，竖屏/横屏分别按
++     12–16 / 16–22 字每行处理；
++   - 需要旧「满 15 字 / 3 秒」行为时显式传 `readable=False`。
+ 
+-### 6.2 `commands/cut_cmd.py`
++2. **只有 `transcript.json` 时的独立入口**
++   - 新增 `videocut/readable.py`：
++     `transcript JSON → TranscriptResult → C 断句 → SRT + 校验报告`；
++   - 新增 `videocut subtitles` 命令：
+ 
+-`remap_transcript_for_cut` 保持原签名，返回 `TranscriptResult`；需要 EDL 时：
++     ```bash
++     python -m videocut.cli subtitles mapped_transcript.json \
++       --out readable.srt \
++       --report readable_report.json \
++       --width 720 --height 1280
++     ```
+ 
+-```python
+-from ..subtitle_segmentation import remap_transcript_for_cut, build_subtitle_plan, write_srt
++   - 不重新识别、不转码，剪辑后的 `mapped_transcript.json` 可直接传入。
+ 
+-cut_transcript = remap_transcript_for_cut(transcript, confirmed_tasks)
+-plan = build_subtitle_plan(transcript, confirmed_tasks, policy, glossary)
+-write_srt(plan, srt_path)
+-```
+-
+-`srt_path`、预览、烧录都从同一个 `plan.cues` 取文本和时间，避免「剪辑后 SRT 越走越偏」。
+-
+-### 6.3 `pipeline.py` 预览
+-
+-把：
+-
+-```python
+-from .output.local import create_subtitle_segments
+-segments = create_subtitle_segments(transcript.chars)
+-```
+-
+-改为：
++## 2. 可读字幕规则
+ 
+-```python
+-from .subtitle_segmentation import build_subtitle_plan, SubtitlePolicy, Glossary
+-plan = build_subtitle_plan(transcript, tasks, SubtitlePolicy.from_template(), Glossary.default())
+-segments = plan.cues
+-```
++| 规则 | 取值 |
++| --- | --- |
++| 按意思断句 | 标点、停顿、连接词、句末语气词共同打分 |
++| 标点 | 每条句末必须有；长停顿补逗号，转折/话题转换补句号 |
++| 术语 | 188 个规范词条 / 195 个匹配面，最长优先 |
++| 数字 | 数字+单位、百分比、日期、第 N 整体保护 |
++| 英文 | 缩写、型号、英文词组整体保护 |
++| 竖屏 | 每行 12–16 字，最多 2 行 |
++| 横屏 | 每行 16–22 字，最多 2 行 |
++| 阅读速度 | ≤9 字/秒 |
++| 同步 | 提前 50 ms、延后 100 ms，总预算 150 ms |
++
++样式（字体、字号、颜色、描边、位置、淡入）仍由 `subtitle_style.py` 负责；
++本模块只产出文本、分行和时间。
++
++## 3. 改动文件
++
++| 文件 | 改动 |
++| --- | --- |
++| `videocut/readable.py` | 新增：转录 JSON → 可读 SRT + 报告 |
++| `videocut/cli.py` | 新增 `subtitles` 命令 |
++| `videocut/output/local.py` | `generate_srt` 默认走 C，支持 `readable=False` 回退 |
++| `videocut/commands/cut_cmd.py` | 旧 cut 生成 SRT 时传入画幅宽高 |
++| `tests/test_readable_subtitles.py` | 新增 5 项回归测试 |
++| `docs/C_可读字幕.md` | 新增功能、接口、规则、验收说明 |
++| `docs/B主流程接口与运行方式.md` | 补 `subtitles` 命令和旧 cut 说明 |
++| `README.md` | 补独立转录转 SRT 的用法 |
+ 
+-### 6.4 A 的烧录
++主流程 `videocut/pipeline.py` 与 `videocut/team_adapters.py` 已经是 C 接入状态，
++本次不改动它们的契约。
+ 
+-```python
+-from videocut.subtitle_style import SubtitleCue as ACue, load_style, build_ass
++## 4. 验证
+ 
+-a_cues = [ACue(c["cue_id"], c["start_ms"], c["end_ms"], c["text"])
+-          for c in plan.to_role_a_cues()]
+-ass, checks = build_ass(a_cues, load_style(720, 1280),
+-                        protected_terms=glossary.surface_terms())
++```bash
++python -m pytest -q
+ ```
+ 
+----
+-
+-## 7. 三段原片与验收方法
+-
+-### 7.1 原片片段
+-
+-仓库内只有已烧录字幕的成片（`国家安全_成片.mp4`、`国家安全主题口播_成片.mp4`，均为 720×1280 / 30 fps）。本次从前者按句边界截取三段，作为「原片片段」：
+-
+-| 片段 | 入点–出点 | 模拟删除 | 剪后 | 内容 |
+-| --- | --- | --- | ---: | --- |
+-| A | 00:05.32–00:16.46 | 重复「以为」0.34 s；重复「其实」0.44 s | 10.36 s | 国家安全认知 |
+-| B | 00:17.62–00:28.98 | 重复「就会被」0.92 s | 10.44 s | AI 大模型与数据安全 |
+-| C | 00:30.06–00:45.80 | 语气词「那个」「对吧」；重复「就是」「就会」；共 2.86 s | 12.88 s | 深度伪造、网络诈骗、数据安全法 |
+-
+-转录使用 `faster-whisper small`（word timestamps），按词时长分配到字；人工校对同音字（如「生成是」→「生成式」），不改时间戳。旧版数据由 `create_subtitle_segments_legacy` 逐行复刻原算法；新版由 `build_subtitle_plan` 生成。
+-
+-> 如果提供未烧录的原始素材，模块无需改动；重新跑 ASR 后按同样流程即可。当前成片自带硬字幕，直接二次烧录会叠字，因此验收用 A 的 `build_ass` 做同源比对，而不是在成片上再烧一层。
+-
+-### 7.2 嘴型偏差
+-
+-- 对剪后视频跑 `ffmpeg silencedetect=noise=-35dB:d=0.10`，得到语音活动区间。
+-- 只对落在 VAD 语音边界 ±0.35 s 内的 cue 边界计算偏差；连续语音中间的 cue 没有「嘴型边界」可测，不计入。
+-- 实测边界数：A 4 个、B 2 个、C 3 个；最大偏差 A 0.162 s、B 0.013 s、C 0.053 s，均 ≤ 0.2 s。
+-- 构造预算：`lead_in 0.05 s + tail 0.10 s = 0.15 s`，即使 VAD 有 1–2 帧误差也留有余量。
++结果：**193 passed**（原 188 项 + 新增 5 项）。
+ 
+-### 7.3 SRT 与画面文本
++新增测试覆盖：
+ 
+-由于原片已有硬字幕，本次没有在成片上二次烧录；改为：
++- `transcript.json` → 竖屏可读 SRT；
++- 术语、数字+单位、英文缩写不跨条；
++- 每条句末有标点、每行 ≤16 字、最多 2 行；
++- 旧 `generate_srt` 默认 C，`readable=False` 可回退；
++- 横屏 22 字/行；
++- 非法 transcript 输入拒绝。
+ 
+-1. 用 A 的 `load_style` + `build_ass` 把同一份 `plan.to_role_a_cues()` 渲染成 ASS（A 的 `check_layout` 全部通过）。
+-2. 解析 SRT 与 ASS 的每一条事件，去掉 ASS 标签后逐条比对文本和起止时间。
+-3. 结果：A/B/C 各 3 条，共 9 条，文本全部一致；时间差 ≤5 ms（ASS 按 10 ms 取整）。
++## 5. 运行环境（不随代码上传）
+ 
+-这就是烧录链路实际消费的文本与时间，因此 SRT 与画面文本、时间同源一致。
++新机器首次运行：
+ 
+-### 7.4 自检
+-
+-`验收报告.json` 中 `acceptance` 为 14 项自检：
+-
+-- 旧版会切断「生成式人工智能」；
+-- 新版术语、数字+单位、英文缩写/型号、公司名跨条均为 0；
+-- 每条都有句末标点；
+-- 竖屏每行 ≤16 字、最多 2 行；
+-- 横屏每行 ≤22 字；
+-- 8.8 字/秒样本不超速；
+-- 11 字/秒压力样本会被明确标记（见下）；
+-- 剪辑点落在字中间时不丢字；
+-- remap 后时长等于保留段之和；
+-- SRT 条数与内容一致；
+-- 模板参数为竖屏 12–16、横屏 16–22、两行、8%、15%、120 ms；
+-- 空转录不崩溃。
+-
+-### 7.5 阅读速度压力样本
+-
+-- 8.8 字/秒、横屏 1280×720 样本：峰值 8.05–8.9 字/秒，0 条超速，`validation.ok = true`。
+-- 11 字/秒样本：2 条被标记 `speed_over`（峰值 9.3–10.1 字/秒）。11 字/秒本身超过「不快于 9 字/秒」的物理上限，靠断句无法变出时间；模块选择**如实标记**，由内容侧删句或重录，而不是静默超标。
+-- 三段正式原片峰值 5.3–5.5 字/秒，余量 3.5 字/秒以上。
+-
+----
+-
+-## 8. PRD 参数说明
+-
+-工作区内没有找到 PRD 原文/第 7 页文件，本次按任务消息中给出的第 7 页口径实现，并与仓库 `videocut/template_defaults.json` 对齐：
+-
+-| 参数 | 取值 | 来源 |
+-| --- | --- | --- |
+-| 竖屏每行 | 12–16 字 | 任务消息 + template `portrait` |
+-| 横屏每行 | 16–22 字 | 任务消息 + template `landscape` |
+-| 最多行数 | 2 | template `max_lines` |
+-| 左右安全区 | 各 8% | template `side_margin_ratio` |
+-| 底部安全区 | 15% | template `bottom_margin_ratio` |
+-| 淡入 | 120 ms（80–150 ms 内） | template `fade_in_ms` |
+-| 阅读速度 | ≤9 字/秒 | 任务消息 |
+-| 嘴型偏差 | ≤0.2 s | 任务消息 / 验收 |
+-
+-如果 PRD 第 7 页还有字号、强调色、章节角标等参数，属于 A 的样式范围，本模块不覆盖；A 仍以 `template_defaults.json` 为准。
+-
+----
+-
+-## 9. 运行
+-
+-```bash
+-# 1. 生成术语表
+-python subtitle_segmentation.py glossary --out subtitle_glossary.json
+-
+-# 2. 对带字符时间戳的转录断句（可带剪辑删除区间）
+-python subtitle_segmentation.py seg \
+-  --transcript-json transcript.json \
+-  --cuts cuts.json \
+-  --out out.srt \
+-  --report report.json \
+-  --layout layout.json \
+-  --orientation portrait
+-
+-# 3. 代码内调用
+-python -c "from subtitle_segmentation import *; ..."
++```powershell
++powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
+ ```
+ 
+-`transcript.json` 最小格式：
++脚本会创建 `venv_build`、安装 `pyproject.toml` 依赖，并把模型下载到
++`models/paraformer-zh/`。`venv_build/`、`models/`、`.videocut-work/`、
++`results/` 已在 `.gitignore` 中，不应提交。
+ 
+-```json
+-{
+-  "video_file": "input.mp4",
+-  "duration": 12.3,
+-  "chars": [
+-    {"char": "你", "start": 0.00, "end": 0.12},
+-    {"char": "好", "start": 0.12, "end": 0.26}
+-  ]
+-}
+-```
+-
+-`cuts.json`：
+-
+-```json
+-[[1.20, 1.55], [4.10, 4.32]]
+-```
++## 6. 不包含
+ 
+----
++- 不提交 API Key、模型权重、虚拟环境、运行结果。
++- 不改 A 的 `subtitle_style.py` 样式。
++- 不改视频时长、不重编码音频。
++- D 的动效和 E 的正式自检仍是独立模块，不在本次交付范围。
+ 
+-## 10. 已知限制
++## 7. 上传方式
+ 
+-1. **断句是规则 + DP，不是大模型语义理解**：对反讽、跨句指代、极长无标点口语，边界可能不如人工；术语和数字是硬保护，普通词组靠常用词表和停顿打分。
+-2. **标点恢复是启发式**：疑问/祈使靠句首句尾特征，不能保证 100% 语气判断；成片前建议快速过一遍 SRT。
+-3. **11 字/秒以上无法满足 9 字/秒**：这是物理约束，模块会标记 `speed_over`，需要内容侧删句/重录。
+-4. **横屏只用合成样本验证**：三段原片均为竖屏；横屏 16–22 字、1280×720 由自检覆盖，尚未用真实横屏原片做 VAD 对齐。
+-5. **「原片」为成片截段**：当前素材只有带硬字幕的成片；如果提供未烧录原片，重新跑 ASR 即可，模块无需改。
+-6. **ASR 时间戳精度**：faster-whisper small 的词级时间戳在 0.1 s 量级；本次用 VAD 复核，最大 0.162 s。若换 FunASR 或更大模型，建议重跑同一套验收。
++- 整个目录可直接上传到 GitHub；`venv_build/`、`models/`、`.videocut-work/`、
++  `results/`、`__pycache__/` 已被 `.gitignore` 排除。
++- 如果只想在现有 main 上打补丁，使用根目录的 `可读字幕功能.patch`：
+ 
+----
++  ```bash
++  git apply --check 可读字幕功能.patch
++  git apply 可读字幕功能.patch
++  python -m pytest -q
++  ```
+ 
+-## 11. 交接确认
++  补丁基线为 `36eb153`（main，2026-12-08 拉取）。
++- 目录内已带 `README.md`、`docs/C_可读字幕.md` 和使用示例，不需要额外生成文档。
+ 
+-- [x] 打开 `output/local.py` 的 `create_subtitle_segments`，定位「满 15 字硬切」逻辑，并复刻为 `create_subtitle_segments_legacy` 做对照。
+-- [x] 改成按意思断句，并补标点。
+-- [x] 用术语表与断句约束，避免专业词、公司名、数字、英文缩写跨条。
+-- [x] 复用 `remap_transcript_for_cut` 与 `generate_srt`，让预览、烧录、SRT 共用剪辑后的时间轴。
+-- [x] 控制单条字幕节奏：竖屏 12–16 字、横屏 16–22 字、最多两行、左右 8%、底部 15%、淡入 120 ms、阅读速度 ≤9 字/秒。
+-- [x] 三段原片新旧断句对照：词不跨条、标点恢复（三张 PNG）。
+-- [x] 剪后字幕和嘴型偏差 ≤0.2 s；SRT 与烧录文本/时间一致（`验收报告.json`）。
+-- [x] 不改变已有文件；新增代码为单文件 `subtitle_segmentation.py`。
+diff --git "a/docs/B\344\270\273\346\265\201\347\250\213\346\216\245\345\217\243\344\270\216\350\277\220\350\241\214\346\226\271\345\274\217.md" "b/docs/B\344\270\273\346\265\201\347\250\213\346\216\245\345\217\243\344\270\216\350\277\220\350\241\214\346\226\271\345\274\217.md"
+index 4108871..b1bb134 100644
+--- "a/docs/B\344\270\273\346\265\201\347\250\213\346\216\245\345\217\243\344\270\216\350\277\220\350\241\214\346\226\271\345\274\217.md"
++++ "b/docs/B\344\270\273\346\265\201\347\250\213\346\216\245\345\217\243\344\270\216\350\277\220\350\241\214\346\226\271\345\274\217.md"
+@@ -6,15 +6,17 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，
+ 
+ 当前提供供团队接入的试运行页面，用于验证 B 的任务接口；E 可以替换页面并接入正式的预览、下载和自检。A 的模板、静态排版和 C 的语义字幕已默认接入。D 提供显式联调适配器，因独立验收未通过而未默认启用；E 正式自检待接入。当前标记联调版本，不代表完整成片验收通过。
+ 
+-需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。新机器可创建 .venv 环境，再在该环境执行 python -m pip install -e .。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为。
++需要 Python 3.11、项目依赖和 FFmpeg / FFprobe；FFmpeg 包含 libass、libx264 和 AAC。新机器可先执行 `scripts/setup_runtime.ps1`，它会创建 `venv_build`、安装依赖并把模型下载到 `models/paraformer-zh/`。默认 FunASR 模型已缓存时直接从本地加载，新入口在模型未准备时提示复制离线模型到 `models/paraformer-zh/`。快剪不调用 init、License 校验或外部模型。进阶版通过本机页面保存模型配置后可分析转写内容。已有 cut 保持交互式兼容行为，但 `generate_srt` 默认已切到 C 的可读断句；需要旧行为时传 `readable=False`。
+ 
+ 源码命令入口（在仓库根目录执行）：
+ 
+     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --output-dir results
+     .\venv_build\Scripts\python.exe -m videocut.cli generate "原片.mp4" --trim-silence
+     .\venv_build\Scripts\python.exe -m videocut.cli serve
++    .\venv_build\Scripts\python.exe -m videocut.cli subtitles "mapped_transcript.json" --out readable.srt --report readable_report.json --width 720 --height 1280
+ 
+-新环境安装后可用 videocut generate 和 videocut serve。
++新环境安装后可用 videocut generate、videocut serve 和 videocut subtitles。`subtitles` 只做
++转录 JSON → 可读 SRT，不重新识别、不转码；断句规则见 [C 可读字幕](C_可读字幕.md)。
+ 
+ 自动删停顿仅取持续低音量的长停顿，排除识别文字相交区间。内部起始配置为 -45 dB、持续 1.8 秒、两端各保留 0.25 秒，是保守试验起点，不能替代真人样片验证。不会删除语气词、重复话语或调用 AI 建议。
+ 
+diff --git "a/docs/C_\345\217\257\350\257\273\345\255\227\345\271\225.md" "b/docs/C_\345\217\257\350\257\273\345\255\227\345\271\225.md"
+new file mode 100644
+index 0000000..48be995
+--- /dev/null
++++ "b/docs/C_\345\217\257\350\257\273\345\255\227\345\271\225.md"
+@@ -0,0 +1,99 @@
++# C · 可读字幕模块
++
++本模块把语音识别的字符级时间戳转成**按意思断句、带标点、术语不跨条**的 SRT，
++并保证单条字幕不超过两行、阅读速度不超过 9 字/秒。它只负责文字与时间，
++字体、颜色、描边、位置由 A 的 `subtitle_style.py` 负责。
++
++## 1. 入口
++
++### 1.1 主流程 / 网页
++
++`videocut generate` 与网页快剪、进阶版默认调用：
++
++```python
++from videocut.team_adapters import build_subtitles
++segments, report = build_subtitles(transcript, template, media)
++```
++
++返回的 `segments` 是 `SubtitleSegment`，`text` 已按 C 的行切好（`\n` 分隔）。
++主流程把同一份 `segments` 写 SRT、JSON，并交给 A 排版，避免三套时间轴。
++
++### 1.2 只有 transcript.json 时
++
++```bash
++python -m videocut.cli subtitles transcript.json \
++  --out readable.srt \
++  --report readable_report.json \
++  --width 720 --height 1280
++```
++
++也可以直接调用：
++
++```python
++from videocut.readable import transcript_from_json, render_readable_srt
++
++transcript = transcript_from_json("mapped_transcript.json")
++result = render_readable_srt(
++    transcript, "readable.srt",
++    width=720, height=1280,
++    report_path="readable_report.json",
++)
++```
++
++`mapped_transcript.json` 是剪辑后的时间轴，直接传入不会重复 remap。
++`report` 中包含 C 的 `validation` 和逐条 `cues`，与主流程的
++`subtitle_report.json` 同口径。
++
++### 1.3 旧 cut 命令
++
++`videocut cut` 仍保留旧交互，但 `output.local.generate_srt` 默认已切到 C：
++
++```python
++generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
++```
++
++需要旧「满 15 字 / 3 秒」行为时显式传 `readable=False`。
++
++## 2. 规则
++
++| 规则 | 取值 / 行为 |
++| --- | --- |
++| 竖屏每行 | 12–16 字，最多 2 行 |
++| 横屏每行 | 16–22 字，最多 2 行 |
++| 左右安全区 | 各 8% |
++| 底部安全区 | 15% |
++| 淡入 | 120 ms（A 的模板） |
++| 阅读速度 | ≤9 字/秒 |
++| 术语 | 188 个规范词条 / 195 个匹配面，最长优先 |
++| 数字 | 数字+单位、百分比、日期、第 N 整体保护 |
++| 英文 | 缩写、型号、英文词组整体保护 |
++| 标点 | 每条句末必须有；长停顿补逗号，转折/话题转换补句号 |
++| 同步 | 字音提前 50 ms 出现，延后 100 ms 消失，总预算 150 ms |
++
++## 3. 校验
++
++`validate_plan` 会检查：
++
++- 术语 / 公司名 / 数字+单位 / 英文缩写跨条；
++- 丢字、空条、时间轴重叠、超出原片时长；
++- 每行字数、最多行数；
++- 阅读速度；
++- 每条句末标点。
++
++主流程对丢字、术语拆分、时间轴错误是硬失败；阅读速度、行宽等待复核项
++会写入 `subtitle_report.json` 并给出 warning，不冒充质量验收通过。
++
++## 4. 测试
++
++```bash
++python -m pytest tests/test_readable_subtitles.py -q
++python -m pytest -q
++```
++
++新增测试覆盖：
++
++- transcript JSON → 竖屏可读 SRT；
++- 旧 `generate_srt` 默认使用 C，且可显式回退旧算法；
++- 横屏 22 字/行；
++- 数字、英文缩写、术语不跨条；
++- 非法 transcript 输入拒绝。
+diff --git a/scripts/download_model.py b/scripts/download_model.py
+new file mode 100644
+index 0000000..4e4c2ec
+--- /dev/null
++++ b/scripts/download_model.py
+@@ -0,0 +1,36 @@
++# -*- coding: utf-8 -*-
++"""下载 FunASR 的 paraformer-zh 到项目 models/paraformer-zh。
++
++供 scripts/setup_runtime.ps1 调用；也可单独运行：
++    venv_build\\Scripts\\python.exe scripts\\download_model.py
++"""
++
++from pathlib import Path
++import sys
++
++ROOT = Path(__file__).resolve().parent.parent
++TARGET = ROOT / "models" / "paraformer-zh"
++MODEL = "iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch"
++
++
++def main() -> int:
++    if (TARGET / "model.pt").is_file() and (TARGET / "config.yaml").is_file():
++        print(f"模型已存在，跳过下载：{TARGET}")
++        return 0
++    try:
++        from modelscope import snapshot_download
++    except Exception as exc:
++        print(f"缺少 modelscope，请先安装项目依赖：{exc}", file=sys.stderr)
++        return 1
++    TARGET.parent.mkdir(parents=True, exist_ok=True)
++    print(f"开始下载 {MODEL} -> {TARGET}（约 1 GB）")
++    snapshot_download(MODEL, local_dir=str(TARGET))
++    if not (TARGET / "model.pt").is_file():
++        print("下载后未找到 model.pt，请检查网络或手动复制模型。", file=sys.stderr)
++        return 1
++    print(f"模型已就绪：{TARGET}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/setup_runtime.ps1 b/scripts/setup_runtime.ps1
+new file mode 100644
+index 0000000..81dddaf
+--- /dev/null
++++ b/scripts/setup_runtime.ps1
+@@ -0,0 +1,40 @@
++﻿# 一键准备 Windows 运行环境：Python 3.11 venv + 项目依赖 + FunASR 模型
++# 用法：在仓库根目录右键“使用 PowerShell 运行”，或：
++#   powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
++
++$ErrorActionPreference = "Stop"
++$root = Split-Path -Parent $PSScriptRoot
++Set-Location $root
++
++if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
++    throw "未找到 py 启动器。请先安装 Python 3.11，并勾选 Add Python to PATH。"
++}
++& py -3.11 -c "import sys; print(sys.version)" | Out-Host
++if ($LASTEXITCODE -ne 0) {
++    throw "未找到 Python 3.11。请安装 Python 3.11（https://www.python.org/downloads/）。"
++}
++
++$venv = Join-Path $root "venv_build"
++if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) {
++    Write-Host "创建 venv_build ..."
++    & py -3.11 -m venv $venv
++    if ($LASTEXITCODE -ne 0) { throw "创建 venv_build 失败。" }
++}
++
++$python = Join-Path $venv "Scripts\python.exe"
++Write-Host "安装项目依赖（torch/funasr 体积较大，首次可能数分钟）..."
++& $python -m pip install --upgrade pip
++& $python -m pip install -e ".[dev]"
++if ($LASTEXITCODE -ne 0) {
++    Write-Host "默认 PyPI 源安装失败，尝试清华镜像 ..."
++    & $python -m pip install -e ".[dev]" -i https://pypi.tuna.tsinghua.edu.cn/simple
++}
++if ($LASTEXITCODE -ne 0) { throw "项目依赖安装失败。" }
++
++Write-Host "准备 FunASR 模型 ..."
++& $python (Join-Path $root "scripts\download_model.py")
++if ($LASTEXITCODE -ne 0) { throw "模型准备失败。" }
++
++Write-Host ""
++Write-Host "环境已就绪。双击 打开口播工具.bat 启动；命令行可用："
++Write-Host "  venv_build\Scripts\python.exe -m videocut.cli subtitles transcript.json --out readable.srt"
+diff --git a/tests/test_readable_subtitles.py b/tests/test_readable_subtitles.py
+new file mode 100644
+index 0000000..a995f32
+--- /dev/null
++++ b/tests/test_readable_subtitles.py
+@@ -0,0 +1,99 @@
++# -*- coding: utf-8 -*-
++"""C 可读字幕的独立入口 + 旧 cut 兼容入口回归测试。"""
++
++import json
++from pathlib import Path
++
++import pytest
++
++from videocut.output.local import generate_srt
++from videocut.readable import render_readable_srt, transcript_from_dict
++from videocut.transcribe import CharTimestamp, TranscriptResult
++
++
++def make_transcript(text: str, cps: float = 5.0) -> TranscriptResult:
++    step = 1.0 / cps
++    chars = []
++    now = 0.0
++    for char in text:
++        duration = 0.04 if char in "。！？，、；：" else step
++        chars.append(CharTimestamp(char, round(now, 3), round(now + duration, 3)))
++        now += duration
++        if char in "。！？":
++            now += 0.24
++    return TranscriptResult("source.mp4", text, round(now, 3), chars)
++
++
++def _srt_text(path: Path) -> str:
++    return Path(path).read_text(encoding="utf-8")
++
++
++def test_transcript_json_to_readable_srt(tmp_path):
++    text = "2025 年字节跳动和 OpenAI 的研发投入 120 亿元，占 GDP 的 3.5%，生成式人工智能也在用。"
++    source = make_transcript(text)
++    payload = transcript_from_dict({
++        "video_file": source.video_file,
++        "duration": source.duration,
++        "full_text": source.full_text,
++        "chars": [{"char": c.char, "start": c.start, "end": c.end} for c in source.chars],
++    })
++    out = tmp_path / "readable.srt"
++    report = tmp_path / "readable.json"
++    result = render_readable_srt(payload, out, width=720, height=1280, report_path=report)
++
++    assert result["cue_count"] > 0
++    assert result["validation"]["ok"] is True
++    assert all(count == 0 for count in result["validation"]["counts"].values())
++    assert "生成式人工智能" in _srt_text(out)
++    assert "120 亿元" in _srt_text(out)
++    assert "OpenAI" in _srt_text(out)
++    assert json.loads(report.read_text(encoding="utf-8"))["orientation"] == "portrait"
++    for block in _srt_text(out).strip().split("\n\n"):
++        lines = block.splitlines()
++        assert len(lines[2:]) <= 2
++        assert all(len(line) <= 16 for line in lines[2:])
++
++
++def test_legacy_generate_srt_uses_semantic_reader_by_default(tmp_path):
++    text = "现在最火的 AI 大模型也就是生成式人工智能它背后就涉及数据安全。"
++    source = make_transcript(text)
++    out = tmp_path / "legacy.srt"
++    generate_srt(source, str(out), width=720, height=1280)
++
++    content = _srt_text(out)
++    assert "生成式人工智能" in content
++    assert "，" in content or "。" in content
++    assert "生成\n式" not in content
++
++
++def test_legacy_opt_out_keeps_old_hard_cut_behavior(tmp_path):
++    text = "现在最火的 AI 大模型也就是生成式人工智能它背后就涉及数据安全。"
++    source = make_transcript(text)
++    out = tmp_path / "legacy-old.srt"
++    generate_srt(source, str(out), width=720, height=1280, readable=False)
++
++    first = _srt_text(out).strip().split("\n\n")[0].splitlines()
++    assert len(first[2]) <= 15
++
++
++def test_landscape_uses_landscape_line_budget(tmp_path):
++    text = "这是一段横屏视频的字幕测试内容，用来验证每行可以容纳更多汉字而不会超过两行。"
++    source = make_transcript(text)
++    out = tmp_path / "landscape.srt"
++    result = render_readable_srt(source, out, width=1280, height=720)
++
++    assert result["orientation"] == "landscape"
++    assert result["validation"]["ok"] is True
++    for block in _srt_text(out).strip().split("\n\n"):
++        lines = block.splitlines()[2:]
++        assert len(lines) <= 2
++        assert all(len(line) <= 22 for line in lines)
++
++
++def test_invalid_transcript_is_rejected():
++    with pytest.raises(ValueError):
++        transcript_from_dict({"chars": [{"char": "好", "start": 1, "end": 1}]})
++    with pytest.raises(ValueError):
++        transcript_from_dict({"chars": []})
++    with pytest.raises(ValueError):
++        transcript_from_dict({"chars": [{"char": "你", "start": 0, "end": 1}], "duration": 0})
+diff --git a/videocut/cli.py b/videocut/cli.py
+index 1bf3b05..0e8670a 100644
+--- a/videocut/cli.py
++++ b/videocut/cli.py
+@@ -79,6 +79,26 @@ def generate(video, output_dir, trim_silence, template, adapters, model_name, mo
+         raise click.ClickException(f"{exc.stage}失败：{exc}；详细日志：{exc.task_dir}") from exc
+ 
+ 
++@main.command()
++@click.argument("transcript_json", type=click.Path(exists=True, dir_okay=False))
++@click.option("--out", required=True, type=click.Path(dir_okay=False), help="输出 SRT 路径")
++@click.option("--report", default=None, type=click.Path(dir_okay=False), help="输出校验 JSON 路径")
++@click.option("--width", default=720, show_default=True, type=int)
++@click.option("--height", default=1280, show_default=True, type=int)
++def subtitles(transcript_json, out, report, width, height):
++    """把已有 transcript.json 转成易读 SRT（不重新识别、不转码）。"""
++    from .readable import render_readable_srt, transcript_from_json
++
++    payload = render_readable_srt(
++        transcript_from_json(transcript_json), out,
++        width=width, height=height, report_path=report,
++    )
++    console.print(f"[green]✓ 已生成 {payload['cue_count']} 条字幕: {payload['srt']}[/green]")
++    if not payload["validation"]["ok"]:
++        console.print("[yellow]字幕规则检查有待复核项，请查看报告。[/yellow]")
++        raise SystemExit(2)
++
++
+ @main.command()
+ @click.option("--port", default=8765, type=click.IntRange(0, 65535), show_default=True)
+ @click.option("--no-browser", is_flag=True)
+diff --git a/videocut/commands/cut_cmd.py b/videocut/commands/cut_cmd.py
+index 3491413..95f0e78 100644
+--- a/videocut/commands/cut_cmd.py
++++ b/videocut/commands/cut_cmd.py
+@@ -45,6 +45,17 @@ def remap_transcript_for_cut(transcript, tasks):
+     )
+ 
+ 
++def _media_size(video_path: str) -> tuple[int, int]:
++    """返回输出画幅，用于选择竖屏/横屏字幕策略；探测失败时按竖屏处理。"""
++    try:
++        from ..media import inspect_media
++
++        media = inspect_media(video_path)
++        return int(media["width"]), int(media["height"])
++    except Exception:
++        return 720, 1280
++
++
+ def run_cut(video: str, output: str = None, skip_ai: bool = False):
+     """
+     运行剪辑流程
+@@ -199,6 +210,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
+ 
+     # 字幕必须按剪辑后的时间轴生成，否则会越来越错位
+     cut_transcript = remap_transcript_for_cut(transcript, confirmed_tasks)
++    frame_width, frame_height = _media_size(cut_output)
+ 
+     # ==================== 输出处理 ====================
+     if output == "local":
+@@ -206,7 +218,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
+ 
+         # 生成字幕
+         srt_path = str(Path(cut_output).with_suffix(".srt"))
+-        generate_srt(cut_transcript, srt_path)
++        generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
+ 
+         # 询问是否烧录字幕
+         if Confirm.ask("是否将字幕烧录到视频中?", default=True):
+@@ -224,7 +236,7 @@ def run_cut(video: str, output: str = None, skip_ai: bool = False):
+ 
+         # 生成字幕（剪映可以导入）
+         srt_path = str(Path(cut_output).with_suffix(".srt"))
+-        generate_srt(cut_transcript, srt_path)
++        generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
+ 
+         # 推送到剪映
+         success = push_to_jianying(cut_output)
+diff --git a/videocut/output/local.py b/videocut/output/local.py
+index d927783..c93e0b4 100644
+--- a/videocut/output/local.py
++++ b/videocut/output/local.py
+@@ -112,25 +112,52 @@ def generate_srt(
+     transcript: TranscriptResult,
+     output_path: str,
+     max_chars: int = 15,
+-    max_duration: float = 3.0
++    max_duration: float = 3.0,
++    *,
++    width: int = 720,
++    height: int = 1280,
++    readable: bool = True,
+ ) -> str:
+     """
+-    生成 SRT 字幕文件
++    生成 SRT 字幕文件。
++
++    默认使用 C 的语义断句（readable=True）：按意思断句、补标点、术语/数字/
++    英文缩写不跨条，并按画幅控制每行字数与阅读速度。readable=False 保留旧的
++    「满 15 字 / 3 秒」行为，供兼容调用。
+ 
+     Args:
+         transcript: 转录结果
+         output_path: 输出路径
+-        max_chars: 每行最大字符数
+-        max_duration: 每行最大时长
++        max_chars: 旧算法每行最大字符数（readable=False 时生效）
++        max_duration: 旧算法每行最大时长（readable=False 时生效）
++        width: 输出画幅宽，用于竖屏/横屏策略
++        height: 输出画幅高
++        readable: 是否使用语义断句
+ 
+     Returns:
+         SRT 文件路径
+     """
+-    segments = create_subtitle_segments(
+-        transcript.chars,
+-        max_chars=max_chars,
+-        max_duration=max_duration
+-    )
++    if readable:
++        from ..subtitle_segmentation import (
++            Glossary,
++            SubtitlePolicy,
++            create_subtitle_segments as semantic_segments,
++        )
++
++        orientation = "portrait" if height >= width else "landscape"
++        policy = SubtitlePolicy.from_template(orientation, width, height)
++        cues = semantic_segments(transcript.chars, policy, Glossary.default())
++        segments = [
++            SubtitleSegment(cue.index, round(cue.start, 3), round(cue.end, 3),
++                            cue.display_text)
++            for cue in cues
++        ]
++    else:
++        segments = create_subtitle_segments(
++            transcript.chars,
++            max_chars=max_chars,
++            max_duration=max_duration,
++        )
+ 
+     srt_content = []
+     for seg in segments:
+@@ -263,8 +290,15 @@ def process_local_output(
+     srt_path = out_dir / f"{base_name}.srt"
+     final_video_path = out_dir / f"{base_name}_final{video_path.suffix}"
+ 
+-    # 生成 SRT
+-    generate_srt(transcript, str(srt_path))
++    # 生成 SRT（按成片画幅选择竖屏/横屏策略）
++    try:
++        from ..media import inspect_media
++
++        media = inspect_media(str(video_path))
++        frame_width, frame_height = int(media["width"]), int(media["height"])
++    except Exception:
++        frame_width, frame_height = 720, 1280
++    generate_srt(transcript, str(srt_path), width=frame_width, height=frame_height)
+ 
+     result = {
+         "srt": str(srt_path),
+diff --git a/videocut/readable.py b/videocut/readable.py
+new file mode 100644
+index 0000000..5385d95
+--- /dev/null
++++ b/videocut/readable.py
+@@ -0,0 +1,144 @@
++# -*- coding: utf-8 -*-
++"""把语音识别结果直接转成易读 SRT，不依赖视频重新转码。
++
++这个入口面向三类调用：
++
++1. 已经有 ``transcript.json``，只想补一份可读字幕；
++2. 旧 ``cut`` 流程仍在使用 ``output.local.generate_srt``；
++3. 网页/主流程之外的脚本化批处理。
++
++断句、标点、术语保护、每行字数、阅读速度都由
++``videocut.subtitle_segmentation``（C）负责；本模块只做
++「转录 JSON -> TranscriptResult -> SRT + 报告」的装配。
++"""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from typing import Any, Iterable, Mapping
++
++from .output.local import SubtitleSegment, format_srt_time
++from .subtitle_style import load_template
++from .team_adapters import build_subtitles
++from .transcribe import CharTimestamp, TranscriptResult
++
++
++def transcript_from_dict(data: Mapping[str, Any]) -> TranscriptResult:
++    """读取项目 ``transcript.json`` / ``mapped_transcript.json`` 的通用字段。"""
++    raw_chars = data.get("chars")
++    if not isinstance(raw_chars, list) or not raw_chars:
++        raise ValueError("transcript JSON 缺少非空 chars 数组。")
++    chars: list[CharTimestamp] = []
++    for position, item in enumerate(raw_chars):
++        if not isinstance(item, Mapping):
++            raise ValueError(f"chars[{position}] 不是对象。")
++        char = item.get("char", item.get("text"))
++        if not isinstance(char, str) or len(char) != 1:
++            raise ValueError(f"chars[{position}] 的 char 必须是单个字符。")
++        try:
++            start, end = float(item["start"]), float(item["end"])
++        except (KeyError, TypeError, ValueError) as exc:
++            raise ValueError(f"chars[{position}] 的 start/end 无效。") from exc
++        if start < 0 or end <= start:
++            raise ValueError(f"chars[{position}] 的时间范围无效。")
++        chars.append(CharTimestamp(char, round(start, 3), round(end, 3)))
++    full_text = data.get("full_text") or data.get("text") or "".join(c.char for c in chars)
++    duration = data.get("duration")
++    if duration is None:
++        duration = chars[-1].end
++    try:
++        duration = float(duration)
++    except (TypeError, ValueError) as exc:
++        raise ValueError("transcript JSON 的 duration 无效。") from exc
++    if duration <= 0:
++        raise ValueError("transcript JSON 的 duration 必须大于 0。")
++    return TranscriptResult(
++        video_file=str(data.get("video_file", "")),
++        full_text=str(full_text),
++        duration=round(duration, 3),
++        chars=chars,
++    )
++
++
++def transcript_from_json(path: str | Path) -> TranscriptResult:
++    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
++    if not isinstance(data, Mapping):
++        raise ValueError("transcript JSON 顶层必须是对象。")
++    return transcript_from_dict(data)
++
++
++def write_srt(segments: Iterable[SubtitleSegment], path: str | Path) -> str:
++    blocks = []
++    for segment in segments:
++        blocks.append(
++            f"{segment.index}\n"
++            f"{format_srt_time(segment.start)} --> {format_srt_time(segment.end)}\n"
++            f"{segment.text}\n"
++        )
++    Path(path).write_text("\n".join(blocks), encoding="utf-8")
++    return str(path)
++
++
++def render_readable_srt(
++    transcript: TranscriptResult,
++    output_path: str | Path,
++    *,
++    width: int = 720,
++    height: int = 1280,
++    template: Mapping[str, Any] | None = None,
++    report_path: str | Path | None = None,
++) -> dict[str, Any]:
++    """把转录结果渲染为可读 SRT，并返回 C 的校验/统计报告。
++
++    不读取视频、不转码、不改时间轴；调用方传入的 transcript 应已经是最终
++    时间轴（剪辑后的 ``mapped_transcript.json`` 也可以直接传入）。
++    """
++    if width <= 0 or height <= 0:
++        raise ValueError("width/height 必须为正数。")
++    template = dict(template or load_template())
++    segments, report = build_subtitles(transcript, template, {"width": int(width), "height": int(height)})
++    srt = write_srt(segments, output_path)
++    payload = {
++        "schema_version": 1,
++        "srt": srt,
++        "cue_count": len(segments),
++        "orientation": "portrait" if height >= width else "landscape",
++        "width": int(width),
++        "height": int(height),
++        "validation": report["validation"],
++        "stats": report["stats"],
++        "cues": report["cues"],
++    }
++    if report_path is not None:
++        Path(report_path).write_text(
++            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
++            encoding="utf-8",
++        )
++    return payload
++
++
++def main(argv: list[str] | None = None) -> int:
++    import argparse
++
++    parser = argparse.ArgumentParser(prog="videocut.readable", description="转录 JSON -> 易读 SRT")
++    parser.add_argument("transcript_json")
++    parser.add_argument("--out", required=True)
++    parser.add_argument("--report", default=None)
++    parser.add_argument("--width", type=int, default=720)
++    parser.add_argument("--height", type=int, default=1280)
++    args = parser.parse_args(argv)
++    payload = render_readable_srt(
++        transcript_from_json(args.transcript_json),
++        args.out,
++        width=args.width,
++        height=args.height,
++        report_path=args.report,
++    )
++    print(json.dumps({key: payload[key] for key in ("srt", "cue_count", "orientation")},
++                     ensure_ascii=False))
++    return 0 if payload["validation"]["ok"] else 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

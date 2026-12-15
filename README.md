@@ -9,11 +9,43 @@
 3. **基础动效**：字幕淡入、重点词强调、章节角标、横竖屏安全区，做成默认模板而非每次靠模型发挥。
 4. **交付闭环**：预览、下载 MP4 / SRT、每次跑完自动核验。
 
+## B 主流程当前可试用
+
+Windows 下准备好项目依赖、FFmpeg 和模型后，双击根目录的 **打开口播工具.bat**。网页接受 MP4 / MOV，可预览成片、保存 MP4 和 SRT。
+
+- **快剪**是默认模式。本地识别语音、添加字幕，保留全部发言。可以选择删除长停顿。识别直接读取本机 FunASR 模型。新电脑可将准备好的完整 `speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch` 模型目录复制为 `models/paraformer-zh/`，已有的默认模型缓存也可使用。
+- **进阶版**使用同一套本地识别和导出流程。首次进入时，选择服务商、填写模型与自己的 API Key，兼容服务另填地址，再点“测试并保存”。分析只发送片段编号和转写文字。默认生成重说、重复和冗余的删减建议，显示原话、原片时间和理由。勾选后点击“应用所选建议并导出”，也可在生成前开启“自动应用精简”。服务失败时点击“用快剪继续”，可复用已有转写。
+
+网页使用 `python -m videocut.cli serve` 启动。命令行 `python -m videocut.cli generate 原片.mp4` 默认快剪。进阶模式使用 `--mode advanced`，需要先在本机网页配置，选加 `--auto-apply` 执行自动精简。
+
+### 只有转录 JSON 时：直接生成可读 SRT
+
+```bash
+python -m videocut.cli subtitles mapped_transcript.json \
+  --out readable.srt \
+  --report readable_report.json \
+  --width 720 --height 1280
+```
+
+断句、标点、术语/数字/英文缩写保护、每行字数与 9 字/秒上限都由 C 模块负责，
+不重新识别、不转码。`--width/--height` 决定竖屏 12–16 字或横屏 16–22 字策略。
+详细规则见 [C 可读字幕](docs/C_可读字幕.md)。
+
+**当前为 A+B+C+D+E 集成试用版：** 快剪和进阶版默认使用 C 的语义断句、A 的模板与排版、D 的基础动效（支持横竖屏缩放/裁切）和 E 的六类自检，JSON、SRT、ASS 共用最终字幕与分行；旧 `cut` 的 `generate_srt` 也已默认切到 C（需要旧行为时传 `readable=False`）。默认启动无需填写适配器参数。自动检查通过不能代替字幕听辨、音画同步和视觉人工验收。Windows 便携包包含运行环境、FFmpeg 与本地模型，解压后双击启动；步骤见 [快剪试用步骤](docs/快剪试用步骤.md)，源码接口见 [B 主流程接口与运行方式](docs/B主流程接口与运行方式.md)，跨模块改动见 [跨模块改动确认清单](docs/跨模块改动确认清单_2026-12-14.md)。
+
 ## 环境与约定
 
 - Python 3.11 + FFmpeg（含 libass / libx264）；转写默认用本地 FunASR，离线、免费、自带逐字时间戳。
-- 用户不需要写提示词；AI 删段建议是可选项，可用 `--skip-ai` 跳过。
-- API 与模型在 `llm_profiles.json` 中按方案名配置，用 `vc.bat -p 方案名` 切换；Key 用 `vc.bat --set-key 方案名` 加密保存，不要写进仓库。
+- 新机器首次运行：
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
+  ```
+
+  脚本会创建 `venv_build`、安装 `pyproject.toml` 依赖，并把 `paraformer-zh` 下载到
+  `models/paraformer-zh/`（约 1 GB）。完成后双击 `打开口播工具.bat`。
+- 旧 `cut` 命令保留原有交互，`--skip-ai` 仅适用于该命令；`generate_srt` 默认已使用 C 的可读断句，需要旧「满 15 字 / 3 秒」行为时传 `readable=False`。
+- 旧命令的 API 与模型在 `llm_profiles.json` 中按方案名配置，用 `vc.bat -p 方案名` 切换；Key 用 `vc.bat --set-key 方案名` 加密保存，不要写进仓库。
 - 构建环境 `venv/`、`venv_build/`、`installer/`、`dist/`、`build/`，以及 `output/`、`results/`、演示视频和字幕产物均不入库。
 
 ---

@@ -284,14 +284,19 @@ def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Opti
 # 文本折行与宽度估算（几何自检用）
 # ---------------------------------------------------------------------------
 
+def _visible_len(text: str) -> int:
+    """与 A/C 统一的可见字数口径：不计空白字符，标点计一字。"""
+    return sum(1 for ch in text if not ch.isspace())
+
+
 def wrap_text(text: str, max_chars: int, keep_word: Optional[str] = None) -> List[str]:
-    """按每行最大字数贪心折行（含标点计数）。
+    """按每行最大可见字数贪心折行（含标点、不计空白，与 A/C 口径一致）。
 
     keep_word 给出时，该词作为不可分割整体参与折行：放不下就把整词挪到
     下一行开头，保证高亮标签不跨行（AC2 每条 ≤1 个高亮标签）。
     text 不应含分行符（调用方先按 \\N 拆开再逐行折）。
     """
-    if keep_word and 0 < len(keep_word) <= max_chars and keep_word in text:
+    if keep_word and 0 < _visible_len(keep_word) <= max_chars and keep_word in text:
         pos = text.find(keep_word)
         tokens = (list(text[:pos]) + [keep_word]
                   + list(text[pos + len(keep_word):]))
@@ -299,7 +304,7 @@ def wrap_text(text: str, max_chars: int, keep_word: Optional[str] = None) -> Lis
         tokens = list(text)
     lines, cur = [], ""
     for tk in tokens:
-        if cur and len(cur) + len(tk) > max_chars:
+        if cur and _visible_len(cur) + _visible_len(tk) > max_chars:
             lines.append(cur)
             cur = tk
         else:
@@ -386,7 +391,7 @@ def build_ass(
         hl_word = None
         if effects_on:
             cand = pick_highlight_word(text.replace("\\N", ""))
-            if cand and len(cand) <= max_chars and any(cand in ln for ln in c_lines):
+            if cand and _visible_len(cand) <= max_chars and any(cand in ln for ln in c_lines):
                 hl_word = cand  # 词跨 C 分行或本身超一行 -> 放弃高亮，绝不拆词
 
         final_lines: List[str] = []
@@ -608,8 +613,8 @@ def render(
     """
     if orientation not in ("auto", "portrait", "landscape"):
         raise InputError(f"orientation 必须是 auto/portrait/landscape，收到 {orientation!r}")
-    if fit not in ("off", "auto", "crop", "pad"):
-        raise InputError(f"fit 必须是 off/auto/crop/pad，收到 {fit!r}")
+    if fit not in ("off", "auto", "crop", "pad", "blurpad"):
+        raise InputError(f"fit 必须是 off/auto/crop/pad/blurpad，收到 {fit!r}")
     if not Path(video).exists():
         raise MediaError(f"视频文件不存在: {video}")
     tpl = load_template(template)
@@ -676,15 +681,42 @@ def ffprobe_size(video: str) -> Tuple[int, int]:
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(video)],
+             "-show_streams", "-of", "json", str(video)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
     except FileNotFoundError:
         return 0, 0
-    nums = re.findall(r"\d+", r.stdout)
-    if len(nums) >= 2:
-        return int(nums[0]), int(nums[1])
-    return 0, 0
+    if r.returncode != 0:
+        return 0, 0
+    try:
+        streams = json.loads(r.stdout).get("streams", [])
+    except ValueError:
+        return 0, 0
+    stream = next((s for s in streams if s.get("codec_type") == "video"
+                   and not s.get("disposition", {}).get("attached_pic")), None)
+    if not stream or not stream.get("width") or not stream.get("height"):
+        return 0, 0
+    w, h = int(stream["width"]), int(stream["height"])
+    rotation = float(stream.get("tags", {}).get("rotate", 0) or 0)
+    for entry in stream.get("side_data_list", []):
+        if "rotation" in entry:
+            rotation = float(entry["rotation"])
+    if round(rotation) % 180:
+        w, h = h, w
+    return w, h
+
+
+def _ffprobe_audio_codec(video: str) -> Optional[str]:
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(video)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError:
+        return None
+    codec = r.stdout.strip().splitlines()
+    return codec[0].strip().lower() if codec and codec[0].strip() else None
 
 
 def detect_orientation(video: str) -> str:
@@ -698,9 +730,10 @@ def detect_orientation(video: str) -> str:
 # 3b. 横竖屏缩放/裁切（分工说明新版 D：处理缩放、裁切，确保人物不被裁掉）
 # ---------------------------------------------------------------------------
 
-# 人物保守区（源画面归一化坐标 x0,y0,x1,y1）：中央 28% 宽 × 18%~45% 高，
-# 口播人像肩头的保守范围；裁切窗口必须完整容纳它，否则回退黑边模式。
-SUBJECT_BOX = (0.36, 0.18, 0.64, 0.45)
+# 人物保守区（源画面归一化坐标 x0,y0,x1,y1）：中央 38% 宽 × 14%~55% 高，
+# 覆盖近景口播人像的头顶、头发、双耳与双肩安全边距；裁切窗口必须完整容纳它，
+# 否则 auto 模式自动回退不裁切（pad），避免 16:9→9:16 切掉头发/耳朵/双肩。
+SUBJECT_BOX = (0.31, 0.14, 0.69, 0.55)
 
 
 def _even(n: float) -> int:
@@ -713,9 +746,10 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
     """计算缩放/裁切方案（纯几何，可单测）。
 
     mode：
-      crop —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
-      pad  —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
-      auto —— 保守区放得下用 crop，放不下自动回退 pad。
+      crop    —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
+      pad     —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
+      blurpad —— 等比缩到画幅内，背景铺满柔和模糊原画（人物必然不裁，观感优于纯黑边）；
+      auto    —— 保守区放得下用 crop，放不下自动回退 pad。
     返回 {"mode", "filter"(ffmpeg -vf), "crop"(x,y,w,h|None),
           "subject_box_px", "subject_kept"}。非法参数抛 InputError。
     """
@@ -723,8 +757,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
                     ("dst_w", dst_w), ("dst_h", dst_h)):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
             raise InputError(f"crop_plan: {name} 必须是正数，收到 {v!r}")
-    if mode not in ("crop", "pad", "auto"):
-        raise InputError(f"crop_plan: mode 必须是 crop/pad/auto，收到 {mode!r}")
+    if mode not in ("crop", "pad", "blurpad", "auto"):
+        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto，收到 {mode!r}")
 
     bx0, by0 = SUBJECT_BOX[0] * src_w, SUBJECT_BOX[1] * src_h
     bx1, by1 = SUBJECT_BOX[2] * src_w, SUBJECT_BOX[3] * src_h
@@ -739,11 +773,24 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
         return {"mode": "pad", "filter": vf, "crop": None,
                 "subject_box_px": box_px, "subject_kept": True}
 
+    def _blurpad() -> Dict:
+        vf = (
+            f"split=2[bg][fg];"
+            f"[bg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase,"
+            f"crop={dst_w}:{dst_h},boxblur=20:5[bgb];"
+            f"[fg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease[fgs];"
+            f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p"
+        )
+        return {"mode": "blurpad", "filter": vf, "crop": None,
+                "subject_box_px": box_px, "subject_kept": True}
+
     src_ar, dst_ar = src_w / src_h, dst_w / dst_h
     if abs(src_ar - dst_ar) < 1e-6:
         return {"mode": "scale",
                 "filter": f"scale={dst_w}:{dst_h},format=yuv420p",
                 "crop": None, "subject_box_px": box_px, "subject_kept": True}
+    if mode == "blurpad":
+        return _blurpad()
 
     if src_ar > dst_ar:  # 源更宽：裁宽保高，横向移动窗口
         cw, ch = min(_even(src_h * dst_ar), _even(src_w)), _even(src_h)
@@ -751,8 +798,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
         if cw < bx1 - bx0:
             kept = False
         else:
-            x = max(0, min(x, bx1 - cw))   # 左界：窗口右缘盖住 box 右边
-            x = min(x, src_w - cw, bx0)    # 右界：窗口左缘不越过 box 左边
+            x = max(x, bx1 - cw)           # 左界：窗口右缘盖住 box 右边
+            x = min(x, bx0)                # 右界：窗口左缘不越过 box 左边
             x = max(0, min(x, src_w - cw))
             kept = x <= bx0 and x + cw >= bx1
         y = 0
@@ -762,8 +809,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
         if ch < by1 - by0:
             kept = False
         else:
-            y = max(0, min(y, by1 - ch))
-            y = min(y, src_h - ch, by0)
+            y = max(y, by1 - ch)
+            y = min(y, by0)
             y = max(0, min(y, src_h - ch))
             kept = y <= by0 and y + ch >= by1
         x = 0
@@ -806,9 +853,13 @@ def fit_video(video: str, out_path: str,
         plan.update({"src_res": [src_w, src_h], "dst_res": [dst_w, dst_h],
                      "video": str(video), "skipped": True})
         return plan
+    audio_codec = _ffprobe_audio_codec(video)
+    audio_opts = (["-c:a", "copy"] if audio_codec in (None, "aac")
+                  else ["-c:a", "aac", "-b:a", "192k"])
     cmd = ["ffmpeg", "-y", "-i", str(video), "-vf", plan["filter"],
            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-           "-c:a", "copy", str(out)]
+           *audio_opts, "-metadata:s:v:0", "rotate=0",
+           "-movflags", "+faststart", str(out)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
@@ -1081,8 +1132,8 @@ def main() -> int:
     parser.add_argument("--template", help="模板配置 JSON 路径（缺省用内置默认）")
     parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"),
                         default="auto", help="按视频实际宽高自动判定方向（默认）")
-    parser.add_argument("--fit", choices=("off", "auto", "crop", "pad"), default="off",
-                        help="横竖屏互转：先缩放/裁切到目标画幅再烧字幕（auto 保证人物不被裁）")
+    parser.add_argument("--fit", choices=("off", "auto", "crop", "pad", "blurpad"), default="off",
+                        help="横竖屏互转：先缩放/裁切到目标画幅再烧字幕（auto 保证头肩不被裁，blurpad 模糊背景保完整画面）")
     parser.add_argument("--chapters", help="章节切换点 JSON 路径（缺省自动生成）")
     parser.add_argument("--out", default="effects_output", help="输出目录")
     args = parser.parse_args()
