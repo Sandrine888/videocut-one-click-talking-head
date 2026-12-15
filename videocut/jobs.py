@@ -26,15 +26,43 @@ class JobManager:
         self._jobs, self._active, self._closing = {}, None, False
         directory = self.root / "jobs"
         directory.mkdir(exist_ok=True)
+        pending = []
         for path in directory.glob("*.json"):
             try:
                 job = json.loads(path.read_text(encoding="utf-8"))
                 if job["status"] in {"queued", "running"}:
-                    job.update(status="failed", message="服务已重启，此前任务已中断，请重新生成。")
+                    options = job.get("options") or {}
+                    # Never replay an external service call after a crash.
+                    if (job.get("resume_version") == 1 and options.get("mode") == "quick"
+                            and job.get("task_id") == path.stem and len(path.stem) == 32
+                            and path.stem.isalnum() and Path(options.get("video", "")).is_file()
+                            and Path(options["output_dir"]).resolve() == (self.root / "results").resolve()):
+                        task_dir = self.root / "results" / path.stem
+                        done = task_dir / "result.json"
+                        if done.is_file():
+                            result = json.loads(done.read_text(encoding="utf-8"))
+                            job.update(status="completed", result=result, message="已恢复完成记录。")
+                        else:
+                            if task_dir.exists():
+                                if task_dir.resolve().parent != (self.root / "results").resolve():
+                                    raise ValueError("任务目录无效")
+                                task_dir.rename(task_dir.with_name(path.stem + ".interrupted." + uuid.uuid4().hex[:6]))
+                            job.update(status="queued", stage="等待", events=[], message="恢复本地任务，复用识别进度。")
+                            pending.append((job, GenerateOptions(**options)))
+                    else:
+                        job.update(status="failed", message="服务已重启，原片不可用或需手动重新提交。")
                     write_json(path, job)
                 self._jobs[job["task_id"]] = job
             except (OSError, ValueError, KeyError, TypeError):
                 continue
+
+        with self._lock:
+            for job, options in sorted(pending, key=lambda pair: pair[0]["created_at"]):
+                self._submit(job["task_id"], options)
+
+    def _submit(self, task_id, options):
+        self._active = self._active or task_id
+        self._pool.submit(self._run, task_id, options)
 
     def _save(self, job):
         write_json(self.root / "jobs" / (job["task_id"] + ".json"), job)
@@ -46,25 +74,30 @@ class JobManager:
             # Return a detached snapshot; workers must not mutate HTTP responses.
             return json.loads(json.dumps(self._jobs[task_id], ensure_ascii=False))
 
-    def start(self, options, *, request_key=None):
+    def start(self, options, *, request_key=None, enqueue=False):
         with self._lock:
             if self._closing:
                 raise BusyError("工具正在退出，请重新启动后生成。")
             if self._active:
-                active = self._jobs[self._active]
-                if request_key and active.get("request_key") == request_key:
-                    return self.snapshot(self._active)
-                raise BusyError("已有视频正在处理，请等当前任务完成。")
+                for active in self._jobs.values():
+                    if (request_key and active.get("request_key") == request_key
+                            and active["status"] in ("queued", "running")):
+                        return self.snapshot(active["task_id"])
+                if not enqueue:
+                    raise BusyError("已有视频正在处理，请等当前任务完成。")
             task_id = uuid.uuid4().hex
             job = dict(task_id=task_id, status="queued", stage="等待",
                        message="已开始准备生成。", request_key=request_key,
                        created_at=time.time(), options=asdict(options), events=[])
-            self._jobs[task_id], self._active = job, task_id
+            job["resume_version"] = 1
             self._save(job)
-            self._pool.submit(self._run, task_id, options)
+            self._jobs[task_id] = job
+            self._submit(task_id, options)
             return self.snapshot(task_id)
 
     def _run(self, task_id, options):
+        with self._lock:
+            self._active = task_id
         def progress(event):
             with self._lock:
                 job = self._jobs[task_id]
@@ -85,7 +118,8 @@ class JobManager:
         finally:
             with self._lock:
                 self._save(self._jobs[task_id])
-                self._active = None
+                self._active = next((j["task_id"] for j in self._jobs.values()
+                                     if j["status"] in ("queued", "running")), None)
 
     def close(self):
         self._pool.shutdown(wait=True)
@@ -123,6 +157,13 @@ class JobManager:
                 options = job.get("options") or {}
                 task_dir = Path(result["task_dir"]) if result.get("task_dir") else (results_root / job["task_id"])
                 source_path = (result.get("input_media") or {}).get("path") or options.get("video") or ""
+                name = Path(source_path).name if source_path else ""
+                try:
+                    meta = Path(source_path).parent / "media.json"
+                    if meta.resolve().is_relative_to(self.root / "imports"):
+                        name = json.loads(meta.read_text(encoding="utf8"))["name"]
+                except (OSError, KeyError, ValueError):
+                    pass
                 rows.append(dict(
                     task_id=job["task_id"],
                     status=job["status"],
@@ -133,7 +174,7 @@ class JobManager:
                     preset=result.get("preset") or options.get("preset") or "default",
                     quality_status=result.get("quality_status"),
                     created_at=job.get("created_at", 0),
-                    video_name=Path(source_path).name if source_path else "",
+                    video_name=name,
                     disk_bytes=self._dir_size(task_dir) if task_dir.exists() else 0,
                 ))
             rows.sort(key=lambda item: item["created_at"], reverse=True)

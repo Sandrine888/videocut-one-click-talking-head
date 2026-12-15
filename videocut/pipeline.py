@@ -116,6 +116,10 @@ class GenerateOptions:
     preset: Optional[str] = None
     local_review: bool = False
     audio_mode: Optional[str] = None
+    punctuation: bool = False
+    speakers: bool = False
+    music: bool = False
+    chapters: str = ""
 
 
 @dataclass
@@ -261,6 +265,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         deleted, effective_video = [], media["path"]
         suggestions, chosen = [], []
         effective_media = dict(media)
+        punctuation_report = None
         from .quality import video_plan, prepare_for_edit
         source_plan = video_plan(media)
         fit_plan, fit_report = None, None
@@ -278,6 +283,15 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             )
             deleted = list(prev_result.get("deletions") or [])
             fit_plan = prev_result.get("fit")
+            saved_source = prev_result.get("clean_source")
+            if saved_source and Path(saved_source).is_file() and (
+                    Path(saved_source).resolve() == Path(media["path"]).resolve() or
+                    Path(saved_source).resolve().is_relative_to(task_dir.parent)):
+                effective_video = saved_source
+                effective_media = inspect_media(effective_video)
+            elif deleted or (fit_plan and not fit_plan.get("skipped")):
+                if not any((prev_dir / n).is_file() for n in ("trimmed.mp4", "fitted.mp4")):
+                    raise ValueError("上次剪辑素材已清理，请重新生成。")
             if fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
                 effective_video = str(prev_dir / "fitted.mp4")
                 effective_media = inspect_media(effective_video)
@@ -389,7 +403,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             subtitle_report = None
         else:
             from .team_adapters import build_subtitles
-            segments, c_report = build_subtitles(transcript, template, effective_media)
+            caption_input = transcript
+            if options.punctuation:
+                try:
+                    from .speech_tools import punctuate
+                    caption_input, punctuation_report = punctuate(transcript)
+                except Exception as exc:
+                    warnings.append(f"标点模型不可用，已使用规则标点。{exc}")
+            segments, c_report = build_subtitles(caption_input, template, effective_media)
             subtitle_report = task_dir / "subtitle_report.json"
             write_json(subtitle_report, c_report)
             hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
@@ -421,6 +442,11 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                         "详情见 text_review.json；未自动改字或删音频。")
         srt_path = task_dir / "subtitles.srt"
         write_srt(segments, srt_path)
+        speaker_file = None
+        if options.speakers:
+            from .studio import speaker_cues
+            speaker_file = task_dir / "speakers.srt"
+            write_srt(speaker_cues(effective_video, segments), speaker_file)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
         emit("字幕", "completed", f"字幕已生成，共 {len(segments)} 条。")
 
@@ -453,10 +479,16 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if faces["status"] in {"missing_opencv", "missing_model", "detector_failed", "decode_failed"}:
             warnings.append("人脸检测不可用，已沿用保守构图和原字幕位置。")
         audio_options = {"audio_mode": options.audio_mode} if options.audio_mode else {}
+        if options.music:
+            audio_options["music"] = True
+        if options.chapters.strip():
+            from .studio import cards
+            asset = cards(asset, options.chapters, transcript.duration, task_dir)
         rendered = render_video(effective_video, asset, final_path, **audio_options)
         processing = rendered if isinstance(rendered, dict) else {}
         processing["source_plan"] = source_plan
         processing["faces"] = faces
+        processing["punctuation"] = punctuation_report
         write_json(task_dir / "processing.json", processing)
         output_media = inspect_media(final_path)
         tolerance = max(1.0 / effective_media["fps"] if effective_media["fps"] else 0.05, 0.05)
@@ -481,6 +513,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
                       subtitle_report=str(subtitle_report) if subtitle_report else None,
                       text_review=str(text_review_path),
+                      speakers=str(speaker_file) if speaker_file else None,
+                      clean_source=str(effective_video if Path(effective_video).name != "prepared.mkv" else media["path"]),
                       fit=fit_plan,
                       fit_report=str(fit_report) if fit_report else None,
                       effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,

@@ -81,6 +81,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                 elif path == "/api/advanced/settings":
                     from .advanced import public_settings
                     self.json(public_settings())
+                elif path == "/api/features":
+                    from .speech_tools import available
+                    status = root / "update.json"
+                    update = json.loads(status.read_text(encoding="utf8")) if status.is_file() else {}
+                    self.json({**available(), **update})
                 elif path == "/api/presets":
                     self.json({"presets": list_presets()})
                 elif path == "/api/jobs":
@@ -92,18 +97,20 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         check_tools()
                     except Exception as exc:
                         issues.append(str(exc))
-                    if importlib.util.find_spec("funasr") is None:
+                    from .speech_tools import available
+                    lite = available()["lite"]
+                    if not lite and importlib.util.find_spec("funasr") is None:
                         issues.append("当前 Python 环境缺少 FunASR，请使用已配置的识别环境。")
                     if manager.adapters.effect_builder and importlib.util.find_spec("pysubs2") is None:
                         issues.append("当前 Python 环境缺少 pysubs2，无法运行动效模块，请安装项目依赖或重新解压完整试用包。")
                     from .transcribe import resolve_model_name
-                    if not Path(resolve_model_name("paraformer-zh")).is_dir():
+                    if not lite and not Path(resolve_model_name("paraformer-zh")).is_dir():
                         issues.append("缺少本地模型。请把完整识别模型复制到工具目录下的 models/paraformer-zh，再刷新页面。")
                     self.json(dict(ready=not issues, issues=issues, max_upload_bytes=MAX_UPLOAD,
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|source_video|srt|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -170,6 +177,20 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError("请求过长。")
                     self.rfile.read(length)
                     self.json(manager.cleanup_storage())
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/(correct|draft)", path):
+                    if length > 1024:
+                        raise ValueError("请求过大。")
+                    self.rfile.read(length)
+                    job = manager.snapshot(match[1])
+                    if job["status"] != "completed":
+                        raise ValueError("请先完成出片。")
+                    from .review_tools import export_draft, corrections
+                    result = job["result"]
+                    if match[2] == "draft":
+                        self.json(export_draft(result, root))
+                    else:
+                        rows = json.loads(Path(result["subtitles"]).read_text(encoding="utf8"))
+                        self.json(dict(suggestions=corrections(rows)))
                 elif path == "/api/shutdown":
                     if length > 65536:
                         raise ValueError("请求过长。")
@@ -189,6 +210,22 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if type(trim) is not bool:
                         raise ValueError("自动删停顿的选项无效。")
                     mode = data.get('mode', 'quick')
+                    music = data.get("music", False)
+                    speakers = data.get("speakers", False)
+                    chapters = data.get("chapters", "")
+                    if (type(music) is not bool or type(speakers) is not bool or
+                            not isinstance(chapters, str) or len(chapters)>4096):
+                        raise ValueError("音轨或章节设置无效。")
+                    enqueue = data.get("enqueue", False)
+                    punctuation = data.get("punctuation", False)
+                    from .speech_tools import available
+                    model = data.get("asr", "sensevoice" if available()["lite"] else "paraformer-zh")
+                    if (type(enqueue) is not bool or type(punctuation) is not bool
+                            or model not in ("paraformer-zh", "sensevoice")):
+                        raise ValueError("无效的识别或排队设置。")
+                    if model == "sensevoice":
+                        if not available()["sensevoice"]:
+                            raise ValueError("未安装 SenseVoice。")
                     auto = data.get('auto_apply', False)
                     review = data.get('review_task')
                     ids = data.get('selected_ids', [])
@@ -232,9 +269,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               target_orientation=target_orientation, fit_mode=fit_mode,
                                               hotword=hotword, reburn_task=reburn_task, audio_mode=audio_mode,
                                               edited_subtitles=edited_subtitles,
+                                              music=music, speakers=speakers, chapters=chapters,
+                                              model_name=model, punctuation=punctuation,
                                               preset=preset, local_review=local_review)
                     req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}"
-                    self.json(manager.start(options, request_key=f"{import_id}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
+                    self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):
