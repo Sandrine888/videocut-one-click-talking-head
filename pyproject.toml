@@ -67,7 +67,7 @@ where = ["."]
 include = ["videocut*"]
 
 [tool.setuptools.package-data]
-videocut = ["webui/*.html", "template_defaults.json"]
+videocut = ["webui/*.html", "template_defaults.json", "presets/*.json", "presets/fonts/*.otf", "presets/fonts/OFL.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
