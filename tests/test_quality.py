@@ -81,6 +81,17 @@ def test_silent_track_and_audio_opt_out(tmp_path, monkeypatch):
     assert quality.audio_plan("never opened")["filters"] == []
 
 
+@ffmpeg
+def test_loudnorm_does_not_extend_fractional_aac_tail(tmp_path):
+    src, sub, out = source(tmp_path)
+    short = tmp_path / "partial.mp4"
+    run_process([tool("ffmpeg"), "-v", "error", "-i", src, "-t", "3.014",
+                 "-af", "volume=5", "-ar", "16000", "-c:a", "aac", "-c:v", "libx264", short])
+    result = render_video(short, sub, out, audio_mode="normalize")
+    assert result["audio"]["status"] == "normalize"
+    assert abs(inspect_media(short)["duration"] - inspect_media(out)["duration"]) < .025
+
+
 def test_tracking_clamps_and_falls_back():
     face = (.17, .2, .31, .6)
     frames = [[face], [face], [], [(.22, .2, .36, .6)]]

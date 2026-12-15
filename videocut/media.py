@@ -101,7 +101,11 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None):
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
                      ["-c:a", "aac", "-b:a", "192k", "-t", str(input_media["duration"])])
     if audio["filters"]:
-        audio_options = ["-af", ",".join(audio["filters"]), "-ar", "48000", "-c:a", "aac", "-b:a", "192k"]
+        # Dynamic loudnorm can pad its last block to 100 ms. Bound audio only,
+        # leaving video frames and the existing duration check untouched.
+        audio["filters"].append(f"atrim=end={input_media['duration']:.9f}")
+        audio_options = ["-af", ",".join(audio["filters"]), "-ar", "48000",
+                         "-c:a", "aac", "-b:a", "192k"]
     run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
         "-map", "0:V:0", "-map", "0:a:0", "-vf", filter_arg,
