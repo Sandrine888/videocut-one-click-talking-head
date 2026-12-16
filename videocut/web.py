@@ -205,7 +205,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if path == "/api/queue":
                         manager.pause_queue(data.get("paused"))
                     else:
-                        manager.cancel_waiting(match[1])
+                        manager.cancel_running(match[1])
                     self.json(dict(paused=manager.paused))
                 elif path == "/api/storage/cleanup":
                     if length > 65536:

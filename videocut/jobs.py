@@ -25,6 +25,7 @@ class JobManager:
         self._queue = threading.Condition(self._lock)
         self._paused = False
         self._executing = None
+        self._cancel_events = {}
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="videocut")
         self._jobs, self._active, self._closing = {}, None, False
         directory = self.root / "jobs"
@@ -119,6 +120,20 @@ class JobManager:
             self._save(job)
             self._queue.notify_all()
 
+    def cancel_running(self, task_id):
+        from .media import JobCancelled
+        with self._queue:
+            job = self._jobs[task_id]
+            if job["status"] == "queued" and task_id != self._executing:
+                self.cancel_waiting(task_id)
+                return
+            if task_id != self._executing or job["status"] not in {"queued", "running"}:
+                raise BusyError("该任务已经结束。")
+            event = self._cancel_events[task_id]
+            job["message"] = "正在终止任务…"
+            self._save(job)
+            event.set()
+
     def _run(self, task_id, options):
         with self._queue:
             self._queue.wait_for(lambda: not self._paused or
@@ -129,26 +144,38 @@ class JobManager:
                 return
             self._active = task_id
             self._executing = task_id
+            cancel_event = threading.Event()
+            self._cancel_events[task_id] = cancel_event
 
         def progress(event):
+            from .media import JobCancelled
+            if cancel_event.is_set():
+                raise JobCancelled("用户已终止任务。")
             with self._lock:
                 job = self._jobs[task_id]
                 job.update(status="running", stage=event["stage"], message=event["message"])
                 job["events"].append(event)
                 self._save(job)
+        from .media import JobCancelled, set_cancel_event
+        set_cancel_event(cancel_event)
         try:
             result = self.runner(options, adapters=self.adapters, on_event=progress, task_id=task_id)
             with self._lock:
                 job = self._jobs[task_id]
-                job.update(status="completed", result=result, message="生成已结束，请预览并查看检查状态。")
+                if cancel_event.is_set():
+                    job.update(status="cancelled", message="用户已终止任务。")
+                else:
+                    job.update(status="completed", result=result, message="生成已结束，请预览并查看检查状态。")
         except Exception as exc:
             with self._lock:
                 job = self._jobs[task_id]
-                job.update(status="failed", message=str(exc),
+                job.update(status="cancelled" if cancel_event.is_set() or isinstance(exc, JobCancelled) else "failed", message=str(exc),
                            stage=getattr(exc, "stage", job["stage"]),
                            task_dir=getattr(exc, "task_dir", None))
         finally:
+            set_cancel_event(None)
             with self._lock:
+                self._cancel_events.pop(task_id, None)
                 self._save(self._jobs[task_id])
                 self._advance()
 

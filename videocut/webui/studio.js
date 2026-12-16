@@ -620,7 +620,9 @@ function renderJobs() {
           ? button("open", "circle-play", "校对与导出")
           : wait
             ? button("cancel", "x", "移出队列")
-            : button("details", "eye", "查看任务");
+            : j.status === "running"
+              ? button("cancel", "square", "终止当前任务")
+              : button("details", "eye", "查看任务");
         const secondary = ok
           ? '<a class="icon" download="' +
             esc(j.video_name) +
@@ -720,6 +722,7 @@ $("queue-list").onclick = $("recent").onclick = async (e) => {
     return;
   }
   if (e.target.closest("[data-act=cancel]")) {
+    if (!confirm("终止这条任务？已经完成的其他任务不受影响。")) return;
     try {
       await post("/api/jobs/" + id + "/cancel", {});
       await refresh();

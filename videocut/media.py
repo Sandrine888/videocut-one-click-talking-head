@@ -7,21 +7,60 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
+import time
 
 
 class MediaError(RuntimeError):
     pass
 
 
+class JobCancelled(RuntimeError):
+    """The user stopped a running local task."""
+
+
+_worker = threading.local()
+
+
+def set_cancel_event(event):
+    _worker.cancel_event = event
+
+
 def run_process(args, *, timeout=3600, cwd=None):
-    result = subprocess.run(
-        [str(a) for a in args], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    if result.returncode:
-        raise MediaError(result.stderr[-4000:] or f"程序退出码 {result.returncode}")
-    return result
+    cancel = getattr(_worker, "cancel_event", None)
+    if cancel and cancel.is_set():
+        raise JobCancelled("用户已终止任务。")
+    kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                  text=True, encoding="utf-8", errors="replace", cwd=cwd,
+                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    with subprocess.Popen([str(a) for a in args], **kwargs) as process:
+        done = threading.Event()
+        holder = {}
+        def collect():
+            try:
+                holder["out"] = process.communicate()
+            except BaseException as exc:
+                holder["error"] = exc
+            finally:
+                done.set()
+        waiter = threading.Thread(target=collect, daemon=True)
+        waiter.start()
+        started = time.monotonic()
+        while not done.wait(0.15):
+            if (cancel and cancel.is_set()) or time.monotonic() - started >= timeout:
+                process.kill()
+                done.wait(5)
+                if cancel and cancel.is_set():
+                    raise JobCancelled("用户已终止任务。")
+                raise subprocess.TimeoutExpired(args, timeout)
+        if "error" in holder:
+            raise holder["error"]
+        stdout, stderr = holder["out"]
+        if cancel and cancel.is_set():
+            raise JobCancelled("用户已终止任务。")
+        if process.returncode:
+            raise MediaError(stderr[-4000:] or f"程序退出码 {process.returncode}")
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def tool(name):
