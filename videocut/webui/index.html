@@ -13,17 +13,18 @@
   <body class="A">
     <nav id="app-nav" aria-label="主导航">
           <div class="logo"></div>
-          <button data-nav="home" aria-current="page">工作台</button
-          ><button data-nav="refine" data-i="captions">字幕精修</button
-          ><button data-nav="queue" data-i="layers">
+          <button data-nav="home" data-i="house" aria-current="page" title="导入视频、配置出片参数并开始生成">工作台</button
+          ><button data-nav="refine" data-i="captions" title="逐句校对字幕、微调时间、换模板并导出成片">字幕精修</button
+          ><button data-nav="queue" data-i="layers" title="查看与管理正在处理和排队中的批量任务">
             批量任务 <span id="nactive"></span></button
-          ><button data-nav="history">历史记录</button>
+          ><button data-nav="history" data-i="history" title="查看已完成或失败的历史成片与缓存清理">历史记录</button>
           <div class="grow"></div>
-          <span class="safe" data-i="shield-check">本机处理</span
+          <span class="safe" data-i="shield-check" title="所有识别与剪辑均在本机完成，不上传原视频">本机处理</span
           ><button
             class="icon"
             data-dialog="help"
             data-i="circle-help"
+            title="使用说明与安全退出"
             aria-label="帮助与退出"
           ></button>
         </nav>
@@ -184,11 +185,14 @@
         
         <div class="desk">
           <div class="row top">
-            <h1 id="queue-title">批量工作台</h1>
+            <div class="page-head">
+              <h1 id="queue-title">批量工作台</h1>
+              <p id="queue-desc">查看当前队列进度、暂停或继续批量任务，随时打开成片精修。</p>
+            </div>
             <div class="grow"></div>
-            <button class="primary" data-nav="add" data-i="plus">添加视频</button><button id="cleanup" hidden class="soft" data-i="hard-drive">
+            <button class="primary" data-nav="add" data-i="plus" title="回到工作台导入新视频">添加视频</button><button id="cleanup" hidden class="soft" data-i="hard-drive" title="清理无任务引用的导入副本与遗留缓存">
               清理缓存</button
-            ><button id="open-settings" class="soft" data-i="settings-2">
+            ><button id="open-settings" class="soft" data-i="settings-2" title="调整识别、字幕、音频与章节设置">
               出片设置
             </button>
           </div>
@@ -251,11 +255,12 @@
         </section>
       </section>
       <section id="editor" hidden>
-        <header>
+        <header class="editor-bar">
           <button
             class="icon"
             id="back"
             data-i="arrow-left"
+            title="返回上一页"
             aria-label="返回"
           ></button>
           <b id="project"></b><span class="saved" id="saved"></span>
@@ -264,10 +269,11 @@
             data-dialog="report"
             class="icon"
             data-i="list-checks"
+            title="查看质量检查报告"
             aria-label="查看质量检查"
           ></button>
-          <button class="soft" id="save" data-i="save">保存草稿</button
-          ><button class="primary" data-dialog="export" data-i="download">
+          <button class="soft" id="save" data-i="save" title="暂存当前修改到本机浏览器">保存草稿</button
+          ><button class="primary" data-dialog="export" data-i="download" title="重新烧录并导出 MP4、字幕或剪映草稿">
             导出成片
           </button>
         </header>

@@ -52,7 +52,13 @@ function notice(text) {
   clearTimeout(toastTimer);
   box.hidden = false;
   box.textContent = text;
-  toastTimer = setTimeout(() => (box.hidden = true), 4800);
+  box.classList.remove("pop");
+  void box.offsetWidth;
+  box.classList.add("pop");
+  toastTimer = setTimeout(() => {
+    box.hidden = true;
+    box.classList.remove("pop");
+  }, 4800);
 }
 function errorText(error) {
   const dlg = document.querySelector("dialog[open]");
@@ -127,7 +133,8 @@ for (const b of all("[data-nav]"))
   };
 for (const b of all(".toggle"))
   b.onclick = () => {
-    checked(b.id, !on(b.id));
+    const next = !on(b.id);
+    checked(b.id, next);
     if (b.id === "audio")
       $("audio-mode").value = on("audio") ? "normalize" : "original";
     if (b.closest("#editor")) {
@@ -135,6 +142,8 @@ for (const b of all(".toggle"))
       if (!on("normalize")) checked("denoise", false);
       changed(false);
     } else updateControls();
+    const label = b.getAttribute("aria-label");
+    if (label) notice((next ? "已开启" : "已关闭") + label);
   };
 
 function go(page, keep = false) {
@@ -507,6 +516,9 @@ function renderJobs() {
     '<p class="empty">还没有剪辑记录。生成后可在这里继续校对和导出。</p>';
   if (!["queue", "history"].includes(state.page)) return;
   $("queue-title").textContent = history ? "历史记录" : "批量工作台";
+  $("queue-desc").textContent = history
+    ? "浏览已生成的历史成片，重新进入精修、下载或清理无用缓存。"
+    : "查看当前队列进度、暂停或继续批量任务，随时打开成片精修。";
   const lead = rows[0];
   $("process").textContent = history
     ? "本机历史"
@@ -548,9 +560,15 @@ function renderJobs() {
   $("hero").onclick = async () => {
     if (!pause) return go("home");
     try {
-      await post("/api/queue", { paused: !state.paused });
+      const nextPaused = !state.paused;
+      await post("/api/queue", { paused: nextPaused });
       state.watch = null;
       await refresh();
+      notice(
+        nextPaused
+          ? "队列已暂停，当前视频完成后停止后续任务"
+          : "队列已继续处理",
+      );
     } catch (e) {
       errorText(e);
     }
@@ -1109,6 +1127,8 @@ $("looks").onclick = (e) => {
   if (b) {
     select("looks", b.value);
     changed(true);
+    const label = b.querySelector("small")?.textContent || b.value;
+    notice("已切换字幕模板：" + label);
   }
 };
 function fitPlayer() {
@@ -1415,13 +1435,20 @@ async function enterRefinement() {
     state.jobs = jobs;
     const recent = jobs.find((job) => job.status === "completed");
     if (recent) await openJob(recent.task_id);
-    else go("empty-editor");
+    else {
+      go("empty-editor");
+      notice("暂无已完成成片，请先在工作台生成一条视频");
+    }
   } catch (error) {
     errorText(error);
   }
 }
 $("suggest").addEventListener("close", () => $("review-audio").pause());
-$("edit-font").onchange = () => changed(true);
+$("edit-font").onchange = () => {
+  changed(true);
+  const label = $("edit-font").selectedOptions[0]?.textContent || "跟随预设";
+  notice("已切换字幕字体：" + label);
+};
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
   if (!action) return;
@@ -1466,6 +1493,18 @@ $("timing").onclick = (e) => {
   changed(true);
   seek(c.start + 0.01);
   $("query").oninput();
+  if (action === "split") notice("已将第 " + (i + 1) + " 句拆分为两条字幕");
+  else if (action === "merge") notice("已将第 " + (i + 1) + " 句与下一句合并");
+  else
+    notice(
+      "第 " +
+        (i + 1) +
+        " 句时间已调整为 " +
+        c.start.toFixed(2) +
+        "s – " +
+        c.end.toFixed(2) +
+        "s",
+    );
 };
 $("cleanup").onclick = async () => {
   if (state.busy || state.files.length)
@@ -1474,7 +1513,12 @@ $("cleanup").onclick = async () => {
     return;
   try {
     const r = await post("/api/storage/cleanup", {});
-    notice("已释放 " + r.freed_mb + " MB");
+    const total = (r.removed_imports || 0) + (r.removed_orphans || 0);
+    notice(
+      total
+        ? `已清理 ${r.removed_imports || 0} 个导入文件、${r.removed_orphans || 0} 个遗留结果，释放 ${Number(r.freed_mb || 0).toFixed(1)} MB`
+        : "当前没有可清理的冗余缓存文件",
+    );
     await refresh();
   } catch (e) {
     errorText(e);
