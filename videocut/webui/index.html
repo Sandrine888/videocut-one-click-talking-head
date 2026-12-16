@@ -1,112 +1,522 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>快剪 · 口播成片</title>
-<meta name="application-name" content="videocut-local">
-<meta name="session" content="__SESSION_TOKEN__">
-<link rel="stylesheet" href="/studio.css">
-<script defer src="/icons.js"></script><script defer src="/studio.js"></script>
-</head>
-<body class="A">
-<main>
-<section id="home">
-<header><div class="logo"></div><strong>工作台</strong><button data-nav="queue" data-i="layers">批量任务 <span id="nactive"></span></button><button data-nav="history">历史记录</button><div class="grow"></div><span class="safe" data-i="shield-check">本机处理</span><button class="icon" data-dialog="help" data-i="circle-help" aria-label="帮助与退出"></button></header>
-<div class="wrap">
-<div class="intro"><h1>新建剪辑</h1><p>导入口播视频，自动识别语音、排字幕、出成片。</p></div>
-<p id="update-status" hidden></p>
-<div class="agrid">
-<div class="materials">
-<div class="drop" id="drop">
-<input id="file" type="file" multiple accept=".mp4,.mov,video/mp4,video/quicktime" hidden>
-<img src="/import.svg" alt="" width="264">
-<h2 id="pick-title">拖放视频到这里</h2><p id="fileinfo">支持 MP4、MOV，可多选，每条最大 2 GB</p>
-<div class="buttons"><button id="pick" class="primary" data-i="plus">选择视频</button><button id="replace" class="soft" data-i="x" hidden>清空选择</button></div>
-<div id="files"></div>
-<p id="message" role="status"></p>
-</div>
-<div class="panel rec"><div class="row"><h2>最近剪辑</h2><button data-nav="history">查看全部 ›</button></div><div id="recent"></div></div>
-</div>
-<fieldset id="controls" class="panel config">
-<div class="row"><h2 data-i="sliders-horizontal">出片设置</h2><button id="reset" data-i="rotate-ccw">重置</button></div>
-<div id="modes" class="choose"><button id="quick" aria-pressed="true">快剪</button><button id="pro" aria-pressed="false">进阶版</button></div>
-<div id="advanced" hidden>
-<p class="help">仅发送转写文字和片段编号至所选服务，音视频留在本机。</p>
-<details id="config"><summary>模型服务设置</summary>
-<label>服务商<select id="provider"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="compatible">兼容服务</option></select></label>
-<label id="base-label" hidden>服务地址<input type="url" id="base"></label>
-<label>模型名称<input type="text" id="model"></label><label>API Key<input id="key" type="password" autocomplete="off"></label>
-<button id="save-settings" class="soft">测试并保存</button></details><p id="config-status" class="help" role="status"></p>
-<label class="switch"><input id="auto" type="checkbox">自动应用精简，跳过建议审阅</label>
-</div>
-<h3>输出画幅</h3>
-<div class="aspect"><div class="choose" id="target-orient">
-<button data-i="crop" value="" aria-pressed="true">原画幅</button>
-<button data-i="rectangle-vertical" value="portrait" aria-pressed="false">竖屏 9:16</button>
-<button data-i="rectangle-horizontal" value="landscape" aria-pressed="false">横屏 16:9</button>
-</div></div>
-<label id="fit-mode-wrap" hidden>适配方式<select id="fit-mode"><option value="blurpad">模糊背景 · 保留完整画面</option><option value="pad">黑边 · 保留完整画面</option><option value="auto">自动跟随人脸（横转竖）</option><option value="crop">裁切铺满 · 可能裁掉边缘</option></select></label>
-<h3>智能处理</h3>
-<div class="line" data-i="captions"><div class="grow"><b>自动字幕</b><small id="model-info">识别语音并自动分行</small></div><button class="link" data-dialog="settings">设置 ›</button></div>
-<div class="line" data-i="audio-lines"><div class="grow"><b>优化人声</b><small id="sound-info">统一响度</small></div><button class="toggle" role="switch" aria-label="优化人声" aria-checked="true" id="audio"></button></div>
-<div class="line" data-i="scissors"><div class="grow"><b>精简停顿</b><small>保留自然换气，建议预览核对</small></div><button class="toggle" role="switch" aria-label="精简停顿" aria-checked="false" id="trim"></button></div>
-<button data-dialog="settings" class="expand" data-i="settings-2">更多设置 <span>›</span></button><div class="grow"></div>
-<button id="generate" class="primary full" disabled>生成成片</button>
-<p id="environment" role="status">正在检查本机环境…</p>
-</fieldset>
-</div></div>
-</section>
-<section id="queue" hidden>
-<aside><div class="logo"></div><button class="new" data-nav="add" data-i="plus">添加视频</button><button data-nav="home" data-i="house">工作台</button><button data-nav="queue" data-i="layers">处理队列</button><button data-nav="history" data-i="history">历史记录</button><div class="grow"></div><button data-dialog="help" data-act="help" data-i="circle-help">使用帮助</button><span class="safe" data-i="shield-check">本机处理</span></aside>
-<div class="desk">
-<div class="row top"><h1 id="queue-title">批量工作台</h1><div class="grow"></div><button id="open-settings" class="soft" data-i="settings-2">出片设置</button></div>
-<div class="valley"><b id="process"></b><h2 id="featured"></h2><p id="summary"></p><button id="hero"></button></div>
-<div class="row bar"><div id="filters"><div class="choose"></div></div><label data-i="search"><input id="find" type="search" placeholder="搜索视频" aria-label="搜索视频"></label></div>
-<div class="table"><div class="job thead"><div>视频名称</div><div>状态</div><div>进度</div><div>操作</div></div><div id="queue-list"></div></div>
-<p class="help">任务按导入顺序执行。暂停队列会等当前视频完成。重启后自动恢复未完成的快剪任务，进阶任务需手动重新提交。</p>
-</div></section>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>快剪 · 口播成片</title>
+    <meta name="application-name" content="videocut-local" />
+    <meta name="session" content="__SESSION_TOKEN__" />
+    <link rel="stylesheet" href="/studio.css" />
+    <script defer src="/icons.js"></script>
+    <script defer src="/studio.js"></script>
+  </head>
+  <body class="A">
+    <main>
+      <section id="home">
+        <header>
+          <div class="logo"></div>
+          <strong>工作台</strong
+          ><button data-nav="refine" data-i="captions">字幕精修</button><button data-nav="queue" data-i="layers">
+            批量任务 <span id="nactive"></span></button
+          ><button data-nav="history">历史记录</button>
+          <div class="grow"></div>
+          <span class="safe" data-i="shield-check">本机处理</span
+          ><button
+            class="icon"
+            data-dialog="help"
+            data-i="circle-help"
+            aria-label="帮助与退出"
+          ></button>
+        </header>
+        <div class="wrap">
+          <div class="intro">
+            <h1>新建剪辑</h1>
+            <p>导入口播视频，自动识别语音、排字幕、出成片。</p>
+          </div>
+          <p id="update-status" hidden></p>
+          <div class="agrid">
+            <div class="materials">
+              <div class="drop" id="drop">
+                <input
+                  id="file"
+                  type="file"
+                  multiple
+                  accept=".mp4,.mov,video/mp4,video/quicktime"
+                  hidden
+                />
+                <img src="/import.svg" alt="" width="264" />
+                <h2 id="pick-title">拖放视频到这里</h2>
+                <p id="fileinfo">支持 MP4、MOV，可多选，每条最大 2 GB</p>
+                <div class="buttons">
+                  <button id="pick" class="primary" data-i="plus">
+                    选择视频</button
+                  ><button id="replace" class="soft" data-i="x" hidden>
+                    清空选择
+                  </button>
+                </div>
+                <div id="files"></div>
+                <p id="message" role="status"></p>
+              </div>
+              <div class="panel rec">
+                <div class="row">
+                  <h2>最近剪辑</h2>
+                  <button data-nav="history">查看全部 ›</button>
+                </div>
+                <div id="recent"></div>
+              </div>
+            </div>
+            <fieldset id="controls" class="panel config">
+              <div class="row">
+                <h2 data-i="sliders-horizontal">出片设置</h2>
+                <button id="reset" data-i="rotate-ccw">重置</button>
+              </div>
+              <div id="modes" class="choose">
+                <button id="quick" aria-pressed="true">快剪</button
+                ><button id="pro" aria-pressed="false">进阶版</button>
+              </div>
+              <div id="advanced" hidden>
+                <p class="help">
+                  仅发送转写文字和片段编号至所选服务，音视频留在本机。
+                </p>
+                <details id="config">
+                  <summary>模型服务设置</summary>
+                  <label
+                    >服务商<select id="provider">
+                      <option value="openai">OpenAI</option>
+                      <option value="anthropic">Anthropic</option>
+                      <option value="compatible">兼容服务</option>
+                    </select></label
+                  >
+                  <label id="base-label" hidden
+                    >服务地址<input type="url" id="base"
+                  /></label>
+                  <label>模型名称<input type="text" id="model" /></label
+                  ><label
+                    >API Key<input id="key" type="password" autocomplete="off"
+                  /></label>
+                  <button id="save-settings" class="soft">测试并保存</button>
+                </details>
+                <p id="config-status" class="help" role="status"></p>
+                <label class="switch"
+                  ><input
+                    id="auto"
+                    type="checkbox"
+                  />自动应用精简，跳过建议审阅</label
+                >
+              </div>
+              <h3>输出画幅</h3>
+              <div class="aspect">
+                <div class="choose" id="target-orient">
+                  <button data-i="crop" value="" aria-pressed="true">
+                    原画幅
+                  </button>
+                  <button
+                    data-i="rectangle-vertical"
+                    value="portrait"
+                    aria-pressed="false"
+                  >
+                    竖屏 9:16
+                  </button>
+                  <button
+                    data-i="rectangle-horizontal"
+                    value="landscape"
+                    aria-pressed="false"
+                  >
+                    横屏 16:9
+                  </button>
+                </div>
+              </div>
+              <label id="fit-mode-wrap" hidden
+                >适配方式<select id="fit-mode">
+                  <option value="blurpad">模糊背景 · 保留完整画面</option>
+                  <option value="pad">黑边 · 保留完整画面</option>
+                  <option value="auto">自动跟随人脸（横转竖）</option>
+                  <option value="crop">裁切铺满 · 可能裁掉边缘</option>
+                </select></label
+              >
+              <h3>智能处理</h3>
+              <div class="line" data-i="captions">
+                <div class="grow">
+                  <b>自动字幕</b
+                  ><small id="model-info">识别语音并自动分行</small>
+                </div>
+                <button class="link" data-dialog="settings">设置 ›</button>
+              </div>
+              <div class="line" data-i="audio-lines">
+                <div class="grow">
+                  <b>优化人声</b><small id="sound-info">统一响度</small>
+                </div>
+                <button
+                  class="toggle"
+                  role="switch"
+                  aria-label="优化人声"
+                  aria-checked="true"
+                  id="audio"
+                ></button>
+              </div>
+              <div class="line" data-i="scissors">
+                <div class="grow">
+                  <b>精简停顿</b><small>保留自然换气，建议预览核对</small>
+                </div>
+                <button
+                  class="toggle"
+                  role="switch"
+                  aria-label="精简停顿"
+                  aria-checked="false"
+                  id="trim"
+                ></button>
+              </div>
+              <button data-dialog="settings" class="expand" data-i="settings-2">
+                更多设置 <span>›</span>
+              </button>
+              <div class="grow"></div>
+              <button id="generate" class="primary full" disabled>
+                生成成片
+              </button>
+              <p id="environment" role="status">正在检查本机环境…</p>
+            </fieldset>
+          </div>
+        </div>
+      </section>
+      <section id="queue" hidden>
+        <aside>
+          <div class="logo"></div>
+          <button class="new" data-nav="add" data-i="plus">添加视频</button
+          ><button data-nav="refine" data-i="captions">字幕精修</button><button data-nav="home" data-i="house">工作台</button
+          ><button data-nav="queue" data-i="layers">处理队列</button
+          ><button data-nav="history" data-i="history">历史记录</button>
+          <div class="grow"></div>
+          <button data-dialog="help" data-act="help" data-i="circle-help">
+            使用帮助</button
+          ><span class="safe" data-i="shield-check">本机处理</span>
+        </aside>
+        <div class="desk">
+          <div class="row top">
+            <h1 id="queue-title">批量工作台</h1>
+            <div class="grow"></div>
+            <button id="open-settings" class="soft" data-i="settings-2">
+              出片设置
+            </button>
+          </div>
+          <div class="valley">
+            <b id="process"></b>
+            <h2 id="featured"></h2>
+            <p id="summary"></p>
+            <button id="hero"></button>
+          </div>
+          <div class="row bar">
+            <div id="filters"><div class="choose"></div></div>
+            <label data-i="search"
+              ><input
+                id="find"
+                type="search"
+                placeholder="搜索视频"
+                aria-label="搜索视频"
+            /></label>
+          </div>
+          <div class="table">
+            <div class="job thead">
+              <div>视频名称</div>
+              <div>状态</div>
+              <div>进度</div>
+              <div>操作</div>
+            </div>
+            <div id="queue-list"></div>
+          </div>
+          <p class="help">
+            任务按导入顺序执行。暂停队列会等当前视频完成。重启后自动恢复未完成的快剪任务，进阶任务需手动重新提交。
+          </p>
+        </div>
+      </section>
+      <section id="empty-editor" hidden>
+<header><button data-nav="home" data-i="arrow-left">工作台</button><div class="logo"></div><i></i><b>字幕精修</b></header>
+<div class="studio"><section><div class="row"><h2 data-i="captions">字幕校对</h2></div><p class="hint">生成后可逐句定位和改字。</p></section>
+<section class="blank-stage"><span data-i="film"></span><h1>开始字幕精修</h1><p>先在工作台生成一条视频，再校对字幕、调整样式并导出。</p><button class="primary" data-nav="add" data-i="plus">选择视频</button><button data-nav="queue">查看任务队列</button></section>
+<section><div class="row"><h2 data-i="sliders-horizontal">画面与声音</h2></div><p class="hint">字幕样式、字号、位置与音频设置将在打开成片后可用。</p></section></div>
+<section class="timeline"><h2 data-i="audio-lines">时间轴</h2><p class="hint">生成后显示视频帧与音频波形。</p></section></section>
 <section id="editor" hidden>
-<header><button class="icon" id="back" data-i="arrow-left" aria-label="返回"></button><div class="logo"></div><i></i><b id="project"></b><span class="saved" id="saved"></span><div class="grow"></div>
-<button data-dialog="report" class="icon" data-i="list-checks" aria-label="查看质量检查"></button>
-<button class="soft" id="save" data-i="save">保存草稿</button><button class="primary" data-dialog="export" data-i="download">导出成片</button></header>
-<div class="studio">
-<section class="paper"><div class="row"><h2 data-i="captions">字幕校对<span id="count"></span></h2><button id="search" class="icon" data-i="search" aria-label="查找字幕"></button></div>
-<input id="query" hidden placeholder="输入关键词" aria-label="查找字幕"><div id="lines"></div>
-<div class="proof"><button data-dialog="proof" data-i="sparkles">AI 同音字检查</button><button id="review" data-dialog="suggest" hidden>查看精简建议</button></div></section>
-<section class="stage"><div class="row"><button id="preview" title="切换成片和编辑预览">成片预览</button><span id="dimensions"></span></div>
-<div class="screen"><div class="film"><video id="player" preload="metadata" playsinline></video><div id="sub" hidden></div></div></div>
-<div class="transport"><button class="icon" id="mute" data-i="volume-2" aria-label="切换静音"></button><div class="buttons"><button class="icon" id="prev" data-i="skip-back" aria-label="上一句"></button><button class="icon" data-act="play" id="play" data-i="play" aria-label="播放或暂停"></button><button class="icon" id="next" data-i="skip-forward" aria-label="下一句"></button></div><button class="icon" id="large" data-i="maximize" aria-label="全屏预览"></button></div></section>
-<section class="tools"><div class="row"><h2 data-i="sliders-horizontal">画面与声音</h2><button class="icon" id="revert" data-i="rotate-ccw" aria-label="恢复成片设置"></button></div>
-<div class="inner"><h3>字幕样式</h3><div id="looks"><div class="choose"></div></div>
-<div class="row"><label for="size">字幕大小</label><output id="sz"></output></div><input type="range" id="size" min="75" max="125">
-<div class="row"><label for="pos">距底边</label><output id="ps"></output></div><input type="range" id="pos" min="8" max="35">
-<h3 class="sound">音频处理</h3>
-<div class="line" data-i="audio-lines"><span class="grow">统一响度</span><button class="toggle" role="switch" aria-label="统一响度" id="normalize"></button></div>
-<div class="line" data-i="mic"><span class="grow">轻度降噪</span><button class="toggle" role="switch" aria-label="轻度降噪" id="denoise"></button></div>
-<div class="line" data-i="music-2"><span class="grow">自动配乐</span><button class="toggle" role="switch" aria-label="自动配乐" id="bgm"></button></div>
-</div></section></div>
-<section class="timeline"><div class="row"><h2 data-i="audio-lines">时间轴</h2><div class="mono"><b id="now">00:00</b> / <span id="duration"></span></div><span class="grow"></span><span class="space">空格键　播放 / 暂停</span><button id="speed" class="speed" aria-label="播放速度">1.0 ×</button></div>
-<div class="rails"><div class="labels"><span data-i="video"></span><span data-i="audio-lines"></span></div>
-<div class="track"><div class="ticks"></div><canvas class="strip" width="1344" height="60"></canvas><div class="wave"></div><b id="cursor"></b><input type="range" id="scrub" aria-label="跳转时间" min="0" step=".01" value="0"></div></div></section>
-</section></main>
-<div id="toast" role="status" hidden></div>
-<dialog id="help"><h2>使用快剪</h2><p>已接入字幕、基础动效和自动自检。快剪模式使用本机模型。首次准备模型可能较慢，建议导出前核对字幕与音画同步。</p><p>多选视频即可批量生成。关闭网页不会停止本机任务。</p><button id="quit" class="soft">退出工具</button></dialog>
-<dialog id="settings"><h2>更多出片设置</h2>
-<label>本地识别<select id="asr"><option value="paraformer-zh">Paraformer · 支持热词</option><option value="sensevoice" id="sense" disabled>SenseVoice · 轻量识别</option></select></label>
-<label>识别热词<input id="hotword" maxlength="1000" placeholder="空格分隔专名或易错词"></label>
-<label class="switch"><input type="checkbox" id="punctuation" disabled>本地模型补标点</label>
-<label class="switch"><input type="checkbox" id="speakers" disabled>另存说话人字幕（实验）</label>
-<label>字幕样式<select id="preset"></select></label>
-<label>音频处理<select id="audio-mode"><option value="normalize">统一响度（−16 LUFS）</option><option value="denoise">轻度降噪并统一响度</option><option value="original">保留原响度</option></select></label>
-<label class="switch"><input type="checkbox" id="music">自动配乐 · 轻柔拨弦</label>
-<label>全屏章节卡<textarea id="chapters" maxlength="4096" rows="2" placeholder="00:00 开场&#10;00:30 核心观点"></textarea></label>
-<small>每行填写成片时间和标题，标题最多 12 字。覆盖画面 1.8 秒，保留口播与字幕。</small>
-<button class="primary full" data-close>完成</button></dialog>
-<dialog id="detail"><h2>任务详情</h2><p id="job-info"></p><a hidden id="log" download>保存错误记录</a><button id="fallback" hidden class="primary full">用快剪继续</button></dialog>
-<dialog id="report"><h2>质量检查</h2><p id="warnings"></p><div id="checks"></div><a id="checks-download" download>保存检查记录</a><a id="text-review-download" download>保存字幕文本复核记录</a></dialog>
-<dialog id="suggest"><h2>精简建议</h2><div id="suggestions"></div><button id="apply" class="primary full">应用所选建议并生成</button></dialog>
-<dialog id="proof"><h2>AI 同音字检查</h2><p>点击检查后仅将已生成的字幕原文和编号发送到已配置的进阶服务。逐项确认后修改，不改变时间轴。</p><button id="correct" class="soft">开始检查</button><div id="diff"></div></dialog>
-<dialog id="export"><h2>导出成片</h2><p id="export-note"></p><button class="primary full" id="reburn">应用修改并重新生成</button>
-<div id="downloads"><a id="video-download" download>保存 MP4</a><a id="srt-download" download>保存字幕 SRT</a><a id="speaker-file" download>保存说话人字幕（需人工核对）</a><button class="soft" id="draft">导出剪映草稿</button><p id="draft-note"></p></div>
-<button data-dialog="report" data-i="list-checks">查看检查与提醒</button></dialog>
-</body></html>
+        <header>
+          <button
+            class="icon"
+            id="back"
+            data-i="arrow-left"
+            aria-label="返回"
+          ></button>
+          <div class="logo"></div>
+          <i></i><b id="project"></b><span class="saved" id="saved"></span>
+          <div class="grow"></div>
+          <button
+            data-dialog="report"
+            class="icon"
+            data-i="list-checks"
+            aria-label="查看质量检查"
+          ></button>
+          <button class="soft" id="save" data-i="save">保存草稿</button
+          ><button class="primary" data-dialog="export" data-i="download">
+            导出成片
+          </button>
+        </header>
+        <div class="studio">
+          <section class="paper">
+            <div class="row">
+              <h2 data-i="captions">字幕校对<span id="count"></span></h2>
+              <button
+                id="search"
+                class="icon"
+                data-i="search"
+                aria-label="查找字幕"
+              ></button>
+            </div>
+            <input
+              id="query"
+              hidden
+              placeholder="输入关键词"
+              aria-label="查找字幕"
+            />
+            <div id="lines"></div>
+            <div class="proof">
+              <button data-dialog="proof" data-i="sparkles">
+                AI 同音字检查</button
+              ><button id="review" data-dialog="suggest" hidden>
+                查看精简建议
+              </button>
+            </div>
+          </section>
+          <section class="stage">
+            <div class="row">
+              <button id="preview" title="切换成片和编辑预览">成片预览</button
+              ><span id="dimensions"></span>
+            </div>
+            <div class="screen">
+              <div class="film">
+                <video id="player" preload="metadata" playsinline></video>
+                <div id="sub" hidden></div>
+              </div>
+            </div>
+            <div class="transport">
+              <button
+                class="icon"
+                id="mute"
+                data-i="volume-2"
+                aria-label="切换静音"
+              ></button>
+              <div class="buttons">
+                <button
+                  class="icon"
+                  id="prev"
+                  data-i="skip-back"
+                  aria-label="上一句"
+                ></button
+                ><button
+                  class="icon"
+                  data-act="play"
+                  id="play"
+                  data-i="play"
+                  aria-label="播放或暂停"
+                ></button
+                ><button
+                  class="icon"
+                  id="next"
+                  data-i="skip-forward"
+                  aria-label="下一句"
+                ></button>
+              </div>
+              <button
+                class="icon"
+                id="large"
+                data-i="maximize"
+                aria-label="全屏预览"
+              ></button>
+            </div>
+          </section>
+          <section class="tools">
+            <div class="row">
+              <h2 data-i="sliders-horizontal">画面与声音</h2>
+              <button
+                class="icon"
+                id="revert"
+                data-i="rotate-ccw"
+                aria-label="恢复成片设置"
+              ></button>
+            </div>
+            <div class="inner">
+              <h3>字幕样式</h3>
+              <div id="looks"><div class="choose"></div></div>
+              <div class="row">
+                <label for="size">字幕大小</label><output id="sz"></output>
+              </div>
+              <input type="range" id="size" min="75" max="125" />
+              <div class="row">
+                <label for="pos">距底边</label><output id="ps"></output>
+              </div>
+              <input type="range" id="pos" min="8" max="35" />
+              <h3 class="sound">音频处理</h3>
+              <div class="line" data-i="audio-lines">
+                <span class="grow">统一响度</span
+                ><button
+                  class="toggle"
+                  role="switch"
+                  aria-label="统一响度"
+                  id="normalize"
+                ></button>
+              </div>
+              <div class="line" data-i="mic">
+                <span class="grow">轻度降噪</span
+                ><button
+                  class="toggle"
+                  role="switch"
+                  aria-label="轻度降噪"
+                  id="denoise"
+                ></button>
+              </div>
+              <div class="line" data-i="music-2">
+                <span class="grow">自动配乐</span
+                ><button
+                  class="toggle"
+                  role="switch"
+                  aria-label="自动配乐"
+                  id="bgm"
+                ></button>
+              </div>
+            </div>
+          </section>
+        </div>
+        <section class="timeline">
+          <div class="row">
+            <h2 data-i="audio-lines">时间轴</h2>
+            <div class="mono">
+              <b id="now">00:00</b> / <span id="duration"></span>
+            </div>
+            <span class="grow"></span
+            ><span class="space">空格键　播放 / 暂停</span
+            ><button id="speed" class="speed" aria-label="播放速度">
+              1.0 ×
+            </button>
+          </div>
+          <div class="rails">
+            <div class="labels">
+              <span data-i="video"></span><span data-i="audio-lines"></span>
+            </div>
+            <div class="track">
+              <div class="ticks"></div>
+              <canvas class="strip" width="1344" height="60"></canvas>
+              <div class="wave"></div>
+              <b id="cursor"></b
+              ><input
+                type="range"
+                id="scrub"
+                aria-label="跳转时间"
+                min="0"
+                step=".01"
+                value="0"
+              />
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="help">
+      <h2>使用快剪</h2>
+      <p>
+        已接入字幕、基础动效和自动自检。快剪模式使用本机模型。首次准备模型可能较慢，建议导出前核对字幕与音画同步。
+      </p>
+      <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
+      <button id="quit" class="soft">退出工具</button>
+    </dialog>
+    <dialog id="settings">
+      <h2>更多出片设置</h2>
+      <label
+        >本地识别<select id="asr">
+          <option value="paraformer-zh">Paraformer · 支持热词</option>
+          <option value="sensevoice" id="sense" disabled>
+            SenseVoice · 轻量识别
+          </option>
+        </select></label
+      >
+      <label
+        >识别热词<input
+          id="hotword"
+          maxlength="1000"
+          placeholder="空格分隔专名或易错词"
+      /></label>
+      <label class="switch"
+        ><input
+          type="checkbox"
+          id="punctuation"
+          disabled
+        />本地模型补标点</label
+      >
+      <label class="switch"
+        ><input
+          type="checkbox"
+          id="speakers"
+          disabled
+        />另存说话人字幕（实验）</label
+      >
+      <label>字幕样式<select id="preset"></select></label>
+      <label
+        >音频处理<select id="audio-mode">
+          <option value="normalize">统一响度（−16 LUFS）</option>
+          <option value="denoise">轻度降噪并统一响度</option>
+          <option value="original">保留原响度</option>
+        </select></label
+      >
+      <label class="switch"
+        ><input type="checkbox" id="music" />自动配乐 · 轻柔拨弦</label
+      >
+      <label
+        >全屏章节卡<textarea
+          id="chapters"
+          maxlength="4096"
+          rows="2"
+          placeholder="00:00 开场&#10;00:30 核心观点"
+        ></textarea>
+      </label>
+      <small
+        >每行填写成片时间和标题，标题最多 12 字。覆盖画面 1.8
+        秒，保留口播与字幕。</small
+      >
+      <button class="primary full" data-close>完成</button>
+    </dialog>
+    <dialog id="detail">
+      <h2>任务详情</h2>
+      <p id="job-info"></p>
+      <a hidden id="log" download>保存错误记录</a
+      ><button id="fallback" hidden class="primary full">用快剪继续</button>
+    </dialog>
+    <dialog id="report">
+      <h2>质量检查</h2>
+      <p id="warnings"></p>
+      <div id="checks"></div>
+      <a id="checks-download" download>保存检查记录</a
+      ><a id="text-review-download" download>保存字幕文本复核记录</a>
+    </dialog>
+    <dialog id="suggest">
+      <h2>精简建议</h2>
+      <div id="suggestions"></div>
+      <button id="apply" class="primary full">应用所选建议并生成</button>
+    </dialog>
+    <dialog id="proof">
+      <h2>AI 同音字检查</h2>
+      <p>
+        点击检查后仅将已生成的字幕原文和编号发送到已配置的进阶服务。逐项确认后修改，不改变时间轴。
+      </p>
+      <button id="correct" class="soft">开始检查</button>
+      <div id="diff"></div>
+    </dialog>
+    <dialog id="export">
+      <h2>导出成片</h2>
+      <p id="export-note"></p>
+      <button class="primary full" id="reburn">应用修改并重新生成</button>
+      <div id="downloads">
+        <a id="video-download" download>保存 MP4</a
+        ><a id="srt-download" download>保存字幕 SRT</a
+        ><a id="speaker-file" download>保存说话人字幕（需人工核对）</a
+        ><button class="soft" id="draft">导出剪映草稿</button>
+        <p id="draft-note"></p>
+      </div>
+      <button data-dialog="report" data-i="list-checks">查看检查与提醒</button>
+    </dialog>
+  </body>
+</html>
