@@ -1984,6 +1984,10 @@ span.thumb {
 #nactive:empty{display:none}
 .page-head{display:flex;flex-direction:column;gap:4px}
 .page-head p{font-size:14px;color:var(--muted)}
+.mode-note{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:12.5px;line-height:1.55;color:var(--muted)}
+.mode-note b{display:block;color:var(--ink);font-size:13px;margin-bottom:3px}
+.mode-note p{color:var(--muted)}
+.mode-note em{font-style:normal;color:var(--brand);font-weight:600}
 #empty-editor .studio{height:max(480px,calc(100dvh - 332px))}
 .C #queue{display:block;min-height:calc(100dvh - 64px)}
 .C .desk{width:min(100%,1320px)}

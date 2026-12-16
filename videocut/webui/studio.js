@@ -306,12 +306,21 @@ $("settings").onchange =
     updateControls;
 $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
-async function mode(pro) {
+async function mode(pro, announce = false) {
   state.pro = pro;
   $("local-row").hidden = pro;
   pressed($("quick"), !pro);
   pressed($("pro"), pro);
   $("advanced").hidden = !pro;
+  $("mode-note").innerHTML = pro
+    ? "<b>自配大模型 API · 单条精简模式</b><p>额外解锁 <em>AI 语义删重录/废话</em>、<em>自动应用精简</em> 与 <em>AI 同音错字检查</em>（不支持批量队列）。仅发送转写文本与片段编号，音视频留在本机。</p>"
+    : "<b>纯本机离线 · 支持批量队列</b><p>已含自动字幕、模板、人声优化与本机卡顿检测；相比进阶版（自配 API）不含 <em>AI 语义删重录/废话</em>、<em>自动应用精简</em> 与 <em>AI 同音错字检查</em>。</p>";
+  if (announce)
+    notice(
+      pro
+        ? "已切换为进阶版（解锁 AI 语义精简与同音错字检查）"
+        : "已切换为快剪模式（纯本机离线，支持批量）",
+    );
   updateControls();
   if (!pro) return;
   try {
@@ -333,8 +342,8 @@ async function mode(pro) {
   }
   updateControls();
 }
-$("pro").onclick = () => mode(true);
-$("quick").onclick = () => mode(false);
+$("pro").onclick = () => mode(true, true);
+$("quick").onclick = () => mode(false, true);
 $("save-settings").onclick = async () => {
   busy(true);
   $("config-status").textContent = "正在测试连接…";

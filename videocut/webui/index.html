@@ -74,13 +74,14 @@
                 <button id="reset" data-i="rotate-ccw">重置</button>
               </div>
               <div id="modes" class="choose">
-                <button id="quick" aria-pressed="true">快剪</button
-                ><button id="pro" aria-pressed="false">进阶版</button>
+                <button id="quick" aria-pressed="true" title="纯本机离线处理，支持批量队列">快剪</button
+                ><button id="pro" aria-pressed="false" title="自配大模型 API，解锁 AI 语义精简与同音错字检查">进阶版 · API</button>
+              </div>
+              <div id="mode-note" class="mode-note">
+                <b>纯本机离线 · 支持批量队列</b>
+                <p>已含自动字幕、模板、人声优化与本机卡顿检测；相比进阶版（自配 API）不含 <em>AI 语义删重录/废话</em>、<em>自动应用精简</em> 与 <em>AI 同音错字检查</em>。</p>
               </div>
               <div id="advanced" hidden>
-                <p class="help">
-                  仅发送转写文字和片段编号至所选服务，音视频留在本机。
-                </p>
                 <details id="config">
                   <summary>模型服务设置</summary>
                   <label
