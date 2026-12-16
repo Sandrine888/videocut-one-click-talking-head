@@ -10,6 +10,8 @@
    其余计数只是待复核提醒，计 ``partial``。
 4. 失败优先：任何子项 ``failed``，类别就是 ``failed``，后面的 ``partial`` 不能覆盖。
 5. 剪辑过的成片按删段计划算预期时长，不当成"必须与原片等长"。
+6. 编辑重烧的任务额外核对"编辑内容 → 字幕清单 → SRT/ASS"一致；
+   多预设排版按 A 的 PRESET_NAMES 逐个重排复核，不只看当前成片那一套样式。
 """
 
 from __future__ import annotations
@@ -215,6 +217,147 @@ def _union_removed(deletions):
     return removed, len(spans)
 
 
+def _ass_time(value):
+    match = re.fullmatch(r"(\d+):(\d{2}):(\d{2})\.(\d{1,3})", str(value or "").strip())
+    if not match:
+        return None
+    hours, minutes, seconds = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    frac = match.group(4)
+    return hours * 3600 + minutes * 60 + seconds + int(frac) / (10 ** len(frac))
+
+
+def _ass_plain(text):
+    text = re.sub(r"\{[^}]*\}", "", str(text or ""))
+    return text.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
+
+
+def read_ass(path):
+    """读 ASS 事件；只保留字幕正文层（跳过阴影层、章节徽标和注释）。"""
+    raw = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    columns = None
+    events = []
+    in_events = False
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_events = stripped.lower() == "[events]"
+            columns = None
+            continue
+        if not in_events:
+            continue
+        if stripped.lower().startswith("format:"):
+            columns = [part.strip().lower() for part in stripped.split(":", 1)[1].split(",")]
+            continue
+        if not stripped.lower().startswith("dialogue:") or not columns:
+            continue
+        parts = stripped.split(":", 1)[1].lstrip().split(",", len(columns) - 1)
+        if len(parts) < len(columns):
+            continue
+        row = dict(zip(columns, parts))
+        style = (row.get("style") or "").strip()
+        low = style.lower()
+        if low in ("badge", "chapter") or "shadow" in low:
+            continue
+        start, end = _ass_time(row.get("start")), _ass_time(row.get("end"))
+        if start is None or end is None:
+            continue
+        events.append({"start": start, "end": end, "text": _ass_plain(row.get("text", ""))})
+    return events
+
+
+def _ass_delivery_problems(events, manifest):
+    problems = []
+    if len(events) != len(manifest):
+        problems.append(f"条数不一致：ASS {len(events)} 条、清单 {len(manifest)} 条")
+    for event, row in zip(events, manifest):
+        label = row.get("index", "?")
+        if "".join(str(event["text"]).split()) != "".join(str(row.get("text") or "").split()):
+            problems.append(f"第 {label} 条字幕正文与清单不同")
+        start, end = _num(row.get("start")), _num(row.get("end"))
+        if start is None or end is None:
+            problems.append(f"第 {label} 条清单缺时间")
+        elif abs(event["start"] - start) > 0.011 or abs(event["end"] - end) > 0.011:
+            problems.append(f"第 {label} 条字幕起止时间与清单相差超过 0.01s")
+        if len(problems) >= 8:
+            break
+    return problems
+
+
+def _reburn_delivery_problems(edited, manifest):
+    problems = []
+    if len(edited) != len(manifest):
+        problems.append(f"条数不一致：编辑清单 {len(edited)} 条、字幕清单 {len(manifest)} 条")
+    for left, right in zip(edited, manifest):
+        label = right.get("index", "?")
+        if not isinstance(left, dict):
+            problems.append(f"第 {label} 条编辑内容不是可解析的条目")
+            continue
+        if "".join(str(left.get("text") or "").split()) != "".join(str(right.get("text") or "").split()):
+            problems.append(f"第 {label} 条文本与编辑内容不一致")
+        start, end = _num(left.get("start")), _num(left.get("end"))
+        then_start, then_end = _num(right.get("start")), _num(right.get("end"))
+        if None in (start, end, then_start, then_end):
+            problems.append(f"第 {label} 条时间无法比对")
+        elif abs(start - then_start) > TIME_TOLERANCE or abs(end - then_end) > TIME_TOLERANCE:
+            problems.append(f"第 {label} 条起止时间与编辑内容不一致")
+        if len(problems) >= 8:
+            break
+    return problems
+
+
+def _multi_preset_layout(ctx):
+    """按 A 的 PRESET_NAMES 把同一批字幕逐预设重排并复核，返回 (rows, error)。"""
+    media = ctx["output_info"] or ctx["input_info"]
+    if not media:
+        return None, "没有可探测的成片或原片尺寸，无法做多预设排版复核"
+    width, height = _num(media.get("width")), _num(media.get("height"))
+    if not (width and height):
+        return None, "缺少成片或原片分辨率，无法做多预设排版复核"
+    rows = ctx["manifest"] or ctx["srt_entries"]
+    if not rows:
+        return None, "没有字幕条目，无法做多预设排版复核"
+    try:
+        from .subtitle_style import PRESET_NAMES, SubtitleCue, check_layout, layout_cue, load_style
+    except Exception as exc:  # noqa: BLE001 - A 的模块不可用时只能记"未测"
+        return None, f"无法载入 A 的预设排版接口：{exc}"
+    font = None
+    style_dict = ctx.get("style") if isinstance(ctx.get("style"), dict) else {}
+    if isinstance(style_dict.get("font"), str) and style_dict.get("font"):
+        font = style_dict["font"]
+    results = []
+    for name in PRESET_NAMES:
+        try:
+            style = load_style(int(width), int(height), font=font, preset=name)
+        except Exception as exc:  # noqa: BLE001
+            results.append((name, [f"无法加载该预设样式（{exc}）"]))
+            continue
+        bad = []
+        for index, row in enumerate(rows, 1):
+            text = str(row.get("text") or "")
+            start, end = _num(row.get("start")), _num(row.get("end"))
+            if start is None or end is None:
+                continue
+            cue = SubtitleCue(
+                cue_id=str(row.get("index") or index),
+                start_ms=round(start * 1000),
+                end_ms=round(end * 1000),
+                text=text.replace("\n", ""),
+            )
+            try:
+                lines = layout_cue(cue, style, preserve_lines=False)
+                report = check_layout(cue, lines, style)
+            except Exception as exc:  # noqa: BLE001
+                bad.append(f"第 {cue.cue_id} 条调用失败（{exc}）")
+                break
+            if not report.get("ok"):
+                codes = [issue.get("code") for issue in report.get("issues", [])]
+                bad.append(f"第 {report.get('cue_id', cue.cue_id)} 条 {codes}")
+                if len(bad) >= 3:
+                    break
+        results.append((name, bad))
+    return results, None
+
+
 # --------------------------------------------------------------------------- #
 # 结果上下文
 # --------------------------------------------------------------------------- #
@@ -255,13 +398,38 @@ def _collect(result):
 
     fit_info = result.get("fit") if isinstance(result.get("fit"), dict) else None
     style_media = (output_info or input_info) if (fit_info and not fit_info.get("skipped")) else (input_info or output_info)
+    config = _read_json(task_dir / "effective_config.json")
+    if not isinstance(config, dict):
+        config = None
+    options = config.get("options") if config and isinstance(config.get("options"), dict) else {}
+    edited = options.get("edited_subtitles")
+    edited = edited if isinstance(edited, list) and edited else None
+    reburn = bool(options.get("reburn_task"))
     style = None
     if isinstance(layout, dict) and isinstance(layout.get("style"), dict):
         style = dict(layout["style"])
     if style is None:
         style = _default_style(style_media)
+    preset = None
+    for candidate in (style.get("preset") if isinstance(style, dict) else None,
+                      options.get("preset")):
+        if isinstance(candidate, str) and candidate:
+            preset = candidate
+            break
     # A 的 check_layout 要的是 SubtitleStyle 实例，不能拿 JSON 字典糊弄。
-    a_style = _a_style_for(style_media)
+    a_style = _a_style_for(style_media, preset)
+    ass = None
+    asset = result.get("subtitle_asset")
+    if asset and str(asset).lower().endswith(".ass"):
+        candidate = Path(asset)
+        if candidate.is_file():
+            ass = candidate
+    if ass is None:
+        for name in ("render.ass", "effects.ass", "subtitles.ass"):
+            candidate = task_dir / name
+            if candidate.is_file():
+                ass = candidate
+                break
 
     return {
         "task_dir": task_dir,
@@ -279,10 +447,15 @@ def _collect(result):
         "output_error": output_error,
         "style": style,
         "a_style": a_style,
+        "preset": preset,
+        "config": config,
+        "reburn": reburn,
+        "edited": edited,
+        "ass": ass,
     }
 
 
-def _a_style_for(media):
+def _a_style_for(media, preset=None):
     """按 A 的 load_style 造一个真正的 SubtitleStyle 实例（不是 dict）。"""
     if not media:
         return None
@@ -294,6 +467,8 @@ def _a_style_for(media):
     except Exception:  # noqa: BLE001 - A 的模块不可用时退回"未测"
         return None
     try:
+        if preset:
+            return load_style(int(width), int(height), preset=preset)
         return load_style(int(width), int(height))
     except Exception:  # noqa: BLE001
         return None
@@ -462,6 +637,21 @@ def _check_segmentation(result, ctx):
         else:
             items.append(_item("A 的排版复核", "passed",
                                "layout.json 缺失，已按 A 的规则重算：行数、字数均合规"))
+
+    multi, multi_error = _multi_preset_layout(ctx)
+    if multi is None:
+        items.append(_item("多预设排版复核", "not_tested", multi_error or "无法复核"))
+    else:
+        bad_presets = [(name, problems) for name, problems in multi if problems]
+        if bad_presets:
+            detail = "；".join(f"{name}：{'、'.join(problems[:2])}"
+                              for name, problems in bad_presets[:3])
+            items.append(_item("多预设排版复核", "partial",
+                               f"{len(multi) - len(bad_presets)}/{len(multi)} 个预设通过，"
+                               f"重排后超限（软提醒，与 C 的超行计数同级）：{detail}"))
+        else:
+            items.append(_item("多预设排版复核", "passed",
+                               f"{len(multi)} 个预设（A 的 PRESET_NAMES）逐条重排后均在行数/字数限制内"))
     return _category("断句与标点", items)
 
 
@@ -664,6 +854,36 @@ def _check_output(result, ctx):
                                f"{len(ctx['srt_entries'])} 条可解析，条数、文本与起止时间都与清单一致"))
     else:
         items.append(_item("SRT 可交付", "failed", ctx["srt_error"] or "SRT 与清单无法对齐"))
+
+    if ctx["ass"] is not None:
+        try:
+            events = read_ass(ctx["ass"])
+        except OSError as exc:
+            items.append(_item("ASS 字幕可交付", "failed", f"无法读取 ASS：{exc}"))
+        else:
+            if ctx["manifest"]:
+                problems = _ass_delivery_problems(events, ctx["manifest"])
+                if problems:
+                    items.append(_item("ASS 字幕可交付", "failed", "；".join(problems[:4])))
+                else:
+                    items.append(_item("ASS 字幕可交付", "passed",
+                                       f"ASS 正文层 {len(events)} 条，正文与起止时间与清单一致"))
+            else:
+                items.append(_item("ASS 字幕可交付", "not_tested", "缺少字幕清单，无法对照"))
+    else:
+        items.append(_item("ASS 字幕可交付", "not_tested", "没有可读取的 ASS 字幕文件"))
+
+    if ctx["edited"] is not None or ctx["reburn"]:
+        if ctx["edited"] and ctx["manifest"]:
+            problems = _reburn_delivery_problems(ctx["edited"], ctx["manifest"])
+            if problems:
+                items.append(_item("编辑重烧字幕一致", "failed", "；".join(problems[:4])))
+            else:
+                items.append(_item("编辑重烧字幕一致", "passed",
+                                   f"编辑的 {len(ctx['edited'])} 条文本与起止时间都进了成片字幕清单"))
+        else:
+            items.append(_item("编辑重烧字幕一致", "not_tested",
+                               "重烧任务未见编辑内容（edited_subtitles），无法比对"))
     return _category("输出完整", items)
 
 

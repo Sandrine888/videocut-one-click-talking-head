@@ -461,3 +461,72 @@ def test_speed_ratio_is_record_only(tmp_path, patched):
     ratio = item(by_category(report, "速度与可靠性"), "单次耗时倍数")
     assert ratio["status"] == "passed"
     assert "只记录" in ratio["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# 9. Phase 2 新增自检项（ASS 交付、编辑重烧字幕一致、多预设排版复核）
+# --------------------------------------------------------------------------- #
+def test_ass_delivery_passes_and_skips_badge_shadow_chapter(tmp_path, patched):
+    result = make_task(tmp_path, counts={})
+    ass_path = Path(result["task_dir"]) / "render.ass"
+    ass_path.write_text(
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:01.80,Chapter,,0,0,0,,开场章节卡\n"
+        "Dialogue: 0,0:00:00.50,0:00:02.00,RoleAShadow,,0,0,0,,第一句话。\n"
+        "Dialogue: 1,0:00:00.50,0:00:02.00,RoleA,,0,0,0,,{\\fad(120,0)}第一句话。\n"
+        "Dialogue: 2,0:00:00.50,0:00:03.00,Badge,,0,0,0,,01 重点\n"
+        "Dialogue: 1,0:00:02.20,0:00:04.00,RoleA,,0,0,0,,第二句话。\n",
+        encoding="utf-8",
+    )
+    result["subtitle_asset"] = str(ass_path)
+    report = V.verify(result)
+    ass_item = item(by_category(report, "输出完整"), "ASS 字幕可交付")
+    assert ass_item["status"] == "passed"
+    assert "2 条" in ass_item["detail"]
+
+
+def test_ass_delivery_mismatch_fails(tmp_path, patched):
+    result = make_task(tmp_path, counts={})
+    ass_path = Path(result["task_dir"]) / "render.ass"
+    ass_path.write_text(
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 1,0:00:00.50,0:00:02.00,RoleA,,0,0,0,,改过的第一句。\n"
+        "Dialogue: 1,0:00:02.20,0:00:04.00,RoleA,,0,0,0,,第二句话。\n",
+        encoding="utf-8",
+    )
+    result["subtitle_asset"] = str(ass_path)
+    report = V.verify(result)
+    output = by_category(report, "输出完整")
+    assert item(output, "ASS 字幕可交付")["status"] == "failed"
+    assert output["status"] == "failed"
+
+
+def test_reburn_delivery_checks_edited_subtitles(tmp_path, patched):
+    result = make_task(tmp_path, counts={})
+    cfg = Path(result["task_dir"]) / "effective_config.json"
+    cfg.write_text(
+        json.dumps({"options": {"reburn_task": "a" * 32, "edited_subtitles": MANIFEST}}),
+        encoding="utf-8",
+    )
+    report = V.verify(result)
+    assert item(by_category(report, "输出完整"), "编辑重烧字幕一致")["status"] == "passed"
+
+    wrong = [dict(MANIFEST[0], text="没生效的修改。"), dict(MANIFEST[1])]
+    cfg.write_text(
+        json.dumps({"options": {"reburn_task": "a" * 32, "edited_subtitles": wrong}}),
+        encoding="utf-8",
+    )
+    report_bad = V.verify(result)
+    output_bad = by_category(report_bad, "输出完整")
+    assert item(output_bad, "编辑重烧字幕一致")["status"] == "failed"
+    assert output_bad["status"] == "failed"
+
+
+def test_multi_preset_layout_recheck_runs_all_presets(tmp_path, patched):
+    report = V.verify(make_task(tmp_path, counts={}))
+    seg = by_category(report, "断句与标点")
+    multi = item(seg, "多预设排版复核")
+    assert multi["status"] == "passed"
+    assert "4 个预设" in multi["detail"]
