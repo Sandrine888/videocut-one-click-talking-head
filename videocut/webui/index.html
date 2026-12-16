@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>快剪 · 口播成片</title>
+    <title>拾言剪辑 · 本机口播工作台</title>
     <meta name="application-name" content="videocut-local" />
     <meta name="session" content="__SESSION_TOKEN__" />
     <link rel="stylesheet" href="/studio.css" />
@@ -74,7 +74,7 @@
                 <button id="reset" data-i="rotate-ccw">重置</button>
               </div>
               <div id="modes" class="choose">
-                <button id="quick" aria-pressed="true" title="纯本机离线处理，支持批量队列">快剪</button
+                <button id="quick" aria-pressed="true" title="纯本机离线处理，支持批量队列">快剪模式</button
                 ><button id="pro" aria-pressed="false" title="自配大模型 API，解锁 AI 语义精简与同音错字检查">进阶版 · API</button>
               </div>
               <div id="mode-note" class="mode-note">
@@ -458,9 +458,9 @@
     </main>
     <div id="toast" role="status" hidden></div>
     <dialog id="help">
-      <h2>使用快剪</h2>
+      <h2>使用拾言剪辑</h2>
       <p>
-        已接入字幕、基础动效和自动自检。快剪模式使用本机模型。首次准备模型可能较慢，建议导出前核对字幕与音画同步。
+        拾言剪辑提供「快剪模式」（纯本机离线、支持批量）与「进阶版 · API」（AI 语义精简与同音错字检查）两种剪辑模式。首次加载本地识别模型可能较慢，建议导出前预览核对字幕与音画同步。
       </p>
       <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
       <button id="quit" class="soft">退出工具</button>
@@ -536,7 +536,7 @@
       <h2>任务详情</h2>
       <p id="job-info"></p>
       <a hidden id="log" download>保存错误记录</a
-      ><button id="fallback" hidden class="primary full">用快剪继续</button>
+      ><button id="fallback" hidden class="primary full">改用快剪模式继续</button>
     </dialog>
     <dialog id="report">
       <h2>质量检查</h2>

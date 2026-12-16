@@ -1,9 +1,15 @@
 Unicode True
 !include "MUI2.nsh"
-Name "快剪轻量版"
+!ifndef APPNAME
+  !define APPNAME "拾言剪辑（轻量版）"
+!endif
+!ifndef APPID
+  !define APPID "ShiyanCutLite"
+!endif
+Name "${APPNAME}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\VideoCutLite"
+InstallDir "$LOCALAPPDATA\Programs\${APPID}"
 SetCompressor /SOLID zlib
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -16,19 +22,19 @@ Section
  SetOutPath "$INSTDIR"
  File /r /x "__pycache__" /x ".videocut-work" "${SOURCE}\*.*"
  WriteUninstaller "$INSTDIR\Uninstall.exe"
- CreateShortcut "$SMPROGRAMS\快剪轻量版.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
- CreateShortcut "$DESKTOP\快剪轻量版.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "DisplayName" "快剪轻量版"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "DisplayVersion" "2026.12.16.1"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+ CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
+ CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayName" "${APPNAME}"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayVersion" "2026.12.16.2"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 
 Section "Uninstall"
- StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\VideoCutLite" +2
+ StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\${APPID}" +2
  Abort
- Delete "$SMPROGRAMS\快剪轻量版.lnk"
- Delete "$DESKTOP\快剪轻量版.lnk"
- DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite"
+ Delete "$SMPROGRAMS\${APPNAME}.lnk"
+ Delete "$DESKTOP\${APPNAME}.lnk"
+ DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
  !include "${FILELIST}"
  Delete "$INSTDIR\Uninstall.exe"
  RMDir "$INSTDIR"

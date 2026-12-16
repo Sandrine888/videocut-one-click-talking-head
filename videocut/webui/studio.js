@@ -102,7 +102,7 @@ for (const el of all("[data-i]"))
   el.insertAdjacentHTML("afterbegin", icon(el.dataset.i));
 for (const el of all(".logo"))
   el.innerHTML =
-    '<svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="currentColor" d="M4 10Q3 3 10 6L22 13 12 32Q4 38 4 29Z M25 14L35 19Q39 21 34 24L15 34Z"/></svg>快剪';
+    '<svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="currentColor" d="M4 10Q3 3 10 6L22 13 12 32Q4 38 4 29Z M25 14L35 19Q39 21 34 24L15 34Z"/></svg>拾言剪辑';
 for (const el of all("dialog")) {
   el.insertAdjacentHTML(
     "afterbegin",
@@ -784,7 +784,7 @@ $("quit").onclick = async () => {
     clearTimeout(refreshTimer);
     requestIndex++;
     document.body.innerHTML =
-      '<main class="wrap"><h1>快剪已退出</h1><p>可以关闭这个页面。下次使用时请重新打开快剪。</p></main>';
+      '<main class="wrap"><h1>拾言剪辑已退出</h1><p>可以关闭这个页面。下次使用时请重新打开拾言剪辑。</p></main>';
   } catch (e) {
     errorText(e);
   }
@@ -837,7 +837,7 @@ function setupEditor(report) {
       })
       .catch(() => {});
   const stem = name.replace(/\.[^.]+$/, "");
-  $("video-download").download = stem + "-快剪.mp4";
+  $("video-download").download = stem + "-拾言剪辑.mp4";
   $("srt-download").download = stem + "-字幕.srt";
   $("query").hidden = true;
   $("query").value = "";
