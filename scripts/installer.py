@@ -10,6 +10,8 @@ parser.add_argument("source", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--name", default="拾言剪辑（轻量版）")
 parser.add_argument("--app-id", default="ShiyanCutLite")
+parser.add_argument("--sevenz", type=Path, default=None,
+                    help="Path to 7z.exe; when set, pre-compresses payload into 7z to avoid NSIS 2GB limit.")
 args = parser.parse_args()
 
 compiler, source, output = args.compiler.resolve(), args.source.resolve(), args.output.resolve()
@@ -23,9 +25,26 @@ with tempfile.TemporaryDirectory() as tmp:
         for path in sorted(paths, key=lambda p: -len(p.parts)):
             op = "Delete" if (source / path).is_file() else "RMDir"
             print(f'{op} "$INSTDIR\\{str(path).replace("$","$$")}"', file=script)
-    subprocess.run([
-        str(compiler), "/V2", "/INPUTCHARSET", "UTF8",
-        f"/DSOURCE={source}", f"/DOUTPUT={output}", f"/DFILELIST={uninstall}",
-        f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}",
-        str(Path(__file__).with_name("studio.nsi")),
-    ], check=True)
+    if args.sevenz:
+        sevenz_exe = args.sevenz.resolve()
+        sevenz_dll = sevenz_exe.with_name("7z.dll")
+        payload = Path(tmp) / "payload.7z"
+        subprocess.run([
+            str(sevenz_exe), "a", "-t7z", "-m0=lzma2", "-mx=5", "-mmt=on",
+            "-xr!__pycache__", "-xr!.videocut-work",
+            str(payload), ".",
+        ], cwd=source, check=True)
+        subprocess.run([
+            str(compiler), "/V2", "/INPUTCHARSET", "UTF8",
+            f"/DPAYLOAD={payload}", f"/DSEVENZ_EXE={sevenz_exe}", f"/DSEVENZ_DLL={sevenz_dll}",
+            f"/DOUTPUT={output}", f"/DFILELIST={uninstall}",
+            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}",
+            str(Path(__file__).with_name("studio_full.nsi")),
+        ], check=True)
+    else:
+        subprocess.run([
+            str(compiler), "/V2", "/INPUTCHARSET", "UTF8",
+            f"/DSOURCE={source}", f"/DOUTPUT={output}", f"/DFILELIST={uninstall}",
+            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}",
+            str(Path(__file__).with_name("studio.nsi")),
+        ], check=True)
