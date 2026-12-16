@@ -123,6 +123,34 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
     assert error.value.code == 416
 
 
+def test_jobs_pass_font_choice_to_generate_options(service):
+    server, url, client = service
+    captured = {}
+
+    def runner(options, **kwargs):
+        captured["font"] = options.font
+        directory = Path(options.output_dir) / kwargs["task_id"]
+        directory.mkdir(parents=True)
+        for name in ("final.mp4", "subtitles.srt", "subtitles.json"):
+            (directory / name).write_bytes(b"ok")
+        return {"video": str(directory / "final.mp4"), "srt": str(directory / "subtitles.srt"),
+                "task_dir": str(directory), "subtitles": str(directory / "subtitles.json"),
+                "text_review": None, "fit_report": None, "effect_report": None}
+
+    server.manager.runner = runner
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(client.open(Request(url + "/api/jobs", data=json.dumps({
+        "import_id": imported["import_id"], "font": "KaiTi"}).encode())).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    assert status["status"] == "completed"
+    assert captured["font"] == "KaiTi"
+
+
 def test_jobs_reject_arbitrary_audio_filter(service):
     _, url, client = service
     imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
@@ -150,13 +178,26 @@ def test_jobs_validate_fit_options(service):
             "import_id": imported["import_id"], "reburn_task": "bad-id",
             "edited_subtitles": [{"index": 1, "start": 0, "end": 1, "text": "好"}]}).encode()))
     assert error3.value.code == 400
+    with pytest.raises(HTTPError) as error4:
+        client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "font": "KaiTi,Red"}).encode()))
+    assert error4.value.code == 400
 
 
-def test_presets_source_video_jobs_list_delete_and_cleanup(service):
+def test_presets_fonts_source_video_jobs_list_delete_and_cleanup(service):
     server, url, client = service
-    # 1. GET /api/presets
-    presets = json.loads(client.open(url + "/api/presets").read())["presets"]
-    assert any(p["id"] == "default" for p in presets)
+    # 1. GET /api/presets (delegates to Role A's subtitle_style.list_presets)
+    presets = json.loads(client.open(url + "/api/presets?width=720&height=1280").read())["presets"]
+    assert [p["name"] for p in presets] == ["default", "bold_short", "clean_box", "minimal"]
+    assert presets[0]["preview"]["orientation"] == "portrait"
+    assert presets[0]["preview"]["font_file"] == "SourceHanSansSC-Medium.otf"
+
+    # 1b. GET /api/fonts/{font_file} serves bundled OTF and rejects traversal
+    with client.open(url + "/api/fonts/SourceHanSansSC-Medium.otf") as fresp:
+        assert fresp.status == 200 and len(fresp.read(16)) == 16
+    with pytest.raises(HTTPError) as bad_font:
+        client.open(url + "/api/fonts/other.otf")
+    assert bad_font.value.code == 404
 
     def runner(options, **kwargs):
         directory = Path(options.output_dir) / kwargs["task_id"]

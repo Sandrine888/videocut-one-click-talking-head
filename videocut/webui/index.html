@@ -16,7 +16,8 @@
         <header>
           <div class="logo"></div>
           <strong>工作台</strong
-          ><button data-nav="refine" data-i="captions">字幕精修</button><button data-nav="queue" data-i="layers">
+          ><button data-nav="refine" data-i="captions">字幕精修</button
+          ><button data-nav="queue" data-i="layers">
             批量任务 <span id="nactive"></span></button
           ><button data-nav="history">历史记录</button>
           <div class="grow"></div>
@@ -182,7 +183,8 @@
         <aside>
           <div class="logo"></div>
           <button class="new" data-nav="add" data-i="plus">添加视频</button
-          ><button data-nav="refine" data-i="captions">字幕精修</button><button data-nav="home" data-i="house">工作台</button
+          ><button data-nav="refine" data-i="captions">字幕精修</button
+          ><button data-nav="home" data-i="house">工作台</button
           ><button data-nav="queue" data-i="layers">处理队列</button
           ><button data-nav="history" data-i="history">历史记录</button>
           <div class="grow"></div>
@@ -194,7 +196,9 @@
           <div class="row top">
             <h1 id="queue-title">批量工作台</h1>
             <div class="grow"></div>
-            <button id="open-settings" class="soft" data-i="settings-2">
+            <button id="cleanup" hidden class="soft" data-i="hard-drive">
+              清理缓存</button
+            ><button id="open-settings" class="soft" data-i="settings-2">
               出片设置
             </button>
           </div>
@@ -229,12 +233,39 @@
         </div>
       </section>
       <section id="empty-editor" hidden>
-<header><button data-nav="home" data-i="arrow-left">工作台</button><div class="logo"></div><i></i><b>字幕精修</b></header>
-<div class="studio"><section><div class="row"><h2 data-i="captions">字幕校对</h2></div><p class="hint">生成后可逐句定位和改字。</p></section>
-<section class="blank-stage"><span data-i="film"></span><h1>开始字幕精修</h1><p>先在工作台生成一条视频，再校对字幕、调整样式并导出。</p><button class="primary" data-nav="add" data-i="plus">选择视频</button><button data-nav="queue">查看任务队列</button></section>
-<section><div class="row"><h2 data-i="sliders-horizontal">画面与声音</h2></div><p class="hint">字幕样式、字号、位置与音频设置将在打开成片后可用。</p></section></div>
-<section class="timeline"><h2 data-i="audio-lines">时间轴</h2><p class="hint">生成后显示视频帧与音频波形。</p></section></section>
-<section id="editor" hidden>
+        <header>
+          <button data-nav="home" data-i="arrow-left">工作台</button>
+          <div class="logo"></div>
+          <i></i><b>字幕精修</b>
+        </header>
+        <div class="studio">
+          <section>
+            <div class="row"><h2 data-i="captions">字幕校对</h2></div>
+            <p class="hint">生成后可逐句定位和改字。</p>
+          </section>
+          <section class="blank-stage">
+            <span data-i="film"></span>
+            <h1>开始字幕精修</h1>
+            <p>先在工作台生成一条视频，再校对字幕、调整样式并导出。</p>
+            <button class="primary" data-nav="add" data-i="plus">
+              选择视频</button
+            ><button data-nav="queue">查看任务队列</button>
+          </section>
+          <section>
+            <div class="row">
+              <h2 data-i="sliders-horizontal">画面与声音</h2>
+            </div>
+            <p class="hint">
+              字幕样式、字号、位置与音频设置将在打开成片后可用。
+            </p>
+          </section>
+        </div>
+        <section class="timeline">
+          <h2 data-i="audio-lines">时间轴</h2>
+          <p class="hint">生成后显示视频帧与音频波形。</p>
+        </section>
+      </section>
+      <section id="editor" hidden>
         <header>
           <button
             class="icon"
@@ -274,6 +305,17 @@
               aria-label="查找字幕"
             />
             <div id="lines"></div>
+            <details id="timing">
+              <summary>调整当前字幕时间与分段</summary>
+              <div class="cue-tools">
+                <button data-edit="start-">起点 −0.1 秒</button
+                ><button data-edit="start+">起点 +0.1 秒</button
+                ><button data-edit="end-">终点 −0.1 秒</button
+                ><button data-edit="end+">终点 +0.1 秒</button
+                ><button data-edit="split">拆分本句</button
+                ><button data-edit="merge">合并下一句</button>
+              </div>
+            </details>
             <div class="proof">
               <button data-dialog="proof" data-i="sparkles">
                 AI 同音字检查</button
@@ -341,6 +383,14 @@
             </div>
             <div class="inner">
               <h3>字幕样式</h3>
+              <label class="font-choice"
+                >字体<select id="edit-font">
+                  <option value="">跟随字幕样式</option>
+                  <option>Source Han Sans SC</option>
+                  <option>Microsoft YaHei</option>
+                  <option>SimHei</option>
+                </select></label
+              >
               <div id="looks"><div class="choose"></div></div>
               <div class="row">
                 <label for="size">字幕大小</label><output id="sz"></output>
@@ -426,7 +476,19 @@
     </dialog>
     <dialog id="settings">
       <h2>更多出片设置</h2>
-      <label
+      <label class="switch" id="local-row"
+        ><input
+          type="checkbox"
+          id="local-review"
+        />先审阅本机检测到的重复、口误及停顿</label
+      ><label
+        >字幕字体<select id="font">
+          <option value="">跟随字幕样式</option>
+          <option>Source Han Sans SC</option>
+          <option>Microsoft YaHei</option>
+          <option>SimHei</option>
+        </select></label
+      ><label
         >本地识别<select id="asr">
           <option value="paraformer-zh">Paraformer · 支持热词</option>
           <option value="sensevoice" id="sense" disabled>
@@ -494,6 +556,7 @@
     </dialog>
     <dialog id="suggest">
       <h2>精简建议</h2>
+      <audio id="review-audio" preload="none"></audio>
       <div id="suggestions"></div>
       <button id="apply" class="primary full">应用所选建议并生成</button>
     </dialog>

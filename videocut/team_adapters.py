@@ -7,6 +7,7 @@ so command help and startup do not load the speech recognition model.
 from copy import deepcopy
 from dataclasses import asdict
 import importlib
+import inspect
 from pathlib import Path
 import re
 
@@ -49,7 +50,7 @@ def build_subtitles(transcript, template, media):
 def map_d_template(template, media):
     """Map A's effective template to D's documented schema, without defaults drift."""
     style = load_style(media["width"], media["height"], template=template)
-    return {
+    mapped = {
         "orientation": style.orientation,
         "chars_per_line": {name: [template[name]["target_min_chars"], template[name]["max_chars"]]
                            for name in ("portrait", "landscape")},
@@ -62,9 +63,13 @@ def map_d_template(template, media):
         "colors": {"primary": _ass_color(style.text_color),
                    "outline": _ass_color(style.outline_color),
                    "highlight": _ass_color(style.accent_color)},
+        "chapter_badge_ms": style.chapter_badge_ms,
         "effects": {"fade_in_ms": style.fade_in_ms, "highlight_max_per_segment": 1,
                     "badge": {"enabled": True, "position": "top_right", "shrink_when_speaking": True}},
     }
+    if template.get("accent_terms"):
+        mapped["accent_terms"] = list(template["accent_terms"])
+    return mapped
 
 
 def _plain_ass(text):
@@ -89,9 +94,12 @@ def build_d_effects(segments, template, task_dir, media):
     write_json(task_dir / "d_effective_config.json", d_template)
     values = [asdict(segment) for segment in segments]
     chapters = template.get("chapters")
-    rendered = effects.render_ass(deepcopy(values), template=deepcopy(d_template),
-                                  chapters=deepcopy(chapters),
-                                  out_path=str(task_dir / "d_raw.ass"), effects_on=True)
+    render_kwargs = dict(template=deepcopy(d_template),
+                         chapters=deepcopy(chapters),
+                         out_path=str(task_dir / "d_raw.ass"), effects_on=True)
+    if "meta_path" in inspect.signature(effects.render_ass).parameters:
+        render_kwargs["meta_path"] = str(task_dir / "d_highlights.json")
+    rendered = effects.render_ass(deepcopy(values), **render_kwargs)
     generated = pysubs2.load(str(rendered), encoding="utf-8")
     body = [event for event in generated if not event.is_comment and event.style != "Badge"]
     issues = []
@@ -170,14 +178,20 @@ def d_preview_adapters():
 def release_adapters():
     """One default workflow for Python, CLI, HTTP and the double-click launcher."""
     from .pipeline import PipelineAdapters
+    from .slip_detect import detect_local_suggestions
     from .verify import verify
 
-    return PipelineAdapters(effect_builder=build_d_effects, verifier=verify)
+    return PipelineAdapters(
+        effect_builder=build_d_effects,
+        verifier=verify,
+        local_analyzer=detect_local_suggestions,
+    )
 
 
 def static_adapters():
     """Explicit static rendering option, retaining E's quality report."""
     from .pipeline import PipelineAdapters
+    from .slip_detect import detect_local_suggestions
     from .verify import verify
 
-    return PipelineAdapters(verifier=verify)
+    return PipelineAdapters(verifier=verify, local_analyzer=detect_local_suggestions)

@@ -83,6 +83,17 @@ def inspect_media(path, *, require_audio=True):
                 audio_codec=audio.get("codec_name") if audio else None)
 
 
+def with_bundled_fonts(filter_arg):
+    """Escape the font directory for FFmpeg's option and filtergraph parsers."""
+    directory = Path(__file__).resolve().parent / "presets" / "fonts"
+    for weight in ("Medium", "Bold"):
+        font = directory / f"SourceHanSansSC-{weight}.otf"
+        if not font.is_file():
+            raise MediaError(f"缺少内置字幕字体：{font.name}")
+    path = directory.as_posix().replace(":", r"\:").replace("'", r"\'")
+    return filter_arg + ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
+
+
 def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, music=False):
     # Use a short relative asset name and a private cwd: Windows drive letters,
     # apostrophes and Unicode input paths never become FFmpeg filter syntax.
@@ -93,6 +104,8 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
     if subtitle_asset != safe_asset:
         shutil.copyfile(subtitle_asset, safe_asset)
     filter_arg = f"subtitles=filename={safe_asset.name}"
+    if suffix == ".ass":
+        filter_arg = with_bundled_fonts(filter_arg)
     input_media = inspect_media(input_path)
     from .quality import audio_plan, video_plan, color_args
     video = video_plan(input_media)

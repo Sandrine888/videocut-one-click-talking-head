@@ -16,7 +16,7 @@ import uuid
 
 from .media import check_tools, inspect_media, render_video, verified_silences
 from .transcribe import transcribe_with_cache
-from .subtitle_style import load_template
+from .subtitle_style import list_presets, load_template, normalize_font_name
 
 STAGES = ("识别", "字幕", "动效", "导出")
 CHECK_CATEGORIES = ("字幕准确", "断句与标点", "同步与时间轴", "视觉与动效", "输出完整", "速度与可靠性")
@@ -51,49 +51,6 @@ def write_json(path, value):
         pending.unlink(missing_ok=True)
 
 
-def list_presets():
-    """Discover Role A's bundled subtitle presets; always includes 'default'."""
-    presets_dir = Path(__file__).resolve().parent / "presets"
-    items = []
-    seen = set()
-    if presets_dir.is_dir():
-        for path in sorted(presets_dir.glob("*.json")):
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
-                continue
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8-sig"))
-                if not isinstance(raw, dict):
-                    continue
-                resolved = load_template(raw)
-                items.append(dict(
-                    id=path.stem,
-                    name=str(raw.get("label") or path.stem),
-                    description=str(raw.get("description") or ""),
-                    template=resolved,
-                ))
-                seen.add(path.stem)
-            except (OSError, ValueError):
-                continue
-    if "default" not in seen:
-        items.insert(0, dict(
-            id="default",
-            name="默认 · 暖白知识口播",
-            description="暖白细描边，默认横竖屏安全区。",
-            template=load_template(),
-        ))
-    return items
-
-
-def load_preset(name):
-    """Load one named preset from videocut/presets/ or built-in default."""
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
-        raise ValueError("预设名称无效。")
-    for item in list_presets():
-        if item["id"] == name:
-            return dict(item["template"])
-    raise ValueError(f"找不到字幕预设：{name}")
-
-
 @dataclass
 class GenerateOptions:
     video: str
@@ -111,6 +68,7 @@ class GenerateOptions:
     target_orientation: Optional[str] = None
     fit_mode: str = "off"
     hotword: str = ""
+    font: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
     preset: Optional[str] = None
@@ -238,25 +196,30 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
+        font = normalize_font_name(options.font)
         if bool(options.reburn_task) != bool(options.edited_subtitles):
             raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
         effective_fit = ("auto" if options.target_orientation and options.fit_mode == "off"
                          else options.fit_mode)
         check_tools()
         media = inspect_media(options.video)
-        base_template = load_preset(options.preset) if options.preset else {}
+        raw_template = {}
         if options.template:
-            user_tpl = json.loads(Path(options.template).read_text(encoding="utf-8-sig"))
-            if not isinstance(user_tpl, dict):
-                raise ValueError("模板配置必须是一个对象。")
-            template = load_template({**base_template, **user_tpl}) if base_template else load_template(user_tpl)
+            raw_template = json.loads(Path(options.template).read_text(encoding="utf-8-sig"))
         elif adapters.template_loader:
-            loaded = adapters.template_loader()
-            if not isinstance(loaded, dict):
-                raise ValueError("模板配置必须是一个对象。")
-            template = load_template({**base_template, **loaded}) if base_template else load_template(loaded)
-        else:
-            template = load_template(base_template) if base_template else load_template({})
+            raw_template = adapters.template_loader()
+        if not isinstance(raw_template, dict):
+            raise ValueError("模板配置必须是一个对象。")
+        # Never pass {"preset": None} into Role A's load_template().
+        if "preset" in raw_template and raw_template["preset"] in (None, ""):
+            raw_template = {k: v for k, v in raw_template.items() if k != "preset"}
+        preset_arg = options.preset if options.preset else None
+        template = load_template(raw_template, preset=preset_arg)
+        if font:
+            # A owns typography; apply the user's choice to both platform slots
+            # so the same task stays portable and preserves one subtitle style.
+            template["font_windows"] = font
+            template["font_other"] = font
         if type(options.subtitle_scale) is not int or not 75 <= options.subtitle_scale <= 125:
             raise ValueError("字幕大小应在 75% 至 125% 之间。")
         for profile in ("portrait", "landscape"):
@@ -528,6 +491,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       fit=fit_plan,
                       fit_report=str(fit_report) if fit_report else None,
                       effect_report=str(task_dir / "d_contract.json") if (task_dir / "d_contract.json").is_file() else None,
+                      highlights=str(task_dir / "d_highlights.json") if (task_dir / "d_highlights.json").is_file() else None,
                       quality_status="not_tested",
                       subtitles=str(task_dir / "subtitles.json"), input_media=media,
                       processing=processing, output_media=output_media, trim_silence=options.trim_silence,

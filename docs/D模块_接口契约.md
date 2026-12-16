@@ -1,10 +1,11 @@
-# D 模块 · 跨模块接口契约 v1.4
+# D 模块 · 跨模块接口契约 v1.5
 
 > 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
 > 所有输入均为 JSON 可序列化对象；D 只读不改 C 的文本、只读 A 的配置。
 > v1.3（2026-12-01）：按 PRD 验收报告修复换行保真、自检有效性、高亮跨行、错误契约四项。
 > v1.4（2026-12-07）：按新版分工说明新增横竖屏缩放/裁切（`crop_plan`/`fit_video`，`render(fit=...)`、CLI `--fit`）。
+> v1.5（2026-12-15）：按下一阶段分工——动效尊重 A 多套预设（`accent_terms` 选词、`chapter_badge_ms` 角标时长封顶）、新增高亮元数据 `highlight_word` 输出，供前端叠加层「预览=成片」同步。
 
 ## 1. 输入约定
 
@@ -40,6 +41,8 @@
 | `colors.*` | str | ASS 色 `&HAABBGGRR&` | — |
 | `effects.fade_in_ms` | int | **毫秒**，合法区间 80–150 | 越界钳制并打警告；非数字抛 `InputError` |
 | `effects.badge.enabled` / `.shrink_when_speaking` | bool | — | — |
+| `accent_terms`（兼容键名 `glossary`，顶层） | list[str] | v1.5：A 预设的高亮词表，**列表顺序即优先级**（与 A `_accent_span` 口径一致）。未配置时沿用 D 内置样例词表→数字兜底；配置后不再数字兜底（避免 D 单方面高亮） | 非字符串列表或含空白项抛 `InputError` |
+| `chapter_badge_ms`（顶层，亦支持 `effects.` 下） | int | v1.5：章节角标显示时长上限（毫秒），默认 **1200**（A `template_defaults.json` 同值）。角标不再占满整个章节 | 非正数/非数字抛 `InputError` |
 
 ### 1.3 `chapters` —— 章节切换点（可选，默认 `None`＝不加角标）
 
@@ -47,6 +50,11 @@
 |---|---|---|---|
 | `start` | float | 是 | ≥ 0，单位秒；整个列表须按 `start` 严格递增 |
 | `label` | str | 是 | 非空，角标显示文字 |
+
+角标语义（v1.5）：轻动效版**每个章节恒生成 1 个角标**（数量=章节数，含最后一章与超短
+章节，不再因时间窗为负被丢弃）；显示时长封顶到 `chapter_badge_ms`（默认 1200ms），
+从 `start` 起显示后自动消失，不再占满整章直至下一章节——与 B `build_d_effects` 的
+`chapter_count_changed` / `chapter_duration_exceeded` 两项契约检查严格兼容。
 
 CLI 未提供 `--chapters` 时 D 用 `auto_chapters(segments)` 自动生成（每节约 ≥12s 口播）。
 
@@ -57,10 +65,13 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 
 ## 2. 输出约定
 
-### 2.1 `render_ass(segments, template=None, chapters=None, out_path=None, effects_on=True) -> str`
+### 2.1 `render_ass(segments, template=None, chapters=None, out_path=None, effects_on=True, meta_path=None) -> str`
 
 只要字幕、不碰视频。**返回 ASS 文件路径（str）**。`out_path` 缺省写
-`effects_output/light.ass`（或 `noeffects.ass`）。
+`effects_output/light.ass`（或 `noeffects.ass`）。`meta_path`（v1.5）给出时同步写
+高亮元数据 JSON（结构见 §2.6；`effects_on=False` 时 `highlight_word` 全为 `null`）。
+轻动效版 ASS 的 `[Script Info]` 恒内嵌 `D-Highlights: <单行 JSON>`，与 `meta_path`
+落盘内容逐字一致——B 的 `d_raw.ass` 无需额外参数即可携带元数据。
 
 ### 2.2 `render(video, segments, template=None, chapters=None, out_dir="effects_output", orientation="auto", run_check=True, fit="off") -> RenderResult`
 
@@ -80,6 +91,7 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 | `checks` | dict | `{"face_block": int, "edge_touch": int, "over_two_lines": int}`（按违规帧数计） |
 | `valid` | bool | 自检报告是否逐条覆盖有效（`run_check=False` 时恒为 True） |
 | `fit` | dict \| None | 缩放/裁切方案（`fit="off"` 时 None）；含 `mode`/`filter`/`crop`/`subject_kept`/`video` |
+| `highlight_meta` | str \| None | v1.5：`<out_dir>/d_highlights.json` 路径（与轻动效 ASS 内嵌元数据一致），供 E 前端叠加层同步高亮 |
 | `.ok` | property | bool，checks 全 0 **且** `valid` 为真才通过 |
 
 ### 2.4 `check_frames` 报告结构（v1.3 有效性强化）
@@ -123,7 +135,34 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 ### 2.3 底层函数（保留，供细粒度调用）
 
 `load_template` / `build_ass`（返回 `pysubs2.SSAFile`）/ `burn` /
-`render_pair`（返回两版路径 dict）/ `check_frames`（返回报告 dict）。
+`render_pair`（返回两版路径 dict，v1.5 起附 `meta` 键）/ `check_frames`（返回报告 dict）。
+
+### 2.6 高亮元数据 `highlight_word`（v1.5 新增，分工：避免「预览没高亮、成片突然变色」）
+
+**`highlight_metadata(segments, template=None) -> List[Dict]`** —— 纯函数，与
+`build_ass` 完全同一选词口径（含「词跨 C 分行或超单行字数则放弃高亮」约束）。返回：
+
+```json
+[{"index": 2, "start": 3.2, "end": 6.0, "text": "今天聊聊 FunASR 的用法。",
+  "highlight_word": "FunASR"}]
+```
+
+时间为秒 float；`highlight_word` 为 `str | null`；`text` 为分行归一（`\N`）后的正文。
+
+三个出口，内容逐字一致：
+1. **ASS 内嵌**：轻动效版 `[Script Info] D-Highlights = 上述数组的单行 JSON`
+   （`render_ass` 产出的 `d_raw.ass`、`render` 的 `ass_light` 均含）；
+2. **sidecar**：`render_ass(meta_path=...)` / `render()` / `render_pair()` 落盘
+   `d_highlights.json`，外层为 `{"schema_version": 1, "owner": "D",
+   "generated_by": "...", "highlights": [...]}`（与 `d_contract.json` 同款头部）；
+3. **`RenderResult.highlight_meta`**：sidecar 路径。
+
+**给 E 的用法**：播放器叠加层按 `index`（或 start/end）对齐字幕条，读
+`highlight_word` 着色，即可与成片逐条一致。**给 B 的提醒**：`map_d_template`
+目前未把 A 的 `accent_terms`、`chapter_badge_ms` 转发进 `d_template`——不转发时
+D 按内置样例词表+数字兜底选词、角标按默认 1200ms 封顶（与 A 默认值一致，契约可过；
+但 A 换预设词表后成片高亮将与 A 静态预览不一致）。建议 B 在 `map_d_template` 中补两行
+透传，D 侧零改动即自动尊重 A 预设词表。
 
 ## 3. 错误处理
 
@@ -138,6 +177,10 @@ str/Path，指向存在的 MP4（或 ffmpeg 可解码文件）。分辨率用于
 高亮规则补充（v1.3）：高亮词作为**不可分割整体**参与折行——放不下整词挪到下一行；
 若该词横跨 C 已排好的分行或本身超过单行字数，则**放弃高亮**，绝不为加高亮而拆词或拆行。
 每条 Dialogue 的高亮颜色标签恒 ≤1。
+
+高亮选词口径（v1.5）：A 预设给了 `accent_terms` 时**按列表顺序**取第一个在正文出现的
+词（与 A `_accent_span` 一致），且不再数字兜底；未给时维持 D 原规则（样例词表最早出现
+优先，其次数字）。实际选中的词逐条经 §2.6 元数据对外暴露。
 
 CLI 退出码：`0` 成功；`1` 自检有违规；`2` 上述接口错误；`64` 命令行参数用法错误。
 
@@ -169,5 +212,11 @@ python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation p
 ## 5. 待与其它模块确认的事项
 
 - A：`template` 最终字段名若有出入，只需在 `load_template` 里做一层映射，D 功能不动。
+  v1.5 预设接入后请确认：高亮词表键名 `accent_terms`、角标时长键名 `chapter_badge_ms`
+  （与 `template_defaults.json` 同名即可，D 直接读）。
+- B：**建议在 `map_d_template` 中转发 `accent_terms` 与 `chapter_badge_ms`**（各一行，
+  D 侧零改动即尊重 A 预设）；`build_d_effects` 现有契约检查与 v1.5 行为完全兼容，
+  另可直接读 `d_raw.ass` 内嵌 `D-Highlights` 或复制 `d_highlights.json` 给前端。
 - C：`segments` 若带毫秒整数时间戳，请在 C→D 边界换算成秒 float（D 不做单位猜测）。
-- E：若 E 统一负责烧录，用 `render_ass` 拿 ASS 即可，不必调 `render`。
+- E：若 E 统一负责烧录，用 `render_ass` 拿 ASS 即可，不必调 `render`。前端实时叠加层
+  的高亮词请读 §2.6 元数据（按 `index` 对齐），不要自行重新选词。

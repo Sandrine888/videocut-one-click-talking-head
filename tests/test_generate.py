@@ -84,6 +84,29 @@ def test_invalid_timeline_is_rejected(segments):
         pipeline.canonical_segments(segments, 2)
 
 
+def test_font_override_reaches_template_and_effective_config(workflow):
+    seen = {}
+    segments = [SubtitleSegment(1, 0.2, 1.1, "你好。")]
+    def builder(transcript, template):
+        seen.update(template)
+        return segments
+    adapters = pipeline.PipelineAdapters(template_loader=lambda: {"name": "test"},
+                                         subtitle_builder=builder)
+    workflow.font = "KaiTi"
+    result = pipeline.generate(workflow, adapters=adapters)
+    assert seen["font_windows"] == seen["font_other"] == "KaiTi"
+    config = json.loads(Path(result["task_dir"], "effective_config.json").read_text(encoding="utf-8"))
+    assert config["template"]["font_windows"] == "KaiTi"
+    assert config["template"]["font_other"] == "KaiTi"
+    assert config["options"]["font"] == "KaiTi"
+
+
+def test_invalid_font_is_rejected_before_export(workflow):
+    workflow.font = "KaiTi,Red"
+    with pytest.raises(pipeline.GenerationError, match="字幕字体"):
+        pipeline.generate(workflow)
+
+
 def test_shared_subtitle_data_is_given_to_d(workflow):
     seen = []
     segments = [SubtitleSegment(1, 0.2, 1.1, "你好。")]
@@ -190,8 +213,8 @@ def test_hotword_passes_to_recognizer_and_keys_cache(tmp_path):
 
 def test_preset_discovery_and_quick_local_review_apply(workflow, tmp_path, monkeypatch):
     presets = pipeline.list_presets()
-    assert any(item["id"] == "default" for item in presets)
-    with pytest.raises(pipeline.GenerationError, match="找不到字幕预设"):
+    assert [item["name"] for item in presets] == ["default", "bold_short", "clean_box", "minimal"]
+    with pytest.raises(pipeline.GenerationError, match="字幕预设无效"):
         pipeline.generate(pipeline.GenerateOptions(workflow.video, str(tmp_path / "bad-preset"), preset="nope"))
 
     # Quick mode local_review -> review_task + selected_ids apply flow (no API needed)

@@ -18,6 +18,16 @@ Windows 下准备好项目依赖、FFmpeg 和模型后，双击根目录的 **�
 
 网页使用 `python -m videocut.cli serve` 启动。命令行 `python -m videocut.cli generate 原片.mp4` 默认快剪。进阶模式使用 `--mode advanced`，需要先在本机网页配置，选加 `--auto-apply` 执行自动精简。
 
+### 切换字幕字体
+
+网页“可选设置 → 字幕字体”可填写本机已安装的字体名称，例如 `Microsoft YaHei`（微软雅黑）、`SimHei`（黑体）、`KaiTi`（楷体）、`SimSun`（宋体）或 `Source Han Sans SC`（思源黑体）。留空使用模板默认字体；字体缺失时由系统回退。命令行对应：
+
+```bash
+python -m videocut.cli generate 原片.mp4 --font "KaiTi"
+```
+
+字体只改变字幕样式，不触发重新识别；已有任务可在结果页修改字幕后重新烧录。
+
 ### 只有转录 JSON 时：直接生成可读 SRT
 
 ```bash

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from videocut.output.styled import burn_subtitles, read_srt
-from videocut.subtitle_style import SubtitleCue, build_ass, check_layout, layout_cue, load_style, load_template, visible_count
+from videocut.subtitle_style import SubtitleCue, build_ass, check_layout, layout_cue, load_style, load_template, normalize_font_name, visible_count
 
 
 class SubtitleStyleTests(unittest.TestCase):
@@ -26,6 +26,14 @@ class SubtitleStyleTests(unittest.TestCase):
         template = load_template({"side_margin_ratio": 0.10, "landscape": {"side_margin_ratio": 0.12}})
         self.assertEqual(load_style(720, 1280, template=template).margin_x, 72)
         self.assertEqual(load_style(1280, 720, template=template).margin_x, 154)
+
+    def test_font_name_is_validated_and_applied_to_style(self):
+        self.assertEqual(load_style(720, 1280, font="KaiTi").font, "KaiTi")
+        self.assertEqual(normalize_font_name("  Microsoft YaHei  "), "Microsoft YaHei")
+        for bad in ("KaiTi,Red", "KaiTi\nRed", "KaiTi{}", "C:/fonts/kaiti.ttf"):
+            with self.subTest(font=bad):
+                with self.assertRaises(ValueError):
+                    normalize_font_name(bad)
 
     def test_preserved_rows_use_the_portrait_width_without_hiding_real_overflow(self):
         cue = SubtitleCue("7", 0, 1200, "比如说嗯，现在最火的 AI 大模型，")

@@ -54,7 +54,7 @@ print(predict('你好欢迎使用快剪'))
     if not args.lite:
         code += "import funasr,torch,torchaudio\n"
     subprocess.run([out/"runtime/python.exe", "-I", "-B", "-c", code], cwd=out, check=True)
-    manifest = dict(version=2026121504, lite=args.lite,
+    manifest = dict(version=2026121601, lite=args.lite,
         base_revision=subprocess.check_output(["git","rev-parse","HEAD"], cwd=ROOT, text=True).strip(),
         hashes={str(p.relative_to(out)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for folder in ("videocut","models") for p in (out/folder).rglob("*") if p.is_file()})

@@ -57,7 +57,7 @@ def test_workspace_resources_and_queue(tmp_path):
                 assert json.load(response)["paused"] is paused
             with client.open(base + "/api/jobs") as response:
                 assert json.load(response)["paused"] is paused
-        assert {"default", "gold", "mint", "white"} <= {p["id"] for p in list_presets()}
+        assert {"default", "gold", "mint", "white"} <= {p["id"] for p in json.load(client.open(base + "/api/presets?studio=1"))["presets"]}
     finally:
         server.shutdown()
         server.server_close()

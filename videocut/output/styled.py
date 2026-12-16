@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from ..subtitle_style import SubtitleCue, build_ass, load_style
+from ..subtitle_style import PRESET_NAMES, SubtitleCue, build_ass, load_style, preview_style
 
 
 _CLOCK = r"(\d{2,}):([0-5]\d):([0-5]\d)[,.](\d{3})"
@@ -27,11 +27,11 @@ def _milliseconds(parts: tuple[str, ...]) -> int:
 
 
 def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict, *,
-                      preserve_lines: bool = False) -> tuple[Path, Path]:
+                      preserve_lines: bool = False, preset: str | None = None) -> tuple[Path, Path]:
     """Build ASS from B's final seconds timeline without another video encode."""
     from ..pipeline import write_json
 
-    style = load_style(media["width"], media["height"], template=template)
+    style = load_style(media["width"], media["height"], template=template, preset=preset)
     cues = [SubtitleCue(str(s.index), round(s.start * 1000), round(s.end * 1000), s.text)
             for s in segments]
     ass, checks = build_ass(cues, style, protected_terms=template.get("protected_terms", ()),
@@ -39,7 +39,7 @@ def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict, *,
     failed = [check for check in checks if not check["ok"]]
     report_path = task_dir / "layout.json"
     write_json(report_path, dict(schema_version=1, ok=not failed, style=asdict(style),
-                                 cue_count=len(cues), failed_cues=len(failed), cues=checks))
+                                 preview=preview_style(style), cue_count=len(cues), failed_cues=len(failed), cues=checks))
     if failed:
         raise ValueError(f"字幕排版失败：第 {failed[0]['cue_id']} 条超出排版限制。详情见 layout.json。")
     asset = task_dir / "subtitles.ass"
@@ -111,6 +111,7 @@ def burn_subtitles(
     protected_terms: tuple[str, ...] = (),
     accent_terms: tuple[str, ...] = (),
     font: str | None = None,
+    preset: str = "default",
     source_han_dir: str | Path | None = None,
     opening_title: str | None = None,
 ) -> dict:
@@ -133,7 +134,7 @@ def burn_subtitles(
         font = "Source Han Sans SC Medium"
     cues = read_srt(srt)
     video = _probe_video(source)
-    style = load_style(video.width, video.height, font=font)
+    style = load_style(video.width, video.height, font=font, preset=preset)
     ass, checks = build_ass(
         cues, style, protected_terms=protected_terms, accent_terms=accent_terms,
         source_han=bool(bundled_fonts), opening_title=opening_title,
@@ -146,6 +147,7 @@ def burn_subtitles(
         "cue_count": len(checks),
         "failed_cues": failed,
         "style": asdict(style),
+        "preview": preview_style(style),
         "cues": checks,
     }
     if bundled_fonts:
@@ -171,6 +173,9 @@ def burn_subtitles(
             for font_file in bundled_fonts:
                 shutil.copyfile(font_file, font_stage / font_file.name)
             filtergraph += ":fontsdir=fonts"
+        else:
+            from ..media import with_bundled_fonts
+            filtergraph = with_bundled_fonts(filtergraph)
         with tempfile.NamedTemporaryFile(prefix=".videocut-", suffix=".mp4", dir=target.parent, delete=False) as stage:
             pending = Path(stage.name)
         try:
@@ -198,6 +203,7 @@ def main() -> None:
     parser.add_argument("video", type=Path)
     parser.add_argument("srt", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--preset", choices=PRESET_NAMES, default="default", help="Subtitle style preset.")
     parser.add_argument("--report", type=Path, help="Write per-cue layout results as JSON.")
     fonts = parser.add_mutually_exclusive_group()
     fonts.add_argument("--font", help="Override the default installed CJK font family.")
@@ -208,7 +214,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         result = burn_subtitles(
-            args.video, args.srt, args.output, report_path=args.report,
+            args.video, args.srt, args.output, report_path=args.report, preset=args.preset,
             protected_terms=tuple(args.protect_term), accent_terms=tuple(args.accent_term), font=args.font,
             source_han_dir=args.source_han_dir, opening_title=args.opening_title,
         )

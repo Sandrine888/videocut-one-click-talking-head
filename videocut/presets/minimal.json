@@ -1,0 +1,10 @@
+{
+  "preset": "minimal",
+  "label": "教程访谈 · 简约小字",
+  "text_color": "#F7F8FA",
+  "accent_color": "#AFE4FF",
+  "outline_ratio": 0.035,
+  "shadow_opacity": 0.48,
+  "portrait": {"font_short_edge_ratio": 0.047},
+  "landscape": {"font_short_edge_ratio": 0.058}
+}

@@ -8,13 +8,14 @@ from pathlib import Path
 import re
 import secrets
 import threading
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
 import webbrowser
 
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
-from .pipeline import GenerateOptions, list_presets, load_adapters, write_json
+from .pipeline import GenerateOptions, load_adapters, write_json
+from .subtitle_style import list_presets, normalize_font_name
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -92,7 +93,22 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     update = json.loads(status.read_text(encoding="utf8")) if status.is_file() else {}
                     self.json({**available(), **update})
                 elif path == "/api/presets":
-                    self.json({"presets": list_presets()})
+                    query = parse_qs(urlsplit(self.path).query)
+                    width = int(query.get("width", ["1280"])[0])
+                    height = int(query.get("height", ["720"])[0])
+                    items = list_presets(width, height)
+                    if query.get("studio") == ["1"]:
+                        from .subtitle_style import load_template
+                        items.extend({"name": name, "label": load_template(preset=name)["label"]}
+                                     for name in ("mint", "white", "gold"))
+                        for item in items:
+                            item.update(id=item["name"], template=load_template(preset=item["name"]))
+                    self.json({"presets": items})
+                elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
+                    font_path = Path(__file__).resolve().parent / "presets" / "fonts" / match[1]
+                    if not font_path.is_file():
+                        raise KeyError("内置字体文件不可用。")
+                    self.send_file(font_path, download=False)
                 elif path == "/api/jobs":
                     jobs = manager.list_jobs()
                     self.json({"jobs": jobs, "paused": manager.paused,
@@ -116,7 +132,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                    note="语音识别使用本地模型。"))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|text_review|fit_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -256,6 +272,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if type(scale) is not int or not 75 <= scale <= 125 or (
                             bottom is not None and (type(bottom) is not int or not 8 <= bottom <= 35)):
                         raise ValueError("字幕大小或底边距超出范围。")
+                    font = normalize_font_name(data.get('font', ''))
                     preset = data.get('preset') or None
                     local_review = data.get('local_review', False)
                     audio_mode = data.get('audio_mode')
@@ -291,14 +308,14 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               output_dir=str(root / "results"), trim_silence=trim, mode=mode, auto_apply=auto,
                                               review_task=review, selected_ids=tuple(ids),
                                               target_orientation=target_orientation, fit_mode=fit_mode,
-                                              hotword=hotword, reburn_task=reburn_task, audio_mode=audio_mode,
+                                              hotword=hotword, font=font, reburn_task=reburn_task, audio_mode=audio_mode,
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
                                               subtitle_scale=scale, subtitle_bottom=bottom,
                                               preset=preset, local_review=local_review)
                     req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}"
-                    self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}{req_suffix}"), 202)
+                    self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):

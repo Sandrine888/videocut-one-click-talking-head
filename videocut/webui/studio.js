@@ -115,7 +115,10 @@ for (const b of all("[data-dialog]"))
 for (const b of all("[data-nav]"))
   b.onclick = () => {
     const page = b.dataset.nav;
-    if (page === "refine") { enterRefinement(); return; }
+    if (page === "refine") {
+      enterRefinement();
+      return;
+    }
     go(page === "add" ? "home" : page);
     if (page === "add") $("pick").click();
   };
@@ -144,11 +147,18 @@ function go(page, keep = false) {
     $("find").value = "";
   }
   closeModal();
+  $("cleanup").hidden = page !== "history";
   state.page = page;
   state.watch = null;
   const panel = page === "history" ? "queue" : page;
-  for (const id of ["home", "queue", "editor", "empty-editor"]) $(id).hidden = panel !== id;
-  document.body.className = { home: "A", queue: "C", editor: "B", "empty-editor": "B" }[panel];
+  for (const id of ["home", "queue", "editor", "empty-editor"])
+    $(id).hidden = panel !== id;
+  document.body.className = {
+    home: "A",
+    queue: "C",
+    editor: "B",
+    "empty-editor": "B",
+  }[panel];
   for (const b of all("aside [data-nav]"))
     b.classList.toggle("active", b.dataset.nav === page);
   if (panel === "queue") renderJobs();
@@ -283,6 +293,7 @@ $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
 async function mode(pro) {
   state.pro = pro;
+  $("local-row").hidden = pro;
   pressed($("quick"), !pro);
   pressed($("pro"), pro);
   $("advanced").hidden = !pro;
@@ -334,6 +345,8 @@ $("reset").onclick = () => {
   $("asr").value = state.features.lite ? "sensevoice" : "paraformer-zh";
   $("hotword").value = $("chapters").value = "";
   $("preset").value = "default";
+  $("local-review").checked = false;
+  $("font").value = "";
   for (const id of ["auto", "music", "punctuation", "speakers"])
     $(id).checked = false;
   checked("trim", false);
@@ -358,6 +371,8 @@ $("generate").onclick = () => {
     music: $("music").checked,
     chapters: $("chapters").value,
     preset: $("preset").value,
+    font: $("font").value,
+    local_review: !state.pro && $("local-review").checked,
   };
   submit(
     state.files.map((f) => ({ ...options, import_id: f.import_id })),
@@ -380,6 +395,7 @@ function reuse(job) {
     audio_mode: o.audio_mode,
     punctuation: o.punctuation || false,
     preset: o.preset,
+    font: o.font || "",
     subtitle_scale: o.subtitle_scale || 100,
     subtitle_bottom: o.subtitle_bottom,
   };
@@ -603,7 +619,9 @@ function renderJobs() {
           esc(progress) +
           '</div><div class="buttons">' +
           primary +
-          secondary +
+          (history
+            ? button("delete", "trash-2", "删除这条历史任务及成片")
+            : secondary) +
           "</div></div>"
         );
       })
@@ -657,6 +675,17 @@ $("queue-list").onclick = $("recent").onclick = async (e) => {
   const id = e.target.closest("[data-job]")?.dataset.job;
   if (!id) return;
   state.watch = null;
+  if (e.target.closest("[data-act=delete]")) {
+    if (!confirm("删除此任务的成片、字幕和记录？原始视频会保留。")) return;
+    try {
+      await api("/api/jobs/" + id, { method: "DELETE" });
+      localStorage.removeItem("studio-" + id);
+      await refresh();
+    } catch (err) {
+      errorText(err);
+    }
+    return;
+  }
   if (e.target.closest("[data-act=cancel]")) {
     try {
       await post("/api/jobs/" + id + "/cancel", {});
@@ -763,40 +792,24 @@ function setupEditor(report) {
     $(id).href = base + "/" + key;
     $(id).hidden = !r[key];
   }
+  ed.originalCues = structuredClone(cues);
+  if (r.highlights)
+    api(base + "/highlights")
+      .then((data) => {
+        if (ed !== state.editor) return;
+        ed.highlights = Object.fromEntries(
+          (data.highlights || []).map((h) => [h.index, h.highlight_word]),
+        );
+        paint();
+      })
+      .catch(() => {});
   const stem = name.replace(/\.[^.]+$/, "");
   $("video-download").download = stem + "-快剪.mp4";
   $("srt-download").download = stem + "-字幕.srt";
   $("query").hidden = true;
   $("query").value = "";
-  $("lines").replaceChildren();
-  $("lines").scrollTop = 0;
-  if (!cues.length) $("lines").textContent = "没有可编辑的字幕。";
-  for (const [i, c] of cues.entries()) {
-    const row = document.createElement("div");
-    row.className = "cue";
-    const jump = document.createElement("button");
-    jump.textContent = fmt(c.start);
-    jump.title = c.start.toFixed(2) + " – " + c.end.toFixed(2) + " 秒";
-    jump.onclick = () => seek(c.start + 0.01, false);
-    const box = document.createElement("textarea");
-    box.value = c.text;
-    box.rows = c.text.split("\n").length;
-    box.spellcheck = false;
-    box.setAttribute("aria-label", "字幕 " + (i + 1));
-    box.onfocus = () => {
-      player.pause();
-      if (ed.index !== i) seek(c.start + 0.01, false);
-    };
-    box.oninput = () => {
-      fitBox(box);
-      changed(true);
-    };
-    ed.boxes.push(box);
-    row.append(jump, box);
-    $("lines").append(row);
-  }
-  ed.boxes.forEach(fitBox);
-  $("review").hidden = r.mode !== "advanced";
+  renderCueRows(ed);
+  $("review").hidden = r.mode !== "advanced" && r.action !== "review";
   $("review").textContent =
     r.action === "review" ? "审阅精简建议" : "查看精简记录";
   $("suggestions").replaceChildren();
@@ -835,6 +848,27 @@ function setupEditor(report) {
     const why = document.createElement("small");
     why.textContent = s.kind + " · " + s.reason;
     label.append(why);
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.textContent = "试听原声";
+    listen.className = "soft";
+    listen.onclick = (e) => {
+      e.preventDefault();
+      const audio = $("review-audio");
+      audio.onloadedmetadata = null;
+      const play = () => {
+        audio.currentTime = Math.max(0, s.start - 1);
+        audio.play().catch(() => notice("原声暂时无法播放"));
+      };
+      audio.ontimeupdate = () => {
+        if (audio.currentTime >= s.end + 1) audio.pause();
+      };
+      if (audio.getAttribute("src") !== base + "/source_video") {
+        audio.onloadedmetadata = play;
+        audio.src = base + "/source_video";
+      } else play();
+    };
+    label.append(listen);
     $("suggestions").append(label);
   }
   const meta = r.output_media || r.input_media;
@@ -877,7 +911,12 @@ function setupEditor(report) {
   try {
     draft = JSON.parse(localStorage.getItem("studio-" + job.task_id));
   } catch {}
-  if (draft?.text?.length === cues.length) {
+  if (draft?.cues?.length && draft.cues.length === draft.text?.length) {
+    ed.cues = draft.cues;
+    ed.retimed = true;
+    renderCueRows(ed);
+  }
+  if (draft?.text?.length === ed.cues.length) {
     setEditorOptions(draft);
     ed.boxes.forEach((b, i) => {
       b.value = draft.text[i];
@@ -889,14 +928,54 @@ function setupEditor(report) {
   }
   if (r.action === "review" && r.suggestions?.length) openModal("suggest");
 }
+function renderCueRows(ed) {
+  const cues = ed.cues;
+  ed.boxes = [];
+  $("count").textContent = cues.length;
+  $("lines").replaceChildren();
+  $("lines").scrollTop = 0;
+  if (!cues.length) $("lines").textContent = "没有可编辑的字幕。";
+  for (const [i, c] of cues.entries()) {
+    const row = document.createElement("div");
+    row.className = "cue";
+    const jump = document.createElement("button");
+    jump.textContent = fmt(c.start);
+    jump.title = c.start.toFixed(2) + " – " + c.end.toFixed(2) + " 秒";
+    jump.onclick = () => seek(c.start + 0.01, false);
+    const box = document.createElement("textarea");
+    box.value = c.text;
+    box.rows = c.text.split("\n").length;
+    box.spellcheck = false;
+    box.setAttribute("aria-label", "字幕 " + (i + 1));
+    box.onfocus = () => {
+      player.pause();
+      if (ed.index !== i) seek(c.start + 0.01, false);
+    };
+    box.oninput = () => {
+      fitBox(box);
+      changed(true);
+    };
+    ed.boxes.push(box);
+    row.append(jump, box);
+    $("lines").append(row);
+  }
+  ed.boxes.forEach(fitBox);
+}
 function fitBox(b) {
   b.style.height = "auto";
   b.style.height = b.scrollHeight + "px";
 }
 function setEditorOptions(o) {
+  $("edit-font").value = o.font || "";
   select("looks", o.preset || "default");
   $("size").value = o.subtitle_scale || 100;
-  $("pos").value = o.subtitle_bottom || 15;
+  $("pos").value =
+    o.subtitle_bottom ||
+    Math.round(
+      100 *
+        (state.presets.find((p) => p.id === (o.preset || "default"))?.template
+          .bottom_margin_ratio || 0.15),
+    );
   checked("normalize", o.audio_mode !== "original");
   checked("denoise", o.audio_mode === "denoise");
   checked("bgm", o.music);
@@ -905,6 +984,7 @@ function setEditorOptions(o) {
 function editorOptions() {
   return {
     preset: pickValue("looks"),
+    font: $("edit-font").value,
     subtitle_scale: +$("size").value,
     subtitle_bottom: +$("pos").value,
     audio_mode: on("denoise")
@@ -923,6 +1003,7 @@ function saveDraft() {
       JSON.stringify({
         ...editorOptions(),
         text: ed.boxes.map((b) => b.value),
+        cues: ed.retimed ? ed.cues : undefined,
       }),
     );
     $("saved").textContent = "已存本机草稿";
@@ -952,6 +1033,10 @@ $("revert").onclick = () => {
   try {
     localStorage.removeItem("studio-" + ed.job.task_id);
   } catch {}
+  ed.cues = structuredClone(ed.originalCues);
+  ed.retimed = false;
+  ed.index = -1;
+  renderCueRows(ed);
   ed.boxes.forEach((b, i) => {
     b.value = ed.cues[i].text;
     fitBox(b);
@@ -981,12 +1066,30 @@ function paint() {
   if (!template) return;
   const profile = ed.width >= ed.height ? "landscape" : "portrait";
   sub.style.fontSize =
-    Math.min(1, ed.height / ed.width) *
-      template[profile].font_short_edge_ratio *
+    ((Math.min(1, ed.height / ed.width) *
+      template[profile].font_short_edge_ratio) /
+      ((style.font || template.font_windows).startsWith("Source Han")
+        ? 1.448
+        : 1)) *
       style.subtitle_scale +
     "cqw";
   sub.style.bottom = style.subtitle_bottom + "%";
   sub.style.color = template.text_color;
+  sub.style.fontFamily = (style.font || template.font_windows).replace(
+    "Source Han Sans SC Medium",
+    "Source Han Sans SC",
+  );
+  sub.style.fontWeight = template.font_weight || 500;
+  sub.style.backgroundColor = "rgba(0,0,0," + (template.box_opacity || 0) + ")";
+  const word = ed.highlights?.[ed.cues[ed.index]?.index];
+  const ix = word ? sub.textContent.indexOf(word) : -1;
+  if (ix >= 0 && !ed.retimed) {
+    const text = sub.textContent,
+      mark = document.createElement("em");
+    mark.textContent = word;
+    mark.style.color = template.accent_color;
+    sub.replaceChildren(text.slice(0, ix), mark, text.slice(ix + word.length));
+  }
   sub.style.maxWidth =
     100 -
     2 *
@@ -1192,7 +1295,7 @@ $("apply").onclick = () => {
   submit([
     {
       ...reuse(ed.job),
-      mode: "advanced",
+      mode: ed.job.options.mode,
       review_task: ed.job.task_id,
       selected_ids: all("#suggestions input:checked").map((x) =>
         Number(x.value),
@@ -1260,7 +1363,7 @@ async function boot() {
   try {
     const [f, styles, health] = await Promise.all([
       api("/api/features"),
-      api("/api/presets"),
+      api("/api/presets?studio=1"),
       api("/api/health"),
     ]);
     state.features = f;
@@ -1279,12 +1382,13 @@ async function boot() {
     }
     const looks = document.querySelector("#looks .choose");
     for (const p of styles.presets) {
-      $("preset").add(new Option(p.name, p.id));
+      $("preset").add(new Option(p.label || p.name, p.id));
       const b = document.createElement("button");
       b.value = p.id;
+      b.title = p.label;
       b.innerHTML =
         '<span class="preset">这是一段<em>口播</em></span><small>' +
-        esc(p.id === "default" ? "暖白高亮" : p.name) +
+        esc(p.label || p.name) +
         "</small>";
       b.firstChild.style.color = p.template.text_color;
       b.querySelector("em").style.color = p.template.accent_color;
@@ -1300,15 +1404,79 @@ async function boot() {
 async function enterRefinement() {
   const origin = state.page;
   try {
-    const {jobs} = await api("/api/jobs");
+    const { jobs } = await api("/api/jobs");
     if (origin !== state.page) return;
     state.jobs = jobs;
-    const recent = jobs.find(job => job.status === "completed");
+    const recent = jobs.find((job) => job.status === "completed");
     if (recent) await openJob(recent.task_id);
     else go("empty-editor");
-  } catch (error) { errorText(error); }
+  } catch (error) {
+    errorText(error);
+  }
 }
-boot().then(() => { if (location.hash === "#refine") enterRefinement(); });
+$("suggest").addEventListener("close", () => $("review-audio").pause());
+$("edit-font").onchange = () => changed(true);
+$("timing").onclick = (e) => {
+  const action = e.target.closest("[data-edit]")?.dataset.edit;
+  if (!action) return;
+  const ed = state.editor,
+    i = ed.index,
+    c = ed.cues[i];
+  if (!c) return notice("请先点击一条字幕的时间码。");
+  ed.cues.forEach((cue, n) => (cue.text = ed.boxes[n].value.trim()));
+  const next = ed.cues[i + 1],
+    round = (t) => Math.round(t * 1000) / 1000;
+  if (action === "split") {
+    const chars = Array.from(c.text),
+      cut = Math.ceil(chars.length / 2);
+    if (chars.length < 2 || c.end - c.start < 0.4)
+      return notice("至少需要两个字和 0.4 秒才能拆分。");
+    const mid = round((c.start + c.end) / 2);
+    ed.cues.splice(i + 1, 0, {
+      ...c,
+      text: chars.slice(cut).join("").trim(),
+      start: mid,
+    });
+    c.text = chars.slice(0, cut).join("").trim();
+    c.end = mid;
+  } else if (action === "merge") {
+    if (!next) return notice("已是最后一句。");
+    c.text = (c.text + next.text).replace(/\n/g, "");
+    c.end = next.end;
+    ed.cues.splice(i + 1, 1);
+  } else {
+    const field = action.slice(0, -1),
+      t = round(c[field] + (action.endsWith("+") ? 0.1 : -0.1));
+    const min = field === "start" ? ed.cues[i - 1]?.end || 0 : c.start + 0.2;
+    const max = field === "start" ? c.end - 0.2 : (next?.start ?? ed.duration);
+    if (t < min - 0.0001 || t > max + 0.0001)
+      return notice("已到相邻字幕或最短时长边界。");
+    c[field] = t;
+  }
+  ed.retimed = true;
+  ed.cues.forEach((cue, n) => (cue.index = n + 1));
+  ed.index = -1;
+  renderCueRows(ed);
+  changed(true);
+  seek(c.start + 0.01);
+  $("query").oninput();
+};
+$("cleanup").onclick = async () => {
+  if (state.busy || state.files.length)
+    return notice("请先处理或移除工作台上待提交的视频。");
+  if (!confirm("清理无任务引用的导入文件和遗留结果？已记录的任务会保留。"))
+    return;
+  try {
+    const r = await post("/api/storage/cleanup", {});
+    notice("已释放 " + r.freed_mb + " MB");
+    await refresh();
+  } catch (e) {
+    errorText(e);
+  }
+};
+boot().then(() => {
+  if (location.hash === "#refine") enterRefinement();
+});
 window.addEventListener("hashchange", () => {
   if (location.hash === "#refine" && state.page !== "editor") enterRefinement();
 });

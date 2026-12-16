@@ -19,7 +19,7 @@ Section
  CreateShortcut "$SMPROGRAMS\快剪轻量版.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
  CreateShortcut "$DESKTOP\快剪轻量版.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "DisplayName" "快剪轻量版"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "DisplayVersion" "2026.12.15.4"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "DisplayVersion" "2026.12.16.1"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoCutLite" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 

@@ -30,6 +30,16 @@ class SubtitleStyle:
     accent_color: str
     fade_in_ms: int
     chapter_badge_ms: int
+    preset: str = "default"
+    font_weight: int = 500
+    scale_x: int = 100
+    box_color: str = "#000000"
+    box_opacity: float = 0
+
+    @property
+    def bottom_px(self) -> int:
+        blur = 0 if self.box_opacity else round(self.font_px * 0.10, 2)
+        return self.margin_y + self.padding_px + math.ceil(self.outline_px + blur)
 
     @property
     def text_width_px(self) -> int:
@@ -44,17 +54,24 @@ class SubtitleCue:
     text: str
 
 
-def load_template(overrides: dict | None = None) -> dict:
+PRESET_NAMES = ("default", "bold_short", "clean_box", "minimal")
+
+
+def load_template(overrides: dict | None = None, *, preset: str | None = None) -> dict:
     """Combine the bundled A template with task-specific overrides."""
     template = json.loads(files("videocut").joinpath("template_defaults.json").read_text(encoding="utf-8"))
-    if overrides is not None:
-        if not isinstance(overrides, dict):
-            raise ValueError("模板配置必须是一个对象。")
-        if "side_margin_ratio" in overrides:
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("模板配置必须是一个对象。")
+    overrides = overrides or {}
+    name = overrides.get("preset", "default") if preset is None else preset
+    if name not in (*PRESET_NAMES, "white", "mint", "gold") or overrides.get("preset", name) != name:
+        raise ValueError(f"字幕预设无效或冲突：{name!r}")
+    path = files("videocut").joinpath("presets", f"{name}.json")
+    for layer in (json.loads(path.read_text(encoding="utf-8")), overrides):
+        if "side_margin_ratio" in layer:
             for profile in ("portrait", "landscape"):
-                if "side_margin_ratio" in template[profile]:
-                    template[profile]["side_margin_ratio"] = overrides["side_margin_ratio"]
-        for key, value in overrides.items():
+                template[profile].pop("side_margin_ratio", None)
+        for key, value in layer.items():
             if isinstance(value, dict) and isinstance(template.get(key), dict):
                 template[key] = {**template[key], **value}
             else:
@@ -62,18 +79,40 @@ def load_template(overrides: dict | None = None) -> dict:
     return template
 
 
+def normalize_font_name(value: str | None) -> str:
+    """Validate an optional subtitle font family name.
+
+    Empty means "keep the template default".  Commas, braces and newlines are
+    rejected because they would break the ASS style line; path separators are
+    rejected to keep this a family name rather than a font file path.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("字幕字体名称必须是文本。")
+    value = value.strip()
+    if len(value) > 100:
+        raise ValueError("字幕字体名称不能超过 100 个字符。")
+    if any(char in value for char in ",\r\n{}"):
+        raise ValueError("字幕字体名称不能包含逗号、花括号或换行。")
+    if "/" in value or "\\" in value:
+        raise ValueError("字幕字体请填写字体名称，不要填写文件路径。")
+    return value
+
+
 def load_style(width: int, height: int, *, font: str | None = None,
-               template: dict | None = None) -> SubtitleStyle:
+               template: dict | None = None, preset: str | None = None) -> SubtitleStyle:
     """Resolve the shared template in square-pixel output-frame units."""
     if min(width, height) < 1:
         raise ValueError("Video dimensions must be positive")
-    template = load_template(template)
+    template = load_template(template, preset=preset)
     orientation = "portrait" if height > width else "landscape"
     preset = template[orientation]
     font_px = max(1, round(min(width, height) * preset["font_short_edge_ratio"]))
-    font_name = font or template["font_windows" if os.name == "nt" else "font_other"]
-    if any(c in font_name for c in ",\r\n"):
-        raise ValueError("The font family name cannot contain a comma or newline")
+    font_name = normalize_font_name(font) or normalize_font_name(
+        template["font_windows" if os.name == "nt" else "font_other"])
+    if not font_name:
+        raise ValueError("字幕字体名称不能为空。")
     return SubtitleStyle(
         width=width,
         height=height,
@@ -83,7 +122,12 @@ def load_style(width: int, height: int, *, font: str | None = None,
         margin_x=math.ceil(width * preset.get("side_margin_ratio", template["side_margin_ratio"])),
         margin_y=math.ceil(height * template["bottom_margin_ratio"]),
         padding_px=max(1, math.ceil(font_px * 0.20)),
-        outline_px=round(font_px * 0.052, 2),
+        outline_px=round(font_px * template["outline_ratio"], 2),
+        preset=template["preset"],
+        font_weight=template["font_weight"],
+        scale_x=template["scale_x"],
+        box_color=template["box_color"],
+        box_opacity=template["box_opacity"],
         target_min_chars=preset["target_min_chars"],
         max_chars=preset["max_chars"],
         max_lines=template["max_lines"],
@@ -95,6 +139,39 @@ def load_style(width: int, height: int, *, font: str | None = None,
         fade_in_ms=template["fade_in_ms"],
         chapter_badge_ms=template["chapter_badge_ms"],
     )
+
+
+def preview_style(style: SubtitleStyle) -> dict:
+    """Return JSON values in output pixels and ratios of the displayed video."""
+    # Source Han's 1000-unit em spans 1448 units in libass's line-height coordinates.
+    bundled = style.font in ("Source Han Sans SC", "Source Han Sans SC Medium")
+    font_file = "SourceHanSansSC-Bold.otf" if style.font_weight == 700 else "SourceHanSansSC-Medium.otf"
+    return {
+        "schema_version": 1, "preset": style.preset, "orientation": style.orientation,
+        "width": style.width, "height": style.height, "font": style.font,
+        "font_weight": style.font_weight, "font_px": style.font_px,
+        "font_file": font_file if bundled else None,
+        "css_font_px": round(style.font_px / 1.448, 3) if bundled else style.font_px,
+        "line_height_px": style.font_px,
+        "font_short_edge_ratio": style.font_px / min(style.width, style.height),
+        "scale_x": style.scale_x, "bottom_px": style.bottom_px,
+        "bottom_margin_ratio": style.bottom_px / style.height,
+        "margin_x": style.margin_x, "max_lines": style.max_lines,
+        "text_color": style.text_color, "accent_color": style.accent_color,
+        "outline_color": style.outline_color, "outline_px": style.outline_px,
+        "outline_opacity": 0.79, "box_color": style.box_color,
+        "box_opacity": style.box_opacity, "box_padding_px": style.padding_px if style.box_opacity else 0,
+        "shadow_color": style.shadow_color, "shadow_opacity": style.shadow_opacity,
+    }
+
+
+def list_presets(width: int = 1280, height: int = 720) -> list[dict]:
+    result = []
+    for name in PRESET_NAMES:
+        template = load_template(preset=name)
+        style = load_style(width, height, template=template)
+        result.append({"name": name, "label": template["label"], "preview": preview_style(style)})
+    return result
 
 
 def _is_visible(character: str) -> bool:
@@ -121,7 +198,7 @@ def estimated_width(text: str, style: SubtitleStyle) -> int:
                 widths.append(0.74)
             else:
                 widths.append(1.1)
-    return math.ceil(sum(widths) * style.font_px)
+    return math.ceil(sum(widths) * style.font_px * style.scale_x / 100)
 
 
 def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle) -> dict:
@@ -252,8 +329,12 @@ def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=
     shadow = _ass_color(style.shadow_color, style.shadow_opacity)
     shadow_blur = round(style.font_px * 0.10, 2)
     side = style.margin_x + style.padding_px
-    bottom = style.margin_y + style.padding_px + math.ceil(style.outline_px + shadow_blur)
-    bold = 0 if source_han else -1
+    bottom = style.bottom_px
+    bold = -1 if style.font_weight >= 700 else 0
+    border = 3 if style.box_opacity else 1
+    outline = (_ass_color(style.box_color, style.box_opacity) if style.box_opacity
+               else _ass_color(style.outline_color, 0.79))
+    thickness = style.padding_px if style.box_opacity else style.outline_px
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {style.width}
@@ -263,8 +344,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: RoleA,{style.font},{style.font_px},{_ass_color(style.text_color)},{_ass_color(style.accent_color)},{_ass_color(style.outline_color, 0.79)},{shadow},{bold},0,0,0,100,100,0,0,1,{style.outline_px},0,2,{side},{side},{bottom},1
-Style: RoleAShadow,{style.font},{style.font_px},{shadow},{shadow},{shadow},{shadow},{bold},0,0,0,100,100,0,0,1,{style.outline_px * 1.6:.2f},0,2,{side},{side},{bottom - max(1, round(style.font_px * 0.05))},1
+Style: RoleA,{style.font},{style.font_px},{_ass_color(style.text_color)},{_ass_color(style.accent_color)},{outline},{shadow},{bold},0,0,0,{style.scale_x},100,0,0,{border},{thickness},0,2,{side},{side},{bottom},1
+Style: RoleAShadow,{style.font},{style.font_px},{shadow},{shadow},{shadow},{shadow},{bold},0,0,0,{style.scale_x},100,0,0,1,{style.outline_px * 1.6:.2f},0,2,{side},{side},{bottom - max(1, round(style.font_px * 0.05))},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
