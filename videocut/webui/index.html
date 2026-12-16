@@ -11,11 +11,9 @@
     <script defer src="/studio.js"></script>
   </head>
   <body class="A">
-    <main>
-      <section id="home">
-        <header>
+    <nav id="app-nav" aria-label="主导航">
           <div class="logo"></div>
-          <strong>工作台</strong
+          <button data-nav="home" aria-current="page">工作台</button
           ><button data-nav="refine" data-i="captions">字幕精修</button
           ><button data-nav="queue" data-i="layers">
             批量任务 <span id="nactive"></span></button
@@ -28,7 +26,10 @@
             data-i="circle-help"
             aria-label="帮助与退出"
           ></button>
-        </header>
+        </nav>
+<main>
+      <section id="home">
+        
         <div class="wrap">
           <div class="intro">
             <h1>新建剪辑</h1>
@@ -180,23 +181,12 @@
         </div>
       </section>
       <section id="queue" hidden>
-        <aside>
-          <div class="logo"></div>
-          <button class="new" data-nav="add" data-i="plus">添加视频</button
-          ><button data-nav="refine" data-i="captions">字幕精修</button
-          ><button data-nav="home" data-i="house">工作台</button
-          ><button data-nav="queue" data-i="layers">处理队列</button
-          ><button data-nav="history" data-i="history">历史记录</button>
-          <div class="grow"></div>
-          <button data-dialog="help" data-act="help" data-i="circle-help">
-            使用帮助</button
-          ><span class="safe" data-i="shield-check">本机处理</span>
-        </aside>
+        
         <div class="desk">
           <div class="row top">
             <h1 id="queue-title">批量工作台</h1>
             <div class="grow"></div>
-            <button id="cleanup" hidden class="soft" data-i="hard-drive">
+            <button class="primary" data-nav="add" data-i="plus">添加视频</button><button id="cleanup" hidden class="soft" data-i="hard-drive">
               清理缓存</button
             ><button id="open-settings" class="soft" data-i="settings-2">
               出片设置
@@ -233,11 +223,6 @@
         </div>
       </section>
       <section id="empty-editor" hidden>
-        <header>
-          <button data-nav="home" data-i="arrow-left">工作台</button>
-          <div class="logo"></div>
-          <i></i><b>字幕精修</b>
-        </header>
         <div class="studio">
           <section>
             <div class="row"><h2 data-i="captions">字幕校对</h2></div>
@@ -273,8 +258,7 @@
             data-i="arrow-left"
             aria-label="返回"
           ></button>
-          <div class="logo"></div>
-          <i></i><b id="project"></b><span class="saved" id="saved"></span>
+          <b id="project"></b><span class="saved" id="saved"></span>
           <div class="grow"></div>
           <button
             data-dialog="report"

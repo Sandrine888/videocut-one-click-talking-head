@@ -520,7 +520,7 @@ body:is(.A, .B, .C) {
   grid-template-columns: clamp(316px, 27vw, 440px) 1fr clamp(286px, 23vw, 368px);
   gap: 9px;
   padding: 9px;
-  height: max(572px, calc(100dvh - 268px));
+  height: max(572px, calc(100dvh - 332px));
 }
 .studio > section,
 .timeline {
@@ -1205,7 +1205,7 @@ em {
     height: 58px;
   }
   .studio {
-    height: max(450px, calc(100dvh - 236px));
+    height: max(450px, calc(100dvh - 300px));
   }
   .timeline {
     height: 169px;
@@ -1983,3 +1983,20 @@ span.thumb {
     flex-wrap: wrap;
   }
 }
+
+#app-nav{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:5;height:64px;padding:0 clamp(14px,4vw,64px);background:var(--card);border-bottom:1px solid var(--line)}
+#app-nav .logo{margin-right:20px}
+#app-nav [data-nav]{height:100%;border-radius:0;color:var(--muted);border-bottom:3px solid transparent;padding-top:3px}
+#app-nav [aria-current=page]{border-color:var(--brand);color:var(--brand);font-weight:650}
+#nactive:empty{display:none}
+.C #queue{display:block;min-height:calc(100dvh - 64px)}
+.C .desk{width:min(100%,1320px)}
+@media(max-width:700px){
+#app-nav{height:auto;min-height:54px;gap:2px;padding:0 6px}
+#app-nav .logo{margin:0 4px 0 0;font-size:16px}
+#app-nav .logo svg,#app-nav [data-nav] svg,#app-nav .safe,#app-nav .grow{display:none}
+#app-nav [data-nav]{height:54px;flex:1;padding-inline:3px;font-size:13px}
+#app-nav .icon{width:32px;min-width:32px}
+.C .top{flex-wrap:wrap}
+}
+#app-nav .logo{padding:0} #app-nav [data-nav]{font-weight:600}

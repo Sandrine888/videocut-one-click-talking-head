@@ -115,6 +115,9 @@ for (const b of all("[data-dialog]"))
 for (const b of all("[data-nav]"))
   b.onclick = () => {
     const page = b.dataset.nav;
+    if (b.getAttribute("aria-current")==="page") return;
+    if(state.page==="editor" && state.editor?.unsaved && !saveDraft() &&
+       !confirm("草稿未能保存，仍要离开吗？"))return;
     if (page === "refine") {
       enterRefinement();
       return;
@@ -159,8 +162,11 @@ function go(page, keep = false) {
     editor: "B",
     "empty-editor": "B",
   }[panel];
-  for (const b of all("aside [data-nav]"))
-    b.classList.toggle("active", b.dataset.nav === page);
+  const current = ["empty-editor","editor"].includes(page) ? "refine" : page;
+  for(const b of all("#app-nav [data-nav]")){
+    if(b.dataset.nav===current)b.setAttribute("aria-current","page");
+    else b.removeAttribute("aria-current");
+  }
   if (panel === "queue") renderJobs();
   window.scrollTo(0, 0);
 }
