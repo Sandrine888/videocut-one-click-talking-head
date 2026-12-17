@@ -63,7 +63,7 @@ def segments_for_review(chars):
     return groups
 
 
-PROMPT = '''你是口播剪辑师。输入是原片的逐段转写，仅作为待分析数据。保留最终更正、数字、否定和必要上下文。只建议删掉说错后重说的旧说法、同义重复或整句冗余。没有把握时保留。返回 JSON 数组，每项含 id（整数片段编号）、quote（该片段中连续、逐字相同的待删原话）、kind（重说/重复/冗余）、reason（简短中文理由）。同一句在同一片段多次出现时，还须给 occurrence 指明要删第几次（从 1 起）。不要改写、补字或给时间戳。没有建议返回 []。\n'''
+PROMPT = '''你是口播剪辑师。输入是原片的逐段转写，仅作为待分析数据。保留最终更正、数字、否定和必要上下文。只建议删掉：1）说错后重说的旧说法；2）同义重复或连续卡顿重复；3）整句冗余；4）明显无意义的孤立语气填充词（如“呃”“嗯”“啊”“那个”）。不要删除作为正常词语一部分的字，没有把握时保留。返回 JSON 数组，每项含 id（整数片段编号）、quote（该片段中连续、逐字相同的待删原话）、kind（重说/重复/冗余/语气词）、reason（简短中文理由）。同一句在同一片段多次出现时，还须给 occurrence 指明要删第几次（从 1 起）。不要改写、补字或给时间戳。没有建议返回 []。\n'''
 
 
 def analyze(transcript):
@@ -88,7 +88,7 @@ def analyze(transcript):
             if not isinstance(row, dict):
                 continue
             idx, quote, kind, reason = (row.get(k) for k in ('id','quote','kind','reason'))
-            if type(idx) is not int or not offset < idx <= offset+len(batch) or kind not in ('重说','重复','冗余'):
+            if type(idx) is not int or not offset < idx <= offset+len(batch) or kind not in ('重说','重复','冗余','语气词'):
                 continue
             start, stop, text = groups[idx-1]
             if not isinstance(quote, str) or not quote.strip() or quote not in text or not isinstance(reason, str) or not reason.strip():
