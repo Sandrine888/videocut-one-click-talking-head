@@ -71,10 +71,12 @@ def cards(asset, raw, duration, folder):
     from .subtitle_style import _ass_text
     subs = pysubs2.load(str(asset), encoding="utf8")
     w,h = int(subs.info["PlayResX"]), int(subs.info["PlayResY"])
-    font = max(14, int(min(w,h)*.065))
-    subs.styles["Chapter"] = pysubs2.SSAStyle(fontname="Microsoft YaHei", fontsize=font,
+    font = max(24, int(min(w,h)*.115))
+    subs.styles["Chapter"] = pysubs2.SSAStyle(fontname="Source Han Sans SC", fontsize=font,
         bold=True, shadow=0, outline=0, alignment=5)
     last = -1
+    bar_w, bar_h = max(36, int(min(w,h)*.14)), max(3, int(min(w,h)*.008))
+    bar_y = h // 2 - int(font * 0.95)
     for line in raw.strip().splitlines():
         match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
         if not match:
@@ -84,12 +86,16 @@ def cards(asset, raw, duration, folder):
             raise ValueError("章节时间必须按顺序排列、至少相隔两秒且不能超过成片时长。")
         last = start+2
         timing = dict(style="Chapter", start=start*1000, end=int(min(start+1.8,duration)*1000))
-        # Negative layers keep the original subtitle visible over the full-frame card.
-        subs.append(pysubs2.SSAEvent(**timing, layer=-2, text=(
-            r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H30251B&\fad(120,200)}"
+        # High layers cover underlying subtitles cleanly during the full-frame card transition.
+        subs.append(pysubs2.SSAEvent(**timing, layer=10, text=(
+            r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H201B18&\fad(280,360)}"
             f"m 0 0 l {w} 0 {w} {h} 0 {h}")))
-        subs.append(pysubs2.SSAEvent(**timing, layer=-1, text=(
-            rf"{{\an5\pos({w//2},{h//2})\fad(160,240)}}" + _ass_text(match[3]))))
+        subs.append(pysubs2.SSAEvent(**timing, layer=11, text=(
+            rf"{{\an5\pos({w//2},{bar_y})\p1\bord0\shad0\1c&H96DAFF&\fad(300,320)}}"
+            f"m 0 0 l {bar_w} 0 {bar_w} {bar_h} 0 {bar_h}")))
+        subs.append(pysubs2.SSAEvent(**timing, layer=11, text=(
+            rf"{{\an5\pos({w//2},{h//2})\1c&HFFF9EE&\fscx92\fscy92\t(0,320,\fscx100\fscy100)\fad(300,340)}}"
+            + _ass_text(match[3]))))
     output = folder/"chapters.ass"
     subs.save(str(output),encoding="utf8")
     return output
