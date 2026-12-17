@@ -21,7 +21,10 @@ def public_settings():
 
 def ask(client, prompt, limit):
     try:
-        return client.chat([{'role': 'user', 'content': prompt}], max_tokens=limit)
+        try:
+            return client.chat([{'role': 'user', 'content': prompt}], max_tokens=limit, temperature=0)
+        except TypeError:
+            return client.chat([{'role': 'user', 'content': prompt}], max_tokens=limit)
     except Exception as exc:
         status = getattr(exc, 'status_code', None)
         reasons = {401: 'API Key 无效', 403: '当前账号无权使用此模型', 402: '服务余额不足',

@@ -315,7 +315,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             elif options.mode == "advanced":
                 from .advanced import analyze
                 emit("识别", "running", "正在分析口播内容，查找可以精简的原话。")
-                suggestions = analyze(transcript)
+                suggestions = list(analyze(transcript))
+                if adapters.local_analyzer:
+                    local_rows = list(adapters.local_analyzer(transcript, media) or [])
+                    for row in local_rows:
+                        if row.get("kind") in ("长停顿", "停顿"):
+                            continue
+                        s, e = float(row["start"]), float(row["end"])
+                        if not any(s < float(x["end"]) and e > float(x["start"]) for x in suggestions):
+                            suggestions.append(dict(row))
+                    suggestions.sort(key=lambda item: float(item["start"]))
+                    for idx, item in enumerate(suggestions, 1):
+                        item["id"] = idx
                 if options.auto_apply:
                     chosen = suggestions
             elif options.local_review:
