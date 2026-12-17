@@ -469,14 +469,16 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             from .studio import cards, has_opening_chapter, prepend_silent_intro
             shift_ms = 0
             if has_opening_chapter(options.chapters):
+                from .output.local import SubtitleSegment
                 intro_video = task_dir / "intro_padded.mp4"
                 prepend_silent_intro(effective_video, intro_video, seconds=1.2)
                 effective_video = str(intro_video)
                 shift_ms = 1200
-                for seg in segments:
-                    seg["start"] = round(float(seg["start"]) + 1.2, 3)
-                    seg["end"] = round(float(seg["end"]) + 1.2, 3)
-                write_json(task_dir / "subtitles.json", segments)
+                segments = [
+                    SubtitleSegment(s.index, round(float(s.start) + 1.2, 3), round(float(s.end) + 1.2, 3), s.text)
+                    for s in segments
+                ]
+                write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
                 write_srt(segments, task_dir / "subtitles.srt")
             asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
         rendered = render_video(effective_video, asset, final_path, **audio_options)
@@ -486,11 +488,12 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         processing["punctuation"] = punctuation_report
         write_json(task_dir / "processing.json", processing)
         output_media = inspect_media(final_path)
+        render_input_media = inspect_media(effective_video)
         tolerance = max(1.0 / effective_media["fps"] if effective_media["fps"] else 0.05, 0.05)
         if (output_media["video_codec"] != "h264" or output_media["audio_codec"] != "aac"
                 or output_media["width"] != effective_media["width"]
                 or output_media["height"] != effective_media["height"]
-                or abs(output_media["duration"] - transcript.duration) > tolerance + 0.001
+                or abs(output_media["duration"] - render_input_media["duration"]) > tolerance + 0.001
                 or not srt_path.stat().st_size):
             raise ValueError("导出文件的编码、画幅或时长不符合预期，请查看详细日志。")
         timings[stage] = round(time.monotonic() - stage_started, 3)
