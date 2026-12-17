@@ -75,18 +75,17 @@ def has_opening_chapter(raw):
 
 
 def prepend_silent_intro(video_path, output_path, seconds=1.2):
-    import subprocess
-    from .media import resolve_tool
+    from .media import run_process, tool
     ms = int(round(seconds * 1000))
     cmd = [
-        resolve_tool("ffmpeg"), "-y", "-i", str(video_path),
+        tool("ffmpeg"), "-y", "-i", str(video_path),
         "-vf", f"tpad=start_duration={seconds:.3f}:start_mode=add:color=0x181B20",
         "-af", f"adelay={ms}:all=1",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(output_path),
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    run_process(cmd)
     return output_path
 
 
