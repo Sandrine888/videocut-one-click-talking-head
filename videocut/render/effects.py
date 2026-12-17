@@ -898,7 +898,7 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
         vf = (
             f"split=2[bg][fg];"
             f"[bg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase,"
-            f"crop={dst_w}:{dst_h},boxblur=20:5[bgb];"
+            f"crop={dst_w}:{dst_h},boxblur=luma_radius=min(h\\,w)/10:luma_power=5:chroma_radius=min(cw\\,ch)/10:chroma_power=5,eq=brightness=-0.15:saturation=0.85[bgb];"
             f"[fg]scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease[fgs];"
             f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p"
         )
