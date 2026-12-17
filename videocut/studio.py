@@ -74,7 +74,7 @@ def has_opening_chapter(raw):
     return False
 
 
-def prepend_silent_intro(video_path, output_path, seconds=1.8):
+def prepend_silent_intro(video_path, output_path, seconds=1.2):
     import subprocess
     from .media import resolve_tool
     ms = int(round(seconds * 1000))
@@ -115,16 +115,16 @@ def cards(asset, raw, duration, folder, shift_ms=0):
         last = start+2
         card_start_ms = 0 if (shift_ms and start == 0) else (start * 1000 + shift_ms)
         total_ms = int(round((duration * 1000) + shift_ms))
-        timing = dict(style="Chapter", start=card_start_ms, end=min(card_start_ms + 1800, total_ms))
+        timing = dict(style="Chapter", start=card_start_ms, end=min(card_start_ms + 1200, total_ms))
         # High layers cover underlying subtitles cleanly during the full-frame card transition.
         subs.append(pysubs2.SSAEvent(**timing, layer=10, text=(
-            r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H201B18&\fad(280,360)}"
+            r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H201B18&\fad(200,260)}"
             f"m 0 0 l {w} 0 {w} {h} 0 {h}")))
         subs.append(pysubs2.SSAEvent(**timing, layer=11, text=(
-            rf"{{\an5\pos({w//2},{bar_y})\p1\bord0\shad0\1c&H96DAFF&\fad(300,320)}}"
+            rf"{{\an5\pos({w//2},{bar_y})\p1\bord0\shad0\1c&H96DAFF&\fad(220,240)}}"
             f"m 0 0 l {bar_w} 0 {bar_w} {bar_h} 0 {bar_h}")))
         subs.append(pysubs2.SSAEvent(**timing, layer=11, text=(
-            rf"{{\an5\pos({w//2},{h//2})\1c&HFFF9EE&\fscx92\fscy92\t(0,320,\fscx100\fscy100)\fad(300,340)}}"
+            rf"{{\an5\pos({w//2},{h//2})\1c&HFFF9EE&\fscx93\fscy93\t(0,240,\fscx100\fscy100)\fad(220,250)}}"
             + _ass_text(match[3]))))
     output = folder/"chapters.ass"
     subs.save(str(output),encoding="utf8")

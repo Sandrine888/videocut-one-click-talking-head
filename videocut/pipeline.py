@@ -470,12 +470,12 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             shift_ms = 0
             if has_opening_chapter(options.chapters):
                 intro_video = task_dir / "intro_padded.mp4"
-                prepend_silent_intro(effective_video, intro_video, seconds=1.8)
+                prepend_silent_intro(effective_video, intro_video, seconds=1.2)
                 effective_video = str(intro_video)
-                shift_ms = 1800
+                shift_ms = 1200
                 for seg in segments:
-                    seg["start"] = round(float(seg["start"]) + 1.8, 3)
-                    seg["end"] = round(float(seg["end"]) + 1.8, 3)
+                    seg["start"] = round(float(seg["start"]) + 1.2, 3)
+                    seg["end"] = round(float(seg["end"]) + 1.2, 3)
                 write_json(task_dir / "subtitles.json", segments)
                 write_srt(segments, task_dir / "subtitles.srt")
             asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
