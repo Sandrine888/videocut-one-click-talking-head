@@ -1999,3 +1999,18 @@ span.thumb {
 #app-nav .icon{width:32px;min-width:32px}
 .C .top{flex-wrap:wrap}
 }
+@media(max-width:700px){
+#app-nav{padding:0 4px;gap:0}#app-nav .logo{display:none}#app-nav [data-nav]{min-height:54px;font-size:13px;padding-inline:5px}#app-nav .icon{min-height:44px}
+.B .stage{height: min(650px,75svh);min-height:400px}
+.B .paper{height:480px}.B .tools{margin-bottom:16px}
+.B #editor>header{flex-wrap:wrap;height:auto;min-height:58px;padding:6px 10px}
+.B #project{max-width:40vw;font-size:13px}
+.cue textarea{font-size:16px;min-height:44px}
+input:not([type=range]):not([type=checkbox]),textarea,select{font-size:16px}
+dialog{max-height:85svh;overscroll-behavior:contain}
+.job .buttons .icon{min-width:44px;min-height:44px}
+#empty-editor .studio{display:flex;flex-direction:column}
+#empty-editor .blank-stage{order:-1;min-height:300px}
+#timing summary{min-height:44px;display:flex;align-items:center}
+#editor .timeline{scroll-margin-top:60px}
+}
