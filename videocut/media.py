@@ -214,11 +214,14 @@ def refine_filler_end(video, end, limit):
     stop = min(float(limit), float(end) + 0.9)
     if stop <= end + 0.08:
         return end
-    result = subprocess.run([
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(end),
-        "-t", str(stop - end), "-i", str(video), "-vn", "-ac", "1",
-        "-ar", "16000", "-f", "s16le", "pipe:1",
-    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=True)
+    try:
+        result = subprocess.run([
+            tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", str(end),
+            "-t", str(stop - end), "-i", str(video), "-vn", "-ac", "1",
+            "-ar", "16000", "-f", "s16le", "pipe:1",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return end
     samples = array("h")
     samples.frombytes(result.stdout)
     window = 800  # 50 ms

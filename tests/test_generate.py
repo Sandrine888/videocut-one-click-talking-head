@@ -229,7 +229,7 @@ def test_preset_discovery_and_quick_local_review_apply(workflow, tmp_path, monke
     monkeypatch.setattr("videocut.commands.cut_cmd.remap_transcript_for_cut",
                         lambda tr, tasks: TranscriptResult(tr.video_file, "好", 1.85, [CharTimestamp("好", 0.2, 0.9)]))
     monkeypatch.setattr(pipeline, "inspect_media", lambda path: {
-        "path": str(path), "duration": 1.85 if Path(path).name == "final.mp4" else 2.0,
+        "path": str(path), "duration": 1.85 if Path(path).name in {"final.mp4", "trimmed.mp4"} else 2.0,
         "width": 1280, "height": 720, "rotation": 0, "direction": "横屏",
         "fps": 25.0, "video_codec": "h264", "audio_codec": "aac",
     })
