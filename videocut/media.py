@@ -1,6 +1,7 @@
 """Media inspection and checked subprocesses shared by the noninteractive pipeline."""
 
 import json
+from array import array
 import math
 import os
 from pathlib import Path
@@ -206,3 +207,26 @@ def verified_silences(video, duration, *, threshold=1.8, padding=0.25):
     if start is not None and duration - start >= threshold:
         ranges.append((round(start + padding, 3), round(duration - padding, 3)))
     return [(s, e) for s, e in ranges if e > s]
+
+
+def refine_filler_end(video, end, limit):
+    """Extend a filler cut to the first quiet boundary after its ASR end."""
+    stop = min(float(limit), float(end) + 0.9)
+    if stop <= end + 0.08:
+        return end
+    result = subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(end),
+        "-t", str(stop - end), "-i", str(video), "-vn", "-ac", "1",
+        "-ar", "16000", "-f", "s16le", "pipe:1",
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=True)
+    samples = array("h")
+    samples.frombytes(result.stdout)
+    window = 800  # 50 ms
+    for pos in range(0, len(samples) - 2 * window, window):
+        a = samples[pos:pos + window]
+        b = samples[pos + window:pos + 2 * window]
+        rms_a = math.sqrt(sum(v * v for v in a) / window) / 32768
+        rms_b = math.sqrt(sum(v * v for v in b) / window) / 32768
+        if max(rms_a, rms_b) < 0.01:  # approximately -40 dBFS
+            return round(min(stop, end + (pos + window / 2) / 16000), 3)
+    return end

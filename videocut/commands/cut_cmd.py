@@ -30,8 +30,8 @@ def remap_transcript_for_cut(transcript, tasks):
     for seg in keeps:
         offset = seg.start - new_pos
         for char in transcript.chars:
-            if seg.start <= char.start < seg.end:
-                start = round(char.start - offset, 3)
+            if char.end > seg.start and char.start < seg.end:
+                start = round(max(char.start, seg.start) - offset, 3)
                 end = round(min(char.end, seg.end) - offset, 3)
                 if end > start:
                     mapped.append(CharTimestamp(char.char, start, end))

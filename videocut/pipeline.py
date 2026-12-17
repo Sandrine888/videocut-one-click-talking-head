@@ -341,7 +341,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                                            threshold=options.silence_threshold, padding=options.silence_padding)
                 deleted = [dict(start=s, end=e) for s, e in ranges if not any(
                     c.start < e and c.end > s for c in transcript.chars)]
-            deleted.extend(dict(start=row['start'], end=row['end'], suggestion_id=row['id']) for row in chosen)
+            for row in chosen:
+                end = float(row['end'])
+                if str(row.get('text', '')).strip() in {'呃', '额', '嗯', '啊'}:
+                    from .media import refine_filler_end
+                    following = next((c for c in transcript.chars if c.start >= end and c.char not in {'呃', '额', '嗯', '啊'}), None)
+                    limit = min(media['duration'], (following.start + 0.18) if following else end + 0.9)
+                    end = refine_filler_end(media['path'], end, limit)
+                deleted.append(dict(start=row['start'], end=end, suggestion_id=row['id']))
             deleted.sort(key=lambda item: item['start'])
             if (deleted or effective_fit != "off") and source_plan["filters"]:
                 emit("识别", "running", "正在转换原片色彩或帧率。")
