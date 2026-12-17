@@ -466,8 +466,19 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if options.music:
             audio_options["music"] = True
         if options.chapters.strip():
-            from .studio import cards
-            asset = cards(asset, options.chapters, transcript.duration, task_dir)
+            from .studio import cards, has_opening_chapter, prepend_silent_intro
+            shift_ms = 0
+            if has_opening_chapter(options.chapters):
+                intro_video = task_dir / "intro_padded.mp4"
+                prepend_silent_intro(effective_video, intro_video, seconds=1.8)
+                effective_video = str(intro_video)
+                shift_ms = 1800
+                for seg in segments:
+                    seg["start"] = round(float(seg["start"]) + 1.8, 3)
+                    seg["end"] = round(float(seg["end"]) + 1.8, 3)
+                write_json(task_dir / "subtitles.json", segments)
+                write_srt(segments, task_dir / "subtitles.srt")
+            asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
         rendered = render_video(effective_video, asset, final_path, **audio_options)
         processing = rendered if isinstance(rendered, dict) else {}
         processing["source_plan"] = source_plan

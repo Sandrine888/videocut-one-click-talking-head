@@ -113,6 +113,11 @@ def analyze(transcript):
             s, e = chars[left].start, chars[right-1].end
             if (left and chars[left-1].end > s) or (right < len(chars) and chars[right].start < e):
                 continue
+            if kind == '语气词':
+                lo = chars[left-1].end if left else 0.0
+                hi = chars[right].start if right < len(chars) else e + 0.08
+                s = round(max(lo, s - 0.08), 3)
+                e = round(min(hi, e + 0.08), 3)
             candidates.append(dict(start=s, end=e, text=quote, reason=reason.strip()[:300], kind=kind, first=left, stop=right))
     accepted = []
     for item in sorted(candidates, key=lambda x: x['start']):

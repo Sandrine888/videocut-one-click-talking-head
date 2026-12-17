@@ -66,10 +66,38 @@ def score(path):
         wav.writeframes((mix*1150).astype("<i2").tobytes())
 
 
-def cards(asset, raw, duration, folder):
+def has_opening_chapter(raw):
+    for line in str(raw or "").strip().splitlines():
+        match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
+        if match and int(match[1]) == 0 and int(match[2]) == 0:
+            return True
+    return False
+
+
+def prepend_silent_intro(video_path, output_path, seconds=1.8):
+    import subprocess
+    from .media import resolve_tool
+    ms = int(round(seconds * 1000))
+    cmd = [
+        resolve_tool("ffmpeg"), "-y", "-i", str(video_path),
+        "-vf", f"tpad=start_duration={seconds:.3f}:start_mode=add:color=0x181B20",
+        "-af", f"adelay={ms}:all=1",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        str(output_path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return output_path
+
+
+def cards(asset, raw, duration, folder, shift_ms=0):
     import pysubs2
     from .subtitle_style import _ass_text
     subs = pysubs2.load(str(asset), encoding="utf8")
+    if shift_ms:
+        for ev in subs.events:
+            ev.start += shift_ms
+            ev.end += shift_ms
     w,h = int(subs.info["PlayResX"]), int(subs.info["PlayResY"])
     font = max(24, int(min(w,h)*.115))
     subs.styles["Chapter"] = pysubs2.SSAStyle(fontname="Source Han Sans SC", fontsize=font,
@@ -85,7 +113,9 @@ def cards(asset, raw, duration, folder):
         if start < last or start >= duration:
             raise ValueError("章节时间必须按顺序排列、至少相隔两秒且不能超过成片时长。")
         last = start+2
-        timing = dict(style="Chapter", start=start*1000, end=int(min(start+1.8,duration)*1000))
+        card_start_ms = 0 if (shift_ms and start == 0) else (start * 1000 + shift_ms)
+        total_ms = int(round((duration * 1000) + shift_ms))
+        timing = dict(style="Chapter", start=card_start_ms, end=min(card_start_ms + 1800, total_ms))
         # High layers cover underlying subtitles cleanly during the full-frame card transition.
         subs.append(pysubs2.SSAEvent(**timing, layer=10, text=(
             r"{\an7\pos(0,0)\p1\bord0\shad0\1c&H201B18&\fad(280,360)}"
