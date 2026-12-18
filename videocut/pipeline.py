@@ -1,4 +1,4 @@
-﻿"""B-owned noninteractive workflow; UI and CLI use this exact function."""
+"""B-owned noninteractive workflow; UI and CLI use this exact function."""
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -637,7 +637,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append("人脸检测不可用，已沿用保守构图和原字幕位置。")
         audio_options = {"audio_mode": options.audio_mode} if options.audio_mode else {}
         if options.music:
-            audio_options.update(music=True, music_track=options.music_track,
+            audio_options.update(music=True, music_track=options.music_track or DEFAULT_TRACK,
                                  music_volume=options.music_volume)
         if options.chapters.strip() and asset is None:
             warnings.append("本次没有可见字幕，章节卡未生成。")

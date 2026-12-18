@@ -1,4 +1,4 @@
-﻿"""Media inspection and checked subprocesses shared by the noninteractive pipeline."""
+"""Media inspection and checked subprocesses shared by the noninteractive pipeline."""
 
 import json
 from array import array
@@ -168,12 +168,13 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
     music_input = []
     audio_map = ["-map", "0:a:0"]
     if music is not None and music is not False:
-        from .studio import DEFAULT_TRACK, music_graph, music_settings, score
+        from .studio import music_graph, music_settings, score
         raw = dict(music) if isinstance(music, dict) else {}
-        raw.setdefault("track", music_track or DEFAULT_TRACK)
+        if music_track is not None:
+            raw.setdefault("track", music_track)
         if music_volume is not None:
             raw.setdefault("volume", music_volume)
-        settings = music_settings(raw)
+        settings = music_settings(raw if raw else True)
         audio["music"] = settings
         if settings["enabled"]:
             score(workdir / "score.wav", track=settings["track"])
@@ -182,6 +183,7 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
             music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
             audio_map = ["-map", "[mixed]"]
             audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    video_args = ["-vf", filter_arg] if filter_arg else []
     run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
         *music_input, "-map", "0:V:0", *audio_map, *video_args,
