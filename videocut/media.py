@@ -170,8 +170,7 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
             music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
             audio_map = ["-map", "[mixed]"]
             audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    run_process([
-
+    result = run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
         *music_input, "-map", "0:V:0", *audio_map, "-vf", filter_arg,
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
