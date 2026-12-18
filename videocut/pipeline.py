@@ -650,9 +650,12 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             shift_ms = 0
             if has_opening_chapter(options.chapters):
                 from .output.local import SubtitleSegment
-                intro_video = task_dir / "intro_padded.mp4"
-                prepend_silent_intro(effective_video, intro_video, seconds=1.2)
-                effective_video = str(intro_video)
+                # 重烧输入若已是上次生成的 intro_padded.mp4，说明 1.2s 开场已存在，
+                # 只平移字幕/章节卡时间，不能再叠加第二次开场。
+                if Path(effective_video).name != "intro_padded.mp4":
+                    intro_video = task_dir / "intro_padded.mp4"
+                    prepend_silent_intro(effective_video, intro_video, seconds=1.2)
+                    effective_video = str(intro_video)
                 shift_ms = 1200
                 segments = [
                     SubtitleSegment(s.index, round(float(s.start) + 1.2, 3), round(float(s.end) + 1.2, 3), s.text)

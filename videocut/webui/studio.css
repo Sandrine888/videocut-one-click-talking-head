@@ -2039,9 +2039,9 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 #edit-plan .cue-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
 #edit-plan .cue-tools label { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
 #edit-plan input[type=number] { width: 72px; }
-#cuts, #silences, #candidates { display: grid; gap: 6px; margin: 6px 0; font-size: 12px; }
-#cuts .cut, #silences .silence, #candidates .candidate { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: #fff; }
-#cuts .cut small, #silences small, #candidates small { color: #666; flex-basis: 100%; }
+#cuts, #speed-ranges, #silences, #candidates { display: grid; gap: 6px; margin: 6px 0; font-size: 12px; }
+#cuts .cut, #speed-ranges .speed-range, #silences .silence, #candidates .candidate { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: #fff; }
+#cuts .cut small, #speed-ranges small, #silences small, #candidates small { color: #666; flex-basis: 100%; }
 #candidates .candidate.accepted { border-color: #2f7d4f; background: #f1faf3; }
 #candidates .candidate.rejected { border-color: #b33; background: #fdf2f2; }
 #candidates .candidate button[aria-pressed=true] { background: #222; color: #fff; }

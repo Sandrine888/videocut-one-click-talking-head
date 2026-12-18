@@ -1133,10 +1133,13 @@ def _srt_delivery_problems(entries, manifest):
 def _expected_output_duration(result, ctx, source, removed, spans=0):
     """按剪后时间轴（变速/转场/章节开场）计算预期时长。"""
     options = ctx.get("options") or {}
+    visible = ctx.get("visible_manifest") or []
     intro = 0.0
     try:
         from .studio import has_opening_chapter
-        if has_opening_chapter(options.get("chapters")):
+        # B 的开场章节卡只在有可见字幕、确实生成 asset 时才垫 1.2s；
+        # 全部字幕主动隐藏时 asset 为空，不会垫开场，不能把 1.2s 算进预期。
+        if visible and has_opening_chapter(options.get("chapters")):
             intro = 1.2
     except Exception:  # noqa: BLE001 - 章节模块缺失时按无开场处理
         intro = 0.0
@@ -1155,6 +1158,12 @@ def _expected_output_duration(result, ctx, source, removed, spans=0):
             info, _error = _probe_media(clean)
             duration = _num(info.get("duration")) if isinstance(info, dict) else None
             if duration is not None:
+                if clean.name == "intro_padded.mp4":
+                    # 上次成片的素材已经含 1.2s 开场；重烧时不再重复垫开场。
+                    return duration, f"重烧输入素材 {clean.name} 已含开场，时长 {duration:.3f}s"
+                if intro:
+                    return duration + intro, (
+                        f"重烧输入素材 {clean.name} 时长 {duration:.3f}s + 开场章节卡 {intro:.3f}s")
                 return duration, f"重烧输入素材 {clean.name} 时长 {duration:.3f}s"
     planned = _num(result.get("expected_duration"))
     if planned is not None:

@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -333,8 +333,16 @@
                   <option value="180">180ms</option>
                   <option value="250">250ms</option>
                 </select></label>
+                <label>选段倍速<select id="range-speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select></label>
+                <button id="speed-range-add" type="button" title="对当前选区（cut-start 到 cut-end）应用选段变速">对选中范围变速</button>
                 <button id="plan-apply" type="button">按当前剪段重新生成</button>
               </div>
+              <div id="speed-ranges"></div>
               <h4>无人声候选</h4>
               <div id="silences"></div>
               <h4>逐项候选（原话 / 建议 / 影响）</h4>

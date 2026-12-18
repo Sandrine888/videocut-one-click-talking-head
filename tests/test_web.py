@@ -388,6 +388,10 @@ def test_music_mix_preview_endpoint(service, monkeypatch):
     with pytest.raises(HTTPError) as bad:
         client.open(base + "?track=calm&volume=2")
     assert bad.value.code == 400
+    for query in ("volume=nan", "start=inf", "start=-1", "start=999999", "seconds=31"):
+        with pytest.raises(HTTPError) as bad:
+            client.open(base + "?track=calm&" + query)
+        assert bad.value.code == 400, query
 
 
 def test_candidates_endpoint_reports_impact_and_preview(service):

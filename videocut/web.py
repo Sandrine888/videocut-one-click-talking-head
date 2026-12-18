@@ -162,7 +162,10 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         seconds = float(query.get("seconds", ["10"])[0])
                     except ValueError:
                         raise ValueError("试听参数不是数字。") from None
-                    if not (0 <= volume <= 1.5) or not (1 <= seconds <= 30) or start < 0:
+                    import math
+                    if (not all(math.isfinite(v) for v in (volume, start, seconds))
+                            or not (0 <= volume <= 1.5) or not (1 <= seconds <= 30)
+                            or start < 0 or start > 24 * 3600):
                         raise ValueError("试听参数超出范围。")
                     voice = query.get("voice", ["normalize"])[0]
                     if voice not in {"original", "normalize", "denoise"}:

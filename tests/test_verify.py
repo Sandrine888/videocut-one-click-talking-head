@@ -589,3 +589,37 @@ def test_plan_duration_includes_speed_transitions_and_opening_card(tmp_path, pat
     assert duration["status"] == "passed", duration
     assert "1.200" in duration["detail"]
     assert item(by_category(report, "同步与时间轴"), "剪后时间轴一致")["status"] == "passed"
+
+
+def test_all_hidden_with_opening_chapter_does_not_add_intro(tmp_path, patched):
+    manifest = [{"index": 1, "start": 0.5, "end": 2.0, "text": ""}]
+    result = make_task(tmp_path, counts={}, manifest=manifest, srt_text="")
+    cfg = Path(result["task_dir"]) / "effective_config.json"
+    cfg.write_text(json.dumps({"options": {"allow_empty_subtitles": True,
+                                           "chapters": "00:00 开场"}}), encoding="utf-8")
+    report = V.verify(result)
+    duration = item(by_category(report, "输出完整"), "时长与删段一致")
+    assert duration["status"] == "passed", duration
+    assert "1.200" not in duration["detail"]
+
+
+def test_reburn_intro_padded_does_not_double_intro(tmp_path, patched):
+    result = make_task(tmp_path, counts={})
+    padded = Path(result["task_dir"]) / "intro_padded.mp4"
+    padded.write_bytes(b"\x00" * 4096)
+    result["clean_source"] = str(padded)
+    padded_output = dict(GOOD_OUTPUT, duration=27.831125)
+
+    def probe(path):
+        if str(path).endswith(("final.mp4", "intro_padded.mp4")):
+            return dict(padded_output, path=str(path)), None
+        return dict(GOOD_INPUT, path=str(path)), None
+
+    patched.setattr(V, "_probe_media", probe)
+    cfg = Path(result["task_dir"]) / "effective_config.json"
+    cfg.write_text(json.dumps({"options": {"chapters": "00:00 开场",
+                                           "reburn_task": "a" * 32}}), encoding="utf-8")
+    report = V.verify(result)
+    duration = item(by_category(report, "输出完整"), "时长与删段一致")
+    assert duration["status"] == "passed", duration
+    assert "已含开场" in duration["detail"]

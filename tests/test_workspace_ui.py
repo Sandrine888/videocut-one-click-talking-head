@@ -74,11 +74,13 @@ def test_studio_editor_exposes_draft_timeline_and_review_controls():
                     "edit-transition", "silences", "candidates", "plans", "save-plan",
                     "plan-restore", "listen-source", "bgm-track", "bgm-volume",
                     "bgm-preview", "bgm-mix-preview", "selection", "music-preview",
-                    "compare", "compare-dialog", "compare-source", "compare-final"):
+                    "compare", "compare-dialog", "compare-source", "compare-final",
+                    "range-speed", "speed-range-add", "speed-ranges"):
         assert f'id="{element}"' in page, element
     for token in ("persistServerDraft", "/edit-draft", "/plans", "/candidates",
                   "allow_empty_subtitles", "playSourceRange",
                   'localStorage.getItem("studio-"', "/music-preview?",
                   "resetMusicButtons", "pauseOtherAudio(audio)",
-                  "compare-dialog", "/source_video"):
+                  "compare-dialog", "/source_video", "renderSpeedRanges",
+                  "speed_ranges", "上次成片实际缩短", "与预计差"):
         assert token in script, token

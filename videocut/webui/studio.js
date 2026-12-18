@@ -999,8 +999,8 @@ function restoreDraft(ed, draft) {
     });
   }
   const legacyKeys = ["preset", "font", "subtitle_scale", "subtitle_bottom", "subtitle_style",
-    "manual_cuts", "silence_ids", "speed", "transitions", "music", "music_track", "music_volume",
-    "audio_mode"];
+    "manual_cuts", "silence_ids", "speed", "speed_ranges", "transitions", "music", "music_track",
+    "music_volume", "audio_mode"];
   const options = draft.options ||
     (legacyKeys.some((key) => key in draft) ? draft : null);
   if (options) {
@@ -1163,6 +1163,11 @@ function setEditorOptions(o) {
   if (Array.isArray(o.manual_cuts)) {
     ed.manualCuts = o.manual_cuts.map((c) => ({ start: +c.start, end: +c.end }));
   }
+  ed.speedRanges = Array.isArray(o.speed_ranges)
+    ? o.speed_ranges
+        .filter((r) => r && Number.isFinite(+r.start) && Number.isFinite(+r.end))
+        .map((r) => ({ start: +r.start, end: +r.end, speed: +r.speed || 1 }))
+    : [];
   if (Array.isArray(o.silence_ids)) ed.silenceIds = [...o.silence_ids];
   if (Array.isArray(o.transitions)) ed.transitions = o.transitions.map((t) => ({ ...t }));
   const first = ed.transitions?.[0];
@@ -1191,6 +1196,9 @@ function editorOptions() {
     music_volume: (+$("bgm-volume")?.value || 35) / 100,
     manual_cuts: cuts.map((c) => ({ start: +c.start, end: +c.end })),
     speed: +(ed?.speed || 1),
+    speed_ranges: (ed?.speedRanges || []).map((r) => ({
+      start: +r.start, end: +r.end, speed: +r.speed,
+    })),
     transitions,
     silence_ids: [...(ed?.silenceIds || [])],
     trim_silence: Boolean(ed?.job.options.trim_silence || ed?.silenceIds?.length),
@@ -1363,7 +1371,10 @@ function playSourceRange(start, end) {
   } else begin();
 }
 function pauseOtherAudio(except) {
-  for (const node of [player, $("review-audio"), $("music-preview")]) {
+  for (const node of [
+    player, $("review-audio"), $("music-preview"),
+    $("compare-source"), $("compare-final"),
+  ]) {
     if (node && node !== except && !node.paused) node.pause();
   }
 }
@@ -1405,6 +1416,7 @@ function renderPlanEditor(ed) {
     row.append(span, listen, del);
     box.append(row);
   });
+  renderSpeedRanges(ed);
   const selected = ed.selection;
   const marker = $("selection");
   if (marker) {
@@ -1416,9 +1428,54 @@ function renderPlanEditor(ed) {
     } else marker.hidden = true;
   }
 }
+function renderSpeedRanges(ed) {
+  const box = $("speed-ranges");
+  if (!box) return;
+  box.replaceChildren();
+  const rows = ed.speedRanges || [];
+  if (!rows.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "还没有选段变速。可先在时间轴拖选或填写起止秒数，再选择倍速后加入。";
+    box.append(p);
+    return;
+  }
+  rows.forEach((range, index) => {
+    const row = document.createElement("div");
+    row.className = "candidate-row";
+    const span = document.createElement("span");
+    span.textContent =
+      "变速 " + (index + 1) + " · " + range.start.toFixed(2) + "–" + range.end.toFixed(2) +
+      " 秒 · " + range.speed + "×（预计 " +
+      ((range.end - range.start) / (range.speed || 1)).toFixed(2) + " 秒）";
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "soft";
+    listen.textContent = "听前后";
+    listen.onclick = () => playSourceRange(Math.max(0, range.start - 1), range.end + 1);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "soft";
+    del.textContent = "删除";
+    del.onclick = () => {
+      pushUndo(ed);
+      ed.speedRanges = (ed.speedRanges || []).filter((r) => r !== range);
+      changed();
+      renderPlanEditor(ed);
+    };
+    row.append(span, listen, del);
+    box.append(row);
+  });
+}
 function pushUndo(ed) {
   ed.undo = ed.undo || [];
-  ed.undo.push({ cuts: structuredClone(ed.manualCuts || []), silences: [...(ed.silenceIds || [])] });
+  ed.undo.push({
+    cuts: structuredClone(ed.manualCuts || []),
+    silences: [...(ed.silenceIds || [])],
+    speedRanges: structuredClone(ed.speedRanges || []),
+    speed: ed.speed || 1,
+    transitions: structuredClone(ed.transitions || []),
+  });
   if (ed.undo.length > 50) ed.undo.shift();
 }
 function renderSilences(ed) {
@@ -1442,10 +1499,18 @@ function renderSilences(ed) {
   const predicted = selected.reduce((sum, r) => sum + (r.saving ?? (r.end - r.start)), 0);
   const orig = ed.job.result?.input_media?.duration;
   const out = ed.job.result?.output_media?.duration;
+  const cutsTotal = (ed.manualCuts || []).reduce((sum, c) => sum + (c.end - c.start), 0);
+  const actualShorten = orig && out ? Math.max(0, orig - out) : null;
+  const predictedTotal = predicted + cutsTotal;
   summary.textContent =
     "候选 " + rows.length + " 处；可剪 " + rows.filter((r) => r.deletable).length +
-    " 处；当前勾选预计缩短 " + predicted.toFixed(2) + " 秒" +
-    (orig && out ? "；上次成片时长 " + out.toFixed(2) + " / 原片 " + orig.toFixed(2) + " 秒" : "");
+    " 处；当前勾选停顿预计缩短 " + predicted.toFixed(2) + " 秒、手动剪段 " +
+    cutsTotal.toFixed(2) + " 秒，合计预计 " + predictedTotal.toFixed(2) + " 秒（未含变速/转场）" +
+    (actualShorten != null
+      ? "；上次成片实际缩短 " + actualShorten.toFixed(2) + " 秒（原片 " +
+        orig.toFixed(2) + " → 成片 " + out.toFixed(2) + " 秒）" +
+        "，与预计差 " + (predictedTotal - actualShorten).toFixed(2) + " 秒"
+      : "");
   box.append(summary);
   for (const row of rows) {
     const card = document.createElement("div");
@@ -1602,6 +1667,10 @@ $("cut-undo").onclick = () => {
   if (!last) return notice("没有可撤销的剪段操作。");
   ed.manualCuts = last.cuts;
   ed.silenceIds = last.silences;
+  if (Array.isArray(last.speedRanges)) ed.speedRanges = last.speedRanges;
+  if (last.speed) ed.speed = last.speed;
+  if (Array.isArray(last.transitions)) ed.transitions = last.transitions;
+  select("edit-speed", String(ed.speed || 1));
   changed();
   renderPlanEditor(ed);
   renderSilences(ed);
@@ -1623,7 +1692,34 @@ function applySelectionFromInputs() {
   renderPlanEditor(ed);
 }
 $("cut-start").oninput = $("cut-end").oninput = applySelectionFromInputs;
+function addSpeedRange() {
+  const ed = state.editor;
+  if (!ed) return;
+  const start = +$("cut-start").value, end = +$("cut-end").value;
+  const speed = +$("range-speed").value;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    return errorText(Error("变速选区起止无效：请先选区或填写原片起止秒数。"));
+  }
+  if (end > sourceDuration(ed) + 0.05) {
+    return errorText(Error("变速选区终点不能超过原片时长 " + sourceDuration(ed).toFixed(2) + " 秒。"));
+  }
+  if (![0.5, 1, 1.5, 2].includes(speed)) {
+    return errorText(Error("倍速仅支持 0.5、1、1.5、2 倍。"));
+  }
+  const conflict = (ed.speedRanges || []).some(
+    (r) => !(end <= r.start + 1e-6 || start >= r.end - 1e-6),
+  );
+  if (conflict) return errorText(Error("变速选区与已有选区重叠，请先删除重叠的选区。"));
+  pushUndo(ed);
+  ed.speedRanges = [...(ed.speedRanges || []), { start, end, speed }]
+    .sort((a, b) => a.start - b.start);
+  changed();
+  renderPlanEditor(ed);
+}
+$("speed-range-add").onclick = addSpeedRange;
 $("edit-speed").onchange = () => {
+  if (!state.editor) return;
+  pushUndo(state.editor);
   state.editor.speed = +$("edit-speed").value;
   changed();
 };
@@ -1634,6 +1730,7 @@ const syncTransition = () => {
   const changedPlan = (ed.transitions || []).some((r) => (r.kind || "hard") !== kind) ||
     (kind === "xfade" && (ed.transitions || []).some((r) => r.duration_ms !== ms));
   if (!changedPlan) return;
+  pushUndo(ed);
   changed();
   renderPlanEditor(ed);
 };
