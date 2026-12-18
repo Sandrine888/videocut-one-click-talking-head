@@ -130,9 +130,33 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         issues.append("缺少本地模型。请把完整识别模型复制到工具目录下的 models/paraformer-zh，再刷新页面。")
                     self.json(dict(ready=not issues, issues=issues, max_upload_bytes=MAX_UPLOAD,
                                    note="语音识别使用本地模型。"))
+                elif path == "/api/music":
+                    from .studio import DEFAULT_TRACK, track_info, track_names
+                    self.json({"tracks": [track_info(name) for name in track_names()],
+                               "default": DEFAULT_TRACK})
+                elif match := re.fullmatch(r"/api/music/([a-z]{1,16})", path):
+                    from .studio import score
+                    folder = root / "music"
+                    folder.mkdir(exist_ok=True)
+                    wav = folder / (match[1] + ".wav")
+                    if not wav.is_file():
+                        score(wav, track=match[1])
+                    self.send_file(wav, download=False)
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/(edit-draft|plans|candidates)", path):
+                    job = manager.snapshot(match[1])
+                    if match[2] == "candidates":
+                        result = job.get("result") or {}
+                        self.json(dict(candidates=result.get("candidates") or [],
+                                       impact=result.get("candidate_impact") or [],
+                                       expected_duration=result.get("expected_duration"),
+                                       source_preview=result.get("source_preview")))
+                    elif match[2] == "plans":
+                        self.json({"plans": manager.drafts.list_plans(match[1])})
+                    else:
+                        self.json({"draft": manager.drafts.read(match[1])})
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report|card_review)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -226,6 +250,36 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     else:
                         rows = json.loads(Path(result["subtitles"]).read_text(encoding="utf8"))
                         self.json(dict(suggestions=corrections(rows)))
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/edit-draft", path):
+                    if length > 1048576:
+                        raise ValueError("草稿过大。")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("草稿必须是一个对象。")
+                    base_version = payload.pop("base_version", None)
+                    result_task = payload.pop("result_task", None)
+                    # 保存失败必须如实报错，不能让界面显示“已保存”。
+                    self.json(manager.drafts.save(match[1], payload, base_version=base_version,
+                                                 result_task=result_task))
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/plans", path):
+                    if length > 262144:
+                        raise ValueError("方案过大。")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("方案必须是一个对象。")
+                    self.json(manager.drafts.save_plan(
+                        match[1], label=payload.get("label", ""),
+                        decisions=payload.get("decisions") or [],
+                        options=payload.get("options") or {}))
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/plans/(\d+)/restore", path):
+                    self.rfile.read(length)
+                    plan = manager.drafts.read_plan(match[1], int(match[2]))
+                    draft = manager.drafts.read(match[1]) or {}
+                    restored = manager.drafts.save(match[1], dict(
+                        options=plan.get("options") or draft.get("options") or {},
+                        text=draft.get("text") or [], cues=draft.get("cues"),
+                        decisions=plan["decisions"], base_task=draft.get("base_task")))
+                    self.json({"plan": plan, "draft": restored})
                 elif path == "/api/shutdown":
                     if length > 65536:
                         raise ValueError("请求过长。")
@@ -298,6 +352,69 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         edited_subtitles = tuple(edited_subtitles)
                     if mode == 'quick' and auto:
                         raise ValueError('快剪不支持自动应用精简，请先审阅后勾选。')
+                    duration = metadata["media"]["duration"]
+
+                    def rows(name, limit=200):
+                        value = data.get(name, [])
+                        if not isinstance(value, list) or len(value) > limit:
+                            raise ValueError(f"{name} 必须是长度不超过 {limit} 的列表。")
+                        return value
+
+                    manual_cuts = rows("manual_cuts")
+                    for number, row in enumerate(manual_cuts, 1):
+                        if not isinstance(row, dict):
+                            raise ValueError(f"第 {number} 段手动剪段无效。")
+                        try:
+                            start, end = float(row["start"]), float(row["end"])
+                        except (KeyError, TypeError, ValueError):
+                            raise ValueError(f"第 {number} 段手动剪段缺少起止时间。") from None
+                        if not 0 <= start < end <= duration + 0.05:
+                            raise ValueError(f"第 {number} 段手动剪段超出原片范围。")
+                    speed = data.get("speed", 1)
+                    if speed not in (0.5, 1, 1.5, 2):
+                        raise ValueError("变速倍率只能是 0.5、1、1.5 或 2。")
+                    speed_ranges = rows("speed_ranges")
+                    for row in speed_ranges:
+                        if not isinstance(row, dict) or row.get("speed") not in (0.5, 1, 1.5, 2):
+                            raise ValueError("变速选区无效。")
+                    transitions = rows("transitions")
+                    for row in transitions:
+                        if not isinstance(row, dict) or row.get("kind", "hard") not in ("hard", "xfade"):
+                            raise ValueError("转场类型无效。")
+                        ms = row.get("duration_ms", 200)
+                        if row.get("kind", "hard") == "xfade" and (type(ms) is not int or not 120 <= ms <= 250):
+                            raise ValueError("交叉淡化时长应在 120 至 250 毫秒之间。")
+                    silence_ids = data.get("silence_ids", [])
+                    if not isinstance(silence_ids, list) or any(not isinstance(i, str) for i in silence_ids):
+                        raise ValueError("停顿候选标识无效。")
+                    if silence_ids and not trim:
+                        raise ValueError("请先开启无人声审阅，再选择要剪掉的停顿。")
+                    allow_empty = data.get("allow_empty_subtitles", False)
+                    if type(allow_empty) is not bool:
+                        raise ValueError("允许空字幕必须是开启或关闭。")
+                    from .studio import TRACKS
+                    music_track = data.get("music_track")
+                    music_volume = data.get("music_volume")
+                    if (music_track is not None or music_volume is not None) and not music:
+                        raise ValueError("未开启配乐时不能设置曲目或音量。")
+                    if music_track is not None and music_track not in TRACKS:
+                        raise ValueError("配乐曲目不存在。")
+                    if music_volume is not None and (
+                            type(music_volume) not in (int, float) or not 0 <= music_volume <= 1):
+                        raise ValueError("配乐音量应在 0 到 1 之间。")
+                    from .candidates import CANDIDATE_TYPES, DECISIONS
+                    candidates = rows("candidates", 500)
+                    for row in candidates:
+                        if not isinstance(row, dict) or (row.get("type") or row.get("kind")) not in CANDIDATE_TYPES:
+                            raise ValueError("候选类型无效。")
+                    decisions = rows("decisions", 500)
+                    for row in decisions:
+                        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                                or row.get("decision") not in DECISIONS):
+                            raise ValueError("候选决定无效。")
+                    base_task = data.get("base_task")
+                    if base_task is not None and not re.fullmatch(r"[a-f0-9]{32}", str(base_task)):
+                        raise ValueError("关联的原任务标识无效。")
                     if mode == 'advanced' and local_review:
                         raise ValueError('本地口误审阅仅用于快剪模式。')
                     if mode == 'advanced' and not review and not reburn_task:
@@ -313,8 +430,18 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
                                               subtitle_scale=scale, subtitle_bottom=bottom,
-                                              preset=preset, local_review=local_review)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}"
+                                              preset=preset, local_review=local_review,
+                                              manual_cuts=tuple(manual_cuts), speed=speed,
+                                              speed_ranges=tuple(speed_ranges),
+                                              transitions=tuple(transitions),
+                                              silence_ids=tuple(silence_ids),
+                                              music_track=music_track, music_volume=music_volume,
+                                              allow_empty_subtitles=allow_empty,
+                                              candidates=tuple(candidates), decisions=tuple(decisions),
+                                              base_task=base_task)
+                    extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}"
+                    req_suffix = (f":{uuid.uuid4().hex}" if reburn_task
+                                  else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}")
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
@@ -328,7 +455,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
             try:
                 self.authorize()
                 path = urlsplit(self.path).path
-                if match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
+                if match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/edit-draft", path):
+                    self.json({"cleared": True, "freed_bytes": manager.drafts.clear(match[1])})
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.delete_job(match[1]))
                 else:
                     raise KeyError("找不到该接口。")

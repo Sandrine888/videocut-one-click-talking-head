@@ -6,7 +6,8 @@ import shutil
 import pytest
 
 from videocut import pipeline
-from videocut.media import inspect_media, MediaError, run_process, tool, verified_silences
+from videocut.media import (inspect_media, MediaError, run_process, silence_candidates, tool,
+                            verified_silences)
 from videocut.transcribe import CharTimestamp, TranscriptResult
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
@@ -115,3 +116,83 @@ def test_pipeline_rejects_fit_without_target_orientation(real_video, tmp_path):
         pipeline.generate(pipeline.GenerateOptions(
             str(real_video), str(tmp_path / "bad-fit"), fit_mode="auto",
         ))
+
+
+@pytest.fixture
+def gapped_video(tmp_path):
+    """One second of tone, two seconds of digital silence, one second of tone."""
+    path = tmp_path / "gap.mov"
+    run_process([tool("ffmpeg"), "-hide_banner", "-y",
+                 "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4",
+                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=1",
+                 "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=2",
+                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=1",
+                 "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]",
+                 "-map", "0:v", "-map", "[a]",
+                 "-c:v", "libx264", "-c:a", "pcm_s16le", path])
+    return path
+
+
+def test_silence_candidate_reports_evidence_and_saving(gapped_video):
+    items = silence_candidates(str(gapped_video), 4.0)
+    assert len(items) == 1
+    item = items[0]
+    assert item["kind"] == "静音" and item["deletable"] is True
+    assert (item["start"], item["end"]) == (1.25, 2.75)
+    assert item["saving"] == 1.5 and item["duration"] == 1.5
+    assert item["detected_start"] == 1.0 and item["detected_end"] == 3.0
+    assert item["evidence"]["probed"] and item["evidence"]["peak_db"] <= -40
+
+
+def test_silence_candidate_protects_recognized_speech(gapped_video):
+    item = silence_candidates(str(gapped_video), 4.0, protected=[(1.5, 2.0)])[0]
+    assert item["kind"] == "轻声人声" and item["deletable"] is False
+    assert "原话" in item["protect_reason"]
+
+
+def test_silence_candidate_falls_back_to_conservative_bounds(gapped_video, monkeypatch):
+    from videocut import media
+    monkeypatch.setattr(media, "_probe_span", lambda *a, **k: None)
+    item = silence_candidates(str(gapped_video), 4.0)[0]
+    assert item["evidence"] == {"probed": False} and item["needs_review"] is True
+    assert (item["start"], item["end"]) == (1.25, 2.75)
+    assert "保守边界" in item["protect_reason"]
+
+
+def test_probe_failure_still_protects_recognized_speech(gapped_video, monkeypatch):
+    from videocut import media
+    monkeypatch.setattr(media, "_probe_span", lambda *a, **k: None)
+    item = silence_candidates(str(gapped_video), 4.0, protected=[(1.5, 2.0)])[0]
+    assert item["deletable"] is False
+    assert "原话" in item["protect_reason"]
+
+
+def test_export_without_visible_subtitles_keeps_audio_and_video(real_video, tmp_path, monkeypatch):
+    from videocut.output.local import SubtitleSegment
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    adapters = pipeline.PipelineAdapters(
+        subtitle_builder=lambda t, c: [SubtitleSegment(1, .2, .9, "")])
+    result = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "empty"), allow_empty_subtitles=True), adapters=adapters)
+    assert result["visible_subtitles"] == 0
+    assert Path(result["srt"]).read_text(encoding="utf-8") == ""
+    assert result["output_media"]["video_codec"] == "h264"
+    assert result["output_media"]["audio_codec"] == "aac"
+    run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
+
+
+def test_speed_and_crossfade_render_matches_the_planned_duration(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    fast = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "fast"), speed=2.0))
+    assert abs(fast["expected_duration"] - 1.5) <= 0.01
+    assert abs(fast["output_media"]["duration"] - 1.5) <= 0.1
+
+    crossed = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), str(tmp_path / "cross"),
+        manual_cuts=({"start": 1.0, "end": 2.0},),
+        transitions=({"at": 2.0, "kind": "xfade", "duration_ms": 200},)))
+    # 3 秒 − 1 秒删除 − 0.2 秒交叉淡化重叠，重叠只计一次。
+    assert abs(crossed["expected_duration"] - 1.8) <= 0.01
+    assert abs(crossed["output_media"]["duration"] - 1.8) <= 0.1
+    run_process([tool("ffmpeg"), "-v", "error", "-i", crossed["video"], "-f", "null", "-"])

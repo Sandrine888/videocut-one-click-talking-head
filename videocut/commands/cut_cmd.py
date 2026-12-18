@@ -14,33 +14,32 @@ from rich.prompt import Confirm, Prompt
 console = Console()
 
 
-def remap_transcript_for_cut(transcript, tasks):
+def remap_transcript_for_cut(transcript, tasks, *, speed=1.0, speed_ranges=(), transitions=()):
     """把字符时间戳从原始时间轴映射到剪辑后时间轴。
 
     剪辑会删掉若干区间，若直接用原始转录结果生成 SRT，字幕会随时间越来越错位。
-    此函数复用 editor.calculate_keep_segments 的合并逻辑，保证与视频剪辑一致。
+    此函数复用 editor 的成片时间映射，保证与视频剪辑、变速和转场一致：
+    跨切点的字按重叠部分裁剪，且一个字最多映射一次，不会重复出现。
     """
-    from ..editor import calculate_keep_segments
+    from ..editor import build_plan, map_span, plan_duration
     from ..transcribe import TranscriptResult, CharTimestamp
 
-    keeps = calculate_keep_segments(tasks, transcript.duration)
+    plans = build_plan(tasks, transcript.duration, speed=speed,
+                       speed_ranges=speed_ranges, transitions=transitions)
     mapped: list = []
-    new_pos = 0.0
-
-    for seg in keeps:
-        offset = seg.start - new_pos
-        for char in transcript.chars:
-            if char.end > seg.start and char.start < seg.end:
-                start = round(max(char.start, seg.start) - offset, 3)
-                end = round(min(char.end, seg.end) - offset, 3)
-                if end > start:
-                    mapped.append(CharTimestamp(char.char, start, end))
-        new_pos += seg.end - seg.start
+    for char in transcript.chars:
+        span = map_span(plans, char.start, char.end)
+        if span is None:
+            continue
+        start, end = span
+        if end - start <= 0.012:
+            continue
+        mapped.append(CharTimestamp(char.char, start, end))
 
     return TranscriptResult(
         video_file=transcript.video_file,
         full_text="".join(c.char for c in mapped),
-        duration=round(new_pos, 3),
+        duration=round(plan_duration(plans), 3),
         chars=mapped,
     )
 

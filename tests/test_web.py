@@ -244,3 +244,157 @@ def test_presets_fonts_source_video_jobs_list_delete_and_cleanup(service):
     # Now imp1 is also unreferenced and cleaned up
     cleaned2 = json.loads(client.open(Request(url + "/api/storage/cleanup", data=b"{}")).read())
     assert cleaned2["removed_imports"] == 1
+
+
+TASK = "b" * 32
+
+
+def post(client, url, path, payload):
+    return client.open(Request(url + path, data=json.dumps(payload).encode("utf-8")))
+
+
+def make_job(server, url, client):
+    """Create one finished job and return its task id."""
+    def runner(options, **kwargs):
+        directory = Path(options.output_dir) / kwargs["task_id"]
+        directory.mkdir(parents=True)
+        (directory / "final.mp4").write_bytes(b"final")
+        return {"video": str(directory / "final.mp4"), "task_dir": str(directory)}
+
+    server.manager.runner = runner
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(post(client, url, "/api/jobs", {"import_id": imported["import_id"]}).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    assert status["status"] == "completed"
+    return job["task_id"]
+
+
+def test_edit_draft_round_trip_version_conflict_and_legacy_migration(service):
+    server, url, client = service
+    task = make_job(server, url, client)
+    assert json.loads(client.open(url + f"/api/jobs/{task}/edit-draft").read())["draft"] is None
+    # E 的旧浏览器草稿形状直接迁入，并标记 legacy。
+    legacy = post(client, url, f"/api/jobs/{task}/edit-draft", {
+        "preset": "bold_short", "font": "KaiTi", "subtitle_scale": 110,
+        "subtitle_bottom": 18, "audio_mode": "normalize", "music": True,
+        "text": ["你好", ""], "cues": [{"start": 0.2, "end": 0.7, "text": "你好"}]})
+    saved = json.loads(legacy.read())
+    assert saved["version"] == 1 and saved["legacy"] is True and saved["state"] == "draft"
+    assert saved["options"]["font"] == "KaiTi" and saved["text"] == ["你好", ""]
+
+    with pytest.raises(HTTPError) as stale:
+        post(client, url, f"/api/jobs/{task}/edit-draft", {"text": ["旧"], "base_version": 0})
+    assert stale.value.code == 400
+    with pytest.raises(HTTPError) as broken:
+        post(client, url, f"/api/jobs/{task}/edit-draft", {"text": "不是列表", "base_version": 1})
+    assert broken.value.code == 400
+    # 保存失败后旧草稿必须原样保留，界面不能显示“已保存”。
+    assert json.loads(client.open(url + f"/api/jobs/{task}/edit-draft").read())["draft"]["text"] == ["你好", ""]
+
+    regenerated = post(client, url, f"/api/jobs/{task}/edit-draft",
+                       {"text": ["你好", "世界"], "base_version": 1, "result_task": TASK})
+    record = json.loads(regenerated.read())
+    assert record["version"] == 2 and record["state"] == "regenerated"
+    assert record["result_task"] == TASK and record["base_task"] == task
+
+    cleared = json.loads(client.open(Request(url + f"/api/jobs/{task}/edit-draft",
+                                             method="DELETE")).read())
+    assert cleared["cleared"] is True
+    assert json.loads(client.open(url + f"/api/jobs/{task}/edit-draft").read())["draft"] is None
+    # 草稿只属于它的任务：任务不存在时不提供接口。
+    with pytest.raises(HTTPError) as orphan:
+        client.open(url + f"/api/jobs/{TASK}/edit-draft")
+    assert orphan.value.code == 404
+
+
+def test_plan_versions_can_be_saved_listed_and_restored(service):
+    server, url, client = service
+    task = make_job(server, url, client)
+    first = json.loads(post(client, url, f"/api/jobs/{task}/plans", {
+        "label": "只删一处", "decisions": [{"id": "cut-1.000-1.500", "decision": "accepted"}],
+        "options": {"preset": "default"}}).read())
+    second = json.loads(post(client, url, f"/api/jobs/{task}/plans", {
+        "label": "全删", "decisions": [{"id": "cut-1.000-1.500", "decision": "accepted"},
+                                        {"id": "cut-2.000-2.500", "decision": "accepted"}]}).read())
+    assert (first["version"], second["version"]) == (1, 2)
+    plans = json.loads(client.open(url + f"/api/jobs/{task}/plans").read())["plans"]
+    assert [row["label"] for row in plans] == ["只删一处", "全删"]
+
+    restored = json.loads(post(client, url, f"/api/jobs/{task}/plans/1/restore", {}).read())
+    assert [row["id"] for row in restored["draft"]["decisions"]] == ["cut-1.000-1.500"]
+    assert restored["draft"]["options"]["preset"] == "default"
+    with pytest.raises(HTTPError) as missing:
+        post(client, url, f"/api/jobs/{task}/plans/9/restore", {})
+    assert missing.value.code == 400
+
+
+def test_music_tracks_expose_an_audition_address(service):
+    _, url, client = service
+    tracks = json.loads(client.open(url + "/api/music").read())
+    assert tracks["default"] == "calm" and "calm" in [row["id"] for row in tracks["tracks"]]
+    with client.open(url + "/api/music/calm") as response:
+        assert response.read(4) == b"RIFF"
+    with pytest.raises(HTTPError) as unknown:
+        client.open(url + "/api/music/nope")
+    assert unknown.value.code == 400
+
+
+def test_candidates_endpoint_reports_impact_and_preview(service):
+    server, url, client = service
+
+    def runner(options, **kwargs):
+        directory = Path(options.output_dir) / kwargs["task_id"]
+        directory.mkdir(parents=True)
+        video = directory / "final.mp4"
+        video.write_bytes(b"final")
+        return {"video": str(video), "task_dir": str(directory),
+                "candidates": [{"id": "cut-1.000-1.500", "decision": "accepted",
+                                "preview": {"url": f"/files/{kwargs['task_id']}/source_video",
+                                            "start": 1.0, "end": 1.5}}],
+                "candidate_impact": [{"id": "cut-1.000-1.500", "saving": 0.5, "kept": False}],
+                "expected_duration": 9.5,
+                "source_preview": {"url": f"/files/{kwargs['task_id']}/source_video"}}
+
+    server.manager.runner = runner
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(post(client, url, "/api/jobs", {"import_id": imported["import_id"]}).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    data = json.loads(client.open(url + f"/api/jobs/{job['task_id']}/candidates").read())
+    assert data["expected_duration"] == 9.5
+    assert data["candidates"][0]["preview"]["start"] == 1.0
+    assert data["impact"][0]["saving"] == 0.5
+
+
+def test_jobs_validate_new_editing_parameters(service):
+    _, url, client = service
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    base = {"import_id": imported["import_id"]}
+    bad_payloads = [
+        dict(manual_cuts=[{"start": 1.0, "end": 9.0}]),
+        dict(manual_cuts="not-a-list"),
+        dict(speed=3),
+        dict(speed_ranges=[{"start": 0, "end": 1, "speed": 3}]),
+        dict(transitions=[{"at": 1.0, "kind": "xfade", "duration_ms": 400}]),
+        dict(silence_ids=["silence-0.500-1.000"]),
+        dict(music_track="calm"),
+        dict(music=True, music_volume=2),
+        dict(allow_empty_subtitles="yes"),
+        dict(candidates=[{"type": "unknown", "start": 0, "end": 1}]),
+        dict(decisions=[{"id": "x", "decision": "maybe"}]),
+        dict(base_task="not-a-task"),
+    ]
+    for payload in bad_payloads:
+        with pytest.raises(HTTPError) as error:
+            post(client, url, "/api/jobs", {**base, **payload})
+        assert error.value.code == 400, payload

@@ -48,14 +48,39 @@ def speaker_cues(video, segments):
     return labelled
 
 
-def score(path):
-    """An original, quiet 16-second loop of softly plucked chords."""
+# 06b：配乐曲目表。每一首都是本机合成的原创循环，D 只需要按 id 取用。
+TRACKS = {
+    "calm": dict(label="舒缓拨弦", root=50, scale=(0, 7, 12, 16), bars=4),
+    "bright": dict(label="明快拨弦", root=53, scale=(0, 4, 7, 12), bars=4),
+    "deep": dict(label="低沉铺底", root=43, scale=(0, 7, 10, 15), bars=4),
+}
+DEFAULT_TRACK = "calm"
+
+
+def track_names():
+    return list(TRACKS)
+
+
+def track_info(name):
+    key = name or DEFAULT_TRACK
+    if key not in TRACKS:
+        raise ValueError(f"配乐曲目不存在：{name!r}")
+    return dict(id=key, **{k: v for k, v in TRACKS[key].items() if k != "root"})
+
+
+def score(path, track=None):
+    """An original, quiet loop of softly plucked chords."""
     import numpy as np
+    spec = TRACKS[track or DEFAULT_TRACK] if (track or DEFAULT_TRACK) in TRACKS else None
+    if spec is None:
+        raise ValueError(f"配乐曲目不存在：{track!r}")
+    root, scale, bars = spec["root"], spec["scale"], spec["bars"]
     sr = 48000
-    mix = np.zeros(sr*16)
+    mix = np.zeros(sr*4*bars)
     t = np.arange(sr*2)/sr
-    for bar, chord in enumerate([(50,57,62,66), (47,54,62,69), (43,50,59,66), (45,52,61,64)]):
-        for beat, index in enumerate((0,2,1,3,1,2,3,2)):
+    for bar in range(bars):
+        chord = [root + step + (bar % 2) * (5 if step else 0) for step in scale]
+        for beat, index in enumerate((0, 2, 1, 3, 1, 2, 3, 2)):
             freq = 440 * 2**((chord[index]-69)/12)
             offset = int((bar*4 + beat*.5)*sr)
             env = (1-np.exp(-t*55))*np.exp(-t*3)*(1-t/2)

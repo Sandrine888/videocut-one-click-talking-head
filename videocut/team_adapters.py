@@ -52,6 +52,7 @@ def map_d_template(template, media):
     style = load_style(media["width"], media["height"], template=template)
     mapped = {
         "orientation": style.orientation,
+        "preset": style.preset,
         "chars_per_line": {name: [template[name]["target_min_chars"], template[name]["max_chars"]]
                            for name in ("portrait", "landscape")},
         "max_lines": style.max_lines,
@@ -69,6 +70,9 @@ def map_d_template(template, media):
     }
     if template.get("accent_terms"):
         mapped["accent_terms"] = list(template["accent_terms"])
+    if template.get("music"):
+        # 06b：曲目和音量随任务交给 D，D 不碰音轨但必须看到同一份选择。
+        mapped["music"] = dict(template["music"])
     return mapped
 
 
