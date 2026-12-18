@@ -14,7 +14,8 @@ import traceback
 from typing import Callable, Optional
 import uuid
 
-from .media import check_tools, inspect_media, render_video, verified_silences
+from . import candidates as candidate_contract
+from .media import check_tools, inspect_media, render_video, silence_candidates, verified_silences
 from .transcribe import transcribe_with_cache
 from .subtitle_style import list_presets, load_template, normalize_font_name
 
@@ -80,6 +81,23 @@ class GenerateOptions:
     chapters: str = ""
     subtitle_scale: int = 100
     subtitle_bottom: Optional[int] = None
+    # 03 手动剪段：原片时间轴上的多段删除，区间重叠会自动合并。
+    manual_cuts: tuple = ()
+    # 05 变速与转场：整片倍率、分段倍率和转场点，全部走同一条时间映射。
+    speed: float = 1.0
+    speed_ranges: tuple = ()
+    transitions: tuple = ()
+    # 04 无人声逐处审阅：开关只产出候选，silence_ids 里的确认项才会被剪。
+    silence_ids: tuple = ()
+    # 06b 配乐曲目与音量。
+    music_track: Optional[str] = None
+    music_volume: Optional[float] = None
+    # 12 允许空字幕：主动清空时保留空字幕条目，并允许只导出音画。
+    allow_empty_subtitles: bool = False
+    # 进阶版：C 的候选与用户的逐项决定。
+    candidates: tuple = ()
+    decisions: tuple = ()
+    base_task: Optional[str] = None
 
 
 @dataclass
@@ -115,7 +133,12 @@ class GenerationError(RuntimeError):
         self.stage, self.task_dir = stage, str(task_dir)
 
 
-def canonical_segments(segments, duration):
+def canonical_segments(segments, duration, *, allow_empty=False):
+    """Normalize cue order and timing.
+
+    ``allow_empty`` keeps deliberately cleared cues recoverable (12) while still
+    rejecting impossible timing; recognition failures are reported earlier.
+    """
     from .output.local import SubtitleSegment
     result, previous_end = [], 0.0
     for number, value in enumerate(segments, 1):
@@ -123,26 +146,55 @@ def canonical_segments(segments, duration):
         start, end = round(float(value.start), 3), round(float(value.end), 3)
         if (not math.isfinite(start) or not math.isfinite(end) or start < 0
                 or end <= start or start < previous_end or end > duration + 0.05
-                or not isinstance(value.text, str) or not value.text.strip()
+                or not isinstance(value.text, str)
+                or (not value.text.strip() and not allow_empty)
                 or "\n\n" in value.text or "\r" in value.text):
             raise ValueError(f"第 {number} 条字幕的文本或时间轴无效，请检查字幕模块。")
         result.append(SubtitleSegment(number, start, end, value.text))
         previous_end = end
-    if not result:
+    if not result and not allow_empty:
         raise ValueError("没有可用字幕，请检查原片是否包含可识别的口播。")
     return result
 
 
 def write_srt(segments, path):
+    """Skip empty cues and renumber continuously so players never show blank rows."""
     def timestamp(seconds):
         millis = round(seconds * 1000)
         hours, millis = divmod(millis, 3600000)
         minutes, millis = divmod(millis, 60000)
         secs, millis = divmod(millis, 1000)
         return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
-    Path(path).write_text("\n\n".join(
-        f"{s.index}\n{timestamp(s.start)} --> {timestamp(s.end)}\n{s.text}"
-        for s in segments) + "\n", encoding="utf-8")
+    visible = [s for s in segments if str(s.text).strip()]
+    body = "\n\n".join(
+        f"{number}\n{timestamp(s.start)} --> {timestamp(s.end)}\n{s.text}"
+        for number, s in enumerate(visible, 1))
+    Path(path).write_text(body + "\n" if body else "", encoding="utf-8")
+
+
+def protect_candidates(rows, transcript, template):
+    """08：合并本地与模型候选后重新执行 C 的保护规则。"""
+    terms = [term for term in (*template.get("protected_terms", ()),
+                               *template.get("accent_terms", ()))
+             if isinstance(term, str) and term.strip()]
+    text, chars = transcript.full_text, transcript.chars
+    spans = []
+    for term in terms:
+        position = text.find(term)
+        while position >= 0:
+            last = position + len(term) - 1
+            if last < len(chars):
+                spans.append((chars[position].start, chars[last].end))
+            position = text.find(term, position + 1)
+    kept, dropped = [], []
+    for row in rows:
+        start, end = float(row["start"]), float(row["end"])
+        if (start < 0 or end <= start or end > transcript.duration + 0.05
+                or any(start < span_end and end > span_start for span_start, span_end in spans)):
+            dropped.append(dict(row, blocked_reason="与受保护的术语或正常原话冲突。"))
+        else:
+            kept.append(row)
+    return kept, dropped
 
 
 def generate(options, *, adapters=None, on_event=None, task_id=None):
@@ -199,10 +251,50 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         font = normalize_font_name(options.font)
         if bool(options.reburn_task) != bool(options.edited_subtitles):
             raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
+        if type(options.allow_empty_subtitles) is not bool:
+            raise ValueError("允许空字幕必须是开启或关闭。")
+        if options.silence_ids and not options.trim_silence:
+            raise ValueError("请先开启无人声审阅，再选择要剪掉的停顿。")
+        if any(not isinstance(item, str) for item in options.silence_ids):
+            raise ValueError("停顿候选标识无效。")
+        if options.base_task is not None and (
+                not isinstance(options.base_task, str) or len(options.base_task) != 32
+                or not options.base_task.isalnum()):
+            raise ValueError("关联的原任务标识无效。")
+        if options.music_track is not None:
+            from .studio import TRACKS
+            if options.music_track not in TRACKS:
+                raise ValueError(f"配乐曲目不存在：{options.music_track}")
+        if options.music_volume is not None:
+            if type(options.music_volume) not in (int, float) or not 0 <= options.music_volume <= 1:
+                raise ValueError("配乐音量应在 0 到 1 之间。")
+        if options.music_track is not None or options.music_volume is not None:
+            if not options.music:
+                raise ValueError("未开启配乐时不能设置曲目或音量。")
+        from .editor import SPEED_CHOICES, normalize_transitions
+        if options.speed not in SPEED_CHOICES:
+            raise ValueError("变速倍率只能是 0.5、1、1.5 或 2。")
+        transitions = normalize_transitions(options.transitions)
         effective_fit = ("auto" if options.target_orientation and options.fit_mode == "off"
                          else options.fit_mode)
         check_tools()
         media = inspect_media(options.video)
+        from .editor import normalize_speed_ranges
+        normalize_speed_ranges(options.speed_ranges, media["duration"])
+        manual_cuts = []
+        for number, row in enumerate(options.manual_cuts or (), 1):
+            if not isinstance(row, dict):
+                raise ValueError(f"第 {number} 段手动剪段无效。")
+            try:
+                start, end = float(row["start"]), float(row["end"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f"第 {number} 段手动剪段缺少起止时间。") from None
+            if not (math.isfinite(start) and math.isfinite(end)) or start < 0 \
+                    or end <= start or end > media["duration"] + 0.05:
+                raise ValueError(f"第 {number} 段手动剪段超出原片范围。")
+            manual_cuts.append(dict(start=round(start, 3), end=round(end, 3)))
+        candidate_items = candidate_contract.normalize(options.candidates, media["duration"])
+        candidate_contract.decide(candidate_items, options.decisions)
         raw_template = {}
         if options.template:
             raw_template = json.loads(Path(options.template).read_text(encoding="utf-8-sig"))
@@ -237,6 +329,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         cache_hit = False
         deleted, effective_video = [], media["path"]
         suggestions, chosen = [], []
+        silence_items, blocked_rows = [], []
+        plans, expected_duration = None, media["duration"]
         effective_media = dict(media)
         punctuation_report = None
         from .quality import video_plan, prepare_for_edit
@@ -336,11 +430,24 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 else:
                     suggestions = []
             if options.trim_silence:
-                emit("识别", "running", "正在检测长停顿。")
-                ranges = verified_silences(media["path"], media["duration"],
-                                           threshold=options.silence_threshold, padding=options.silence_padding)
-                deleted = [dict(start=s, end=e) for s, e in ranges if not any(
-                    c.start < e and c.end > s for c in transcript.chars)]
+                emit("识别", "running", "正在逐处检测无人声片段。")
+                silence_items = silence_candidates(
+                    media["path"], media["duration"],
+                    threshold=options.silence_threshold, padding=options.silence_padding,
+                    protected=[(c.start, c.end) for c in transcript.chars])
+                wanted = set(options.silence_ids)
+                if not wanted <= {item["id"] for item in silence_items}:
+                    raise ValueError("请选择有效的停顿候选。")
+                for item in silence_items:
+                    if item["id"] not in wanted:
+                        continue
+                    if not item["deletable"]:
+                        raise ValueError(f"该停顿已被保护，不能删除：{item['protect_reason']}")
+                    deleted.append(dict(start=item["start"], end=item["end"], silence_id=item["id"]))
+            for row in manual_cuts:
+                deleted.append(dict(start=row["start"], end=row["end"], manual=True))
+            for row in candidate_contract.of_type(candidate_items, "cut", "accepted"):
+                deleted.append(dict(start=row["start"], end=row["end"], candidate_id=row["id"]))
             for row in chosen:
                 end = float(row['end'])
                 if str(row.get('text', '')).strip() in {'呃', '额', '嗯', '啊'}:
@@ -349,24 +456,50 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                     limit = min(media['duration'], (following.start + 0.18) if following else end + 0.9)
                     end = refine_filler_end(media['path'], end, limit)
                 deleted.append(dict(start=row['start'], end=end, suggestion_id=row['id']))
+            # 08：所有来源合并后重新执行保护规则；被拒绝的候选区间是其他入口的禁区。
+            deleted, protected_rows = protect_candidates(deleted, transcript, template)
+            blocked_rows = list(protected_rows)
+            for row in blocked_rows:
+                warnings.append(f"已按保护规则放弃删除 {row['start']}–{row['end']} 秒：{row['blocked_reason']}")
+            rejected = candidate_contract.rejected_spans(candidate_items)
+            if rejected:
+                guarded = []
+                for row in deleted:
+                    if candidate_contract.overlaps(row["start"], row["end"], rejected):
+                        blocked_rows.append(row)
+                        warnings.append(f"已拒绝的候选区间不会被其他入口删除：{row['start']}–{row['end']} 秒。")
+                    else:
+                        guarded.append(row)
+                deleted = guarded
             deleted.sort(key=lambda item: item['start'])
-            if (deleted or effective_fit != "off") and source_plan["filters"]:
+            time_edit = bool(deleted) or options.speed != 1.0 or bool(options.speed_ranges) or bool(options.transitions)
+            if (time_edit or effective_fit != "off") and source_plan["filters"]:
                 emit("识别", "running", "正在转换原片色彩或帧率。")
                 effective_video = prepare_for_edit(effective_video, task_dir / "prepared.mkv", source_plan)
-            if deleted:
+            if time_edit:
                 from .slip_detect import DeleteTask, SlipType
-                from .editor import cut_video, calculate_keep_segments
+                from .editor import build_plan, plan_duration, cut_video
                 from .commands.cut_cmd import remap_transcript_for_cut
                 tasks = [DeleteTask(SlipType.REPLACE if 'suggestion_id' in r else SlipType.SILENCE,
                                     r['start'], r['end'], '', '') for r in deleted]
-                keeps = calculate_keep_segments(tasks, transcript.duration)
-                if not keeps or sum(s.duration for s in keeps) < 0.2:
+                # Keep the plain four-argument call when nothing changes speed or transitions.
+                extra = {}
+                if options.speed != 1.0 or options.speed_ranges or options.transitions:
+                    extra = dict(speed=options.speed, speed_ranges=options.speed_ranges,
+                                 transitions=options.transitions)
+                plans = build_plan(tasks, transcript.duration, **extra)
+                expected_duration = plan_duration(plans)
+                if not plans or expected_duration < 0.2:
                     raise ValueError("剪辑将删除全部内容，请保留更多片段。")
                 edit_source = effective_video
                 effective_video = str(task_dir / "trimmed.mp4")
-                if not cut_video(edit_source, effective_video, tasks, transcript.duration):
+                if not cut_video(edit_source, effective_video, tasks, transcript.duration, **extra):
                     raise RuntimeError("剪辑失败，请查看日志后重试。")
-                transcript = remap_transcript_for_cut(transcript, tasks)
+                # 05：按实际渲染输入时长核对变速与转场后的结果。
+                actual_duration = inspect_media(effective_video)["duration"]
+                if abs(actual_duration - expected_duration) > max(0.1, expected_duration * 0.02):
+                    raise ValueError("剪辑结果时长与计划不一致，请查看详细日志。")
+                transcript = remap_transcript_for_cut(transcript, tasks, **extra)
             write_json(task_dir / "deletions.json", deleted)
             transcript.save(str(task_dir / "mapped_transcript.json"))
             if effective_fit != "off" and options.target_orientation:
@@ -410,9 +543,15 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 raise ValueError("C 字幕存在丢字、术语拆分或时间轴错误；详情见 subtitle_report.json。")
             if not c_report["validation"]["ok"]:
                 warnings.append("C 字幕规则检查有待复核项，详情见 subtitle_report.json；未计为质量验收通过。")
-        segments = canonical_segments(segments, transcript.duration)
+        allow_empty = bool(options.allow_empty_subtitles or options.edited_subtitles)
+        segments = canonical_segments(segments, transcript.duration, allow_empty=allow_empty)
+        applied_corrections, skipped_corrections = candidate_contract.apply_corrections(
+            segments, candidate_items, plans)
+        for row in skipped_corrections:
+            warnings.append(f"纠字候选 {row['id']} 未生效：{row['reason']}")
+        visible_segments = [s for s in segments if str(s.text).strip()]
         from .text_review import review_subtitle_text, attach_text_review
-        text_review = review_subtitle_text(segments)
+        text_review = review_subtitle_text(visible_segments)
         text_review_path = task_dir / "text_review.json"
         write_json(text_review_path, text_review)
         if subtitle_report:
@@ -439,11 +578,35 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             speaker_file = task_dir / "speakers.srt"
             write_srt(speaker_cues(effective_video, segments), speaker_file)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
-        emit("字幕", "completed", f"字幕已生成，共 {len(segments)} 条。")
+        emit("字幕", "completed", f"字幕已生成，共 {len(visible_segments)} 条。")
+
+        chapter_rows = candidate_contract.of_type(candidate_items, "chapter", "accepted")
+        if chapter_rows:
+            from .editor import map_time
+            mapped_chapters = []
+            for row in chapter_rows:
+                at = map_time(plans, row["start"]) if plans else row["start"]
+                if at is None:
+                    warnings.append(f"章节「{row['text']}」的原话已被剪掉，未生成章节卡。")
+                    continue
+                mapped_chapters.append(dict(label=row["text"][:12], start=round(at, 3)))
+            if mapped_chapters:
+                template["chapters"] = sorted(mapped_chapters, key=lambda item: item["start"])
+        if options.music:
+            # 06b：曲目和音量随任务交给 D，并在成片清单里给出 E 的试听地址。
+            from .studio import DEFAULT_TRACK
+            template["music"] = dict(track=options.music_track or DEFAULT_TRACK,
+                                     volume=1.0 if options.music_volume is None else options.music_volume)
+        card_review = task_dir / "card_review.json"
+        write_json(card_review, candidate_contract.mark_cards(candidate_items, deleted))
 
         emit("动效", "running", "正在准备字幕渲染。")
         layout_report = None
-        if adapters.effect_builder:
+        if not visible_segments:
+            # 12：没有任何可见字幕时只导出音画，不让空字幕文件参与渲染。
+            asset = None
+            warnings.append("本次没有可见字幕，成片只保留音画。")
+        elif adapters.effect_builder:
             asset = Path(adapters.effect_builder(segments, template, task_dir, effective_media)).resolve()
             if asset.suffix.lower() not in {".srt", ".ass"} or not asset.is_file():
                 raise ValueError("动效模块没有提供有效的 ASS 或 SRT 渲染文件。")
@@ -464,15 +627,21 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         emit("导出", "running", "正在渲染视频，完成后检查输出文件。")
         final_path = task_dir / "final.mp4"
         from .framing import avoid_faces
-        asset, faces = avoid_faces(effective_video, asset, effective_media, task_dir)
+        if asset is None:
+            faces = dict(status="skipped", samples=0, moved=0, unresolved=0)
+        else:
+            asset, faces = avoid_faces(effective_video, asset, effective_media, task_dir)
         if faces.get("unresolved"):
             warnings.append("部分字幕没有足够空间避开人脸，请预览确认。")
         if faces["status"] in {"missing_opencv", "missing_model", "detector_failed", "decode_failed"}:
             warnings.append("人脸检测不可用，已沿用保守构图和原字幕位置。")
         audio_options = {"audio_mode": options.audio_mode} if options.audio_mode else {}
         if options.music:
-            audio_options["music"] = True
-        if options.chapters.strip():
+            audio_options.update(music=True, music_track=options.music_track,
+                                 music_volume=options.music_volume)
+        if options.chapters.strip() and asset is None:
+            warnings.append("本次没有可见字幕，章节卡未生成。")
+        elif options.chapters.strip():
             from .studio import cards, has_opening_chapter, prepend_silent_intro
             shift_ms = 0
             if has_opening_chapter(options.chapters):
@@ -501,7 +670,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 or output_media["width"] != effective_media["width"]
                 or output_media["height"] != effective_media["height"]
                 or abs(output_media["duration"] - render_input_media["duration"]) > tolerance + 0.001
-                or not srt_path.stat().st_size):
+                or (bool(visible_segments) and not srt_path.stat().st_size)):
             raise ValueError("导出文件的编码、画幅或时长不符合预期，请查看详细日志。")
         timings[stage] = round(time.monotonic() - stage_started, 3)
         action = (
@@ -530,6 +699,29 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       deletions=deleted, cache_hit=cache_hit, integration=integration,
                       warnings=warnings, stage_seconds=timings,
                       elapsed_seconds=round(time.monotonic() - started, 3))
+        # 03/04/05/12 与进阶版：给 E 的逐项影响、预览地址和版本关联。
+        result.update(
+            base_task=options.base_task,
+            source_preview=dict(url=f"/files/{task_id}/source_video",
+                                duration=media["duration"]),
+            expected_duration=round(expected_duration, 3),
+            plan=dict(speed=options.speed, speed_ranges=list(options.speed_ranges),
+                      transitions=list(options.transitions),
+                      segments=[asdict(item) for item in plans or ()]),
+            silence_candidates=silence_items,
+            applied_silences=[row["silence_id"] for row in deleted if "silence_id" in row],
+            blocked=blocked_rows,
+            candidates=candidate_items,
+            candidate_impact=candidate_contract.impact(candidate_items, plans, media["duration"]),
+            applied_corrections=applied_corrections,
+            card_review=str(card_review),
+            chapters=template.get("chapters"),
+            visible_subtitles=len(visible_segments),
+            music=dict(track=options.music_track, volume=options.music_volume,
+                       preview=f"/api/music/{options.music_track or 'calm'}") if options.music else None,        )
+        for row in candidate_items:
+            row["preview"] = dict(url=f"/files/{task_id}/source_video",
+                                  start=row["start"], end=row["end"])
         # E owns semantic/visual verification; this baseline never claims it ran.
         checks = [{"category": name, "status": "not_tested"} for name in CHECK_CATEGORIES]
         checks[4].update(status="partial", message="B 已核验编码、画幅、时长与文件；独立播放和 SRT 视觉对照待 E 核验。")

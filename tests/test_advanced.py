@@ -103,3 +103,43 @@ def test_compatible_service_and_fallback_reuse_cached_speech(real_video, tmp_pat
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_model_timeout_or_empty_reply_keeps_the_original_untouched(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, 'transcribe_with_cache', lambda path, **kw: speech(path))
+    monkeypatch.setattr(advanced, 'configured_client', lambda: object())
+    opts = pipeline.GenerateOptions(str(real_video), str(tmp_path / 'out'), mode='advanced')
+    monkeypatch.setattr(advanced, 'ask', lambda *a: (_ for _ in ()).throw(TimeoutError('模型超时')))
+    with pytest.raises(pipeline.GenerationError):
+        pipeline.generate(opts)
+    monkeypatch.setattr(advanced, 'ask', lambda *a: '')
+    with pytest.raises(pipeline.GenerationError, match='格式无效'):
+        pipeline.generate(opts)
+    # 原片可恢复：没有任何成片、删除或字幕被写入。
+    assert Path(real_video).is_file()
+    assert not list((tmp_path / 'out').glob('*/result.json'))
+    assert not list((tmp_path / 'out').glob('*/final.mp4'))
+
+
+def test_accepting_one_cut_and_one_card_survives_retry_and_rollback(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, 'transcribe_with_cache', lambda path, **kw: speech(path))
+    items = (dict(type='cut', start=0.4, end=0.8, quote='周三', reason='重说'),
+             dict(type='cut', start=1.6, end=2.0, quote='周四', reason='冗余'),
+             dict(type='chapter', start=1.6, end=2.4, quote='周四', text='重点'))
+    decisions = (dict(id='cut-0.400-0.800', decision='accepted'),
+                 dict(id='cut-1.600-2.000', decision='rejected'),
+                 dict(id='chapter-1.600-2.400', decision='accepted'))
+    opts = pipeline.GenerateOptions(str(real_video), str(tmp_path / 'out'),
+                                    candidates=items, decisions=decisions)
+    first = pipeline.generate(opts)
+    retry = pipeline.generate(opts)
+    assert [row['candidate_id'] for row in first['deletions']] == ['cut-0.400-0.800']
+    assert first['deletions'] == retry['deletions']
+    assert first['applied_ids'] == retry['applied_ids'] == []
+    assert abs(first['output_media']['duration'] - 2.6) < .051
+    cards = json.loads(Path(first['card_review']).read_text('utf-8'))
+    assert cards[0]['needs_review'] is True
+    # 撤销：回到不选择任何候选的重新生成，成片与原片一致。
+    rollback = pipeline.generate(replace(opts, candidates=(), decisions=()))
+    assert rollback['deletions'] == []
+    assert abs(rollback['output_media']['duration'] - 3.0) < .051

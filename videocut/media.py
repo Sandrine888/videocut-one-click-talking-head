@@ -134,23 +134,29 @@ def with_bundled_fonts(filter_arg):
     return filter_arg + ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
 
 
-def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, music=False):
+def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, music=False,
+                 music_track=None, music_volume=None):
     # Use a short relative asset name and a private cwd: Windows drive letters,
     # apostrophes and Unicode input paths never become FFmpeg filter syntax.
-    subtitle_asset = Path(subtitle_asset).resolve()
-    workdir = subtitle_asset.parent
-    suffix = subtitle_asset.suffix.lower()
-    safe_asset = workdir / ("render_subtitles" + suffix)
-    if subtitle_asset != safe_asset:
-        shutil.copyfile(subtitle_asset, safe_asset)
-    filter_arg = f"subtitles=filename={safe_asset.name}"
-    if suffix == ".ass":
-        filter_arg = with_bundled_fonts(filter_arg)
     input_media = inspect_media(input_path)
     from .quality import audio_plan, video_plan, color_args
     video = video_plan(input_media)
     audio = audio_plan(input_path, audio_mode)
-    filter_arg = ",".join([*video["filters"], filter_arg])
+    if subtitle_asset is None:
+        # 12：没有任何可见字幕时只生成音画，不让空字幕文件参与渲染。
+        workdir = Path(output_path).resolve().parent
+        filter_arg = ",".join(video["filters"])
+    else:
+        subtitle_asset = Path(subtitle_asset).resolve()
+        workdir = subtitle_asset.parent
+        suffix = subtitle_asset.suffix.lower()
+        safe_asset = workdir / ("render_subtitles" + suffix)
+        if subtitle_asset != safe_asset:
+            shutil.copyfile(subtitle_asset, safe_asset)
+        filter_arg = f"subtitles=filename={safe_asset.name}"
+        if suffix == ".ass":
+            filter_arg = with_bundled_fonts(filter_arg)
+        filter_arg = ",".join([*video["filters"], filter_arg])
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
                      ["-c:a", "aac", "-b:a", "192k", "-t", str(input_media["duration"])])
     if audio["filters"]:
@@ -163,20 +169,25 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
     audio_map = ["-map", "0:a:0"]
     if music:
         from .studio import score
-        score(workdir / "score.wav")
+        score(workdir / "score.wav", track=music_track)
         end = input_media["duration"]
         voice = ",".join(audio["filters"]) or "anull"
+        volume = 1.0 if music_volume is None else float(music_volume)
         graph = (f"[0:a:0]{voice},aresample=48000[voice];"
-                 f"[1:a]atrim=end={end},afade=t=in:d=0.4,afade=t=out:st={max(0,end-1)}:d=1[bg];"
+                 f"[1:a]atrim=end={end},volume={volume:.3f},"
+                 f"afade=t=in:d=0.4,afade=t=out:st={max(0,end-1)}:d=1[bg];"
                  "[voice][bg]amix=inputs=2:duration=first:normalize=0,"
                  "alimiter=limit=0.94:level=false:latency=1[mixed]")
         music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
         audio_map = ["-map", "[mixed]"]
         audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
         audio["music"] = True
+        audio["music_track"] = music_track
+        audio["music_volume"] = volume
+    video_args = ["-vf", filter_arg] if filter_arg else []
     run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
-        *music_input, "-map", "0:V:0", *audio_map, "-vf", filter_arg,
+        *music_input, "-map", "0:V:0", *audio_map, *video_args,
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
         "-pix_fmt", "yuv420p", *color_args(video), *audio_options,
         "-metadata:s:v:0", "rotate=0", "-movflags", "+faststart",
@@ -207,6 +218,110 @@ def verified_silences(video, duration, *, threshold=1.8, padding=0.25):
     if start is not None and duration - start >= threshold:
         ranges.append((round(start + padding, 3), round(duration - padding, 3)))
     return [(s, e) for s, e in ranges if e > s]
+
+
+def _db(value):
+    return round(20 * math.log10(max(value, 1e-7)), 1)
+
+
+def _probe_span(video, start, end, window=800):
+    """Measure one quiet span; return None when the audio cannot be decoded."""
+    if end - start < 0.1:
+        return None
+    try:
+        result = subprocess.run([
+            tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", str(start),
+            "-t", str(end - start), "-i", str(video), "-vn", "-ac", "1",
+            "-ar", "16000", "-f", "s16le", "pipe:1",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError, MediaError):
+        return None
+    samples = array("h")
+    samples.frombytes(result.stdout)
+    if len(samples) < window * 2:
+        return None
+    levels, crossings = [], []
+    for pos in range(0, len(samples) - window + 1, window):
+        chunk = samples[pos:pos + window]
+        levels.append(math.sqrt(sum(v * v for v in chunk) / window) / 32768)
+        crossings.append(sum(1 for i in range(1, window) if (chunk[i - 1] < 0) != (chunk[i] < 0)))
+    ordered = sorted(levels)
+    median = ordered[len(ordered) // 2]
+    mid = sorted(crossings)[len(crossings) // 2]
+    # A steady low zero-crossing rate means a sustained pitch, i.e. music under the voice.
+    tonal = mid <= 60 and max(crossings) - min(crossings) <= 12
+    return dict(peak_db=_db(max(levels)), floor_db=_db(median),
+                spread_db=round(_db(max(levels)) - _db(min(levels)), 1),
+                crossing_rate=int(mid), tonal=bool(tonal))
+
+
+def silence_candidates(video, duration, *, threshold=1.8, padding=0.25, protected=()):
+    """04：把每处无字幕停顿分成交付给 E 逐处确认的候选。
+
+    ``protected`` 是 C 给出的正常字幕字符时间区间，凡是与之重叠的候选都保留原话。
+    探测失败时回退到保守边界，候选仍然给出，但必须由用户确认后才允许剪。
+    """
+    if threshold < 0.5 or padding < 0.1 or padding * 2 >= threshold:
+        raise ValueError("停顿参数无效。")
+    result = run_process([
+        tool("ffmpeg"), "-hide_banner", "-i", video, "-vn",
+        "-af", f"silencedetect=noise=-45dB:d={threshold}", "-f", "null", "-",
+    ])
+    spans, start = [], None
+    for line in result.stderr.splitlines():
+        found = re.search(r"silence_start: ([0-9.eE+\-]+)", line)
+        if found:
+            start = max(0.0, float(found.group(1)))
+        found = re.search(r"silence_end: ([0-9.eE+\-]+)", line)
+        if found and start is not None:
+            spans.append((start, min(duration, float(found.group(1)))))
+            start = None
+    if start is not None and duration - start >= threshold:
+        spans.append((start, duration))
+
+    items = []
+    for detected_start, detected_end in spans:
+        if detected_end - detected_start < threshold:
+            continue
+        start = round(detected_start + padding, 3)
+        end = round(detected_end - padding, 3)
+        if end <= start:
+            continue
+        item = dict(
+            id=f"silence-{start:.3f}-{end:.3f}",
+            kind="待确认", start=start, end=end, duration=round(end - start, 3),
+            detected_start=round(detected_start, 3), detected_end=round(detected_end, 3),
+            saving=round(end - start, 3), evidence={}, protect_reason="",
+            deletable=True, needs_review=True, status="pending",
+        )
+        overlap = next(((a, b) for a, b in protected if a < end and b > start), None)
+        stats = _probe_span(video, detected_start, detected_end)
+        if stats is None:
+            item["evidence"] = {"probed": False}
+            item["protect_reason"] = "音频探测失败，已回退到保守边界，需要人工确认。"
+            if overlap is not None:
+                item.update(kind="轻声人声", deletable=False,
+                            protect_reason="与已识别原话重叠，探测失败时仍保护正常字词。")
+            items.append(item)
+            continue
+        item["evidence"] = dict(stats, probed=True)
+        if overlap is not None:
+            item.update(kind="轻声人声", deletable=False,
+                        protect_reason="与已识别的字幕原话重叠，删除会丢掉正常字词。")
+        elif stats["peak_db"] > -30:
+            item.update(kind="轻声人声", deletable=False,
+                        protect_reason="停顿内有明显的人声能量，可能是轻声口播或气口。")
+        elif stats["tonal"] and stats["floor_db"] > -55:
+            item.update(kind="原片音乐", deletable=False,
+                        protect_reason="停顿内有持续的旋律，可能是原片配乐。")
+        elif stats["peak_db"] <= -40 and stats["floor_db"] <= -55:
+            item.update(kind="静音", needs_review=False,
+                        protect_reason="")
+        else:
+            item.update(kind="稳定底噪", needs_review=True,
+                        protect_reason="")
+        items.append(item)
+    return items
 
 
 def refine_filler_end(video, end, limit):
