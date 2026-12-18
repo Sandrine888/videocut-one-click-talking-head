@@ -148,8 +148,10 @@ def build_d_effects(segments, template, task_dir, media):
     faces = [event for event in baseline if event.style == "RoleA"]
     shadows = [event for event in baseline if event.style == "RoleAShadow"]
     for face, shadow, event in zip(faces, shadows, body):
-        face.text = event.text
-        fade = re.search(r"\\fad\([^)]*\)", event.text)
+        # Keep D's static highlights when the user turns subtitle animation off.
+        face.text = event.text if template.get("effects", True) else re.sub(
+            r"\{\\fad\([^)]*\)\}", "", event.text)
+        fade = re.search(r"\\fad\([^)]*\)", face.text)
         if fade:
             shadow.text = "{" + fade.group() + "}" + shadow.text
     if badges:

@@ -321,6 +321,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
                     hotword = data.get('hotword', '')
+                    custom = validate_style(data.get("subtitle_style"))
                     scale = data.get("subtitle_scale", 100)
                     bottom = data.get("subtitle_bottom")
                     if type(scale) is not int or not 75 <= scale <= 125 or (
@@ -429,7 +430,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
-                                              subtitle_scale=scale, subtitle_bottom=bottom,
+                                              subtitle_style=custom, subtitle_scale=scale, subtitle_bottom=bottom,
                                               preset=preset, local_review=local_review,
                                               manual_cuts=tuple(manual_cuts), speed=speed,
                                               speed_ranges=tuple(speed_ranges),
@@ -441,7 +442,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               base_task=base_task)
                     extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}"
                     req_suffix = (f":{uuid.uuid4().hex}" if reburn_task
-                                  else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}")
+                                  else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{sorted(custom.items())}:{manual_cuts}{extra_key}")
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
