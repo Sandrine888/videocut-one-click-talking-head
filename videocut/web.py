@@ -15,7 +15,7 @@ import webbrowser
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
 from .pipeline import GenerateOptions, load_adapters, write_json
-from .subtitle_style import list_presets, normalize_font_name
+from .subtitle_style import PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
