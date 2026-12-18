@@ -28,6 +28,15 @@ python -m videocut.cli generate 原片.mp4 --font "KaiTi"
 
 字体只改变字幕样式，不触发重新识别；已有任务可在结果页修改字幕后重新烧录。
 
+#### 商用字体素材包
+
+设置里的“导入商用字体包”会把 `商用字体素材包2026.zip` 安全解压到代码自动创建的
+`D:\一键口播\字体素材库`（也可用环境变量 `VIDEOCUT_FONT_LIBRARY` 指定），
+生成 `font_manifest.json` 后，字体下拉框会按字体家族列出，选中即以
+`pack:<family-id>` 重新生成成片。当前素材包已导入 80 个家族、287 个字体文件。
+命令行可执行 `python -m videocut.fonts import`；字体文件和素材包不随仓库提交。
+更多本轮改动见 [C 第三轮交付与验收](docs/C_第三轮交付与验收_2026-12-18.md)。
+
 ### 只有转录 JSON 时：直接生成可读 SRT
 
 ```bash
