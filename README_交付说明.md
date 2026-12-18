@@ -115,8 +115,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
 - 原始转写与显示文字分层；隐藏文字不删音频；结构化产物和网页下载入口见
   `docs/C_第三轮交付与验收_2026-12-18.md`。
 - 字体素材包解压到代码创建的新目录 `D:\一键口播\字体素材库`。
-- 自动测试：`333 passed, 1 skipped, 4 subtests passed`（唯一 skip 为缺少
-  OpenCV `cv2` 的可选像素检查）；指定的四个 C 验收测试文件为 `62 passed`。
+- 自动测试：`335 passed, 1 skipped, 4 subtests passed`（唯一 skip 为缺少
+  OpenCV `cv2` 的可选像素检查）；指定的四个 C 验收测试文件为 `64 passed`。
   真人常速/快读、拖音和说话人听感验收仍需 E 完成，进度报告里已单独列明，
   不冒充人工验收通过。
+- 返修：`Glossary.default()` 改为读取随仓库发布的 `subtitle_glossary.json`，
+  `team_adapters.build_subtitles` 的默认词表现在包含“实践队”；补充正常字级时间下
+  “真真切切”“宣传部部长”不被删、以及“就是就是”仍可提示的回归测试。
 

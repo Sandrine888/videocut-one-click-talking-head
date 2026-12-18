@@ -308,7 +308,9 @@
               </div>
             </details>
             <div class="proof">
-              <button data-dialog="proof" data-i="sparkles">
+              <button id="local-review-open" data-i="text-search">
+                本地校对</button
+              ><button data-dialog="proof" data-i="sparkles">
                 AI 同音字检查</button
               ><button id="review" data-dialog="suggest" hidden>
                 查看精简建议
@@ -381,6 +383,15 @@
                   <option>Microsoft YaHei</option>
                   <option>SimHei</option>
                 </select></label
+              >
+              <label class="font-choice"
+                >行模式<select id="edit-line-mode">
+                  <option value="double">双行</option>
+                  <option value="single">单行接续</option>
+                </select></label
+              >
+              <label class="switch"
+                ><input type="checkbox" id="edit-hide-fillers" />字幕隐藏语气词（原声不变）</label
               >
               <div id="looks"><div class="choose"></div></div>
               <div class="row">
@@ -480,6 +491,18 @@
           <option>SimHei</option>
         </select></label
       ><label
+        >字幕行模式<select id="line-mode">
+          <option value="double">双行</option>
+          <option value="single">单行接续</option>
+        </select></label
+      ><label class="switch"
+        ><input type="checkbox" id="hide-fillers" />字幕隐藏语气词（原声不变）</label
+      ><label
+        >字体素材库 <small id="font-library">正在读取…</small></label
+      ><button type="button" id="import-fonts" class="soft">
+        导入字体素材包
+      </button>
+      <label
         >本地识别<select id="asr">
           <option value="paraformer-zh">Paraformer · 支持热词</option>
           <option value="sensevoice" id="sense" disabled>
@@ -544,12 +567,33 @@
       <div id="checks"></div>
       <a id="checks-download" download>保存检查记录</a
       ><a id="text-review-download" download>保存字幕文本复核记录</a>
+      <h3>原始与显示文字</h3>
+      <a id="transcript-download" download hidden>原始转写</a>
+      <a id="mapped-transcript-download" download hidden>剪后原稿（含隐藏字）</a>
+      <a id="display-transcript-download" download hidden>字幕显示文字</a>
+      <a id="display-edits-download" download hidden>语气词/拖音处理记录</a>
+      <h3>本地校对与交接证据</h3>
+      <a id="term-suggestions-download" download hidden>本地术语建议</a>
+      <a id="content-candidates-download" download hidden>重点与章节原话候选</a>
+      <a id="speech-protections-download" download hidden>轻声/拖尾/下一字保护区间</a>
+      <a id="speaker-report-download" download hidden>说话人归属与待校对标记</a>
     </dialog>
     <dialog id="suggest">
       <h2>精简建议</h2>
       <audio id="review-audio" preload="none"></audio>
       <div id="suggestions"></div>
       <button id="apply" class="primary full">应用所选建议并生成</button>
+    </dialog>
+    <dialog id="local-review-dialog">
+      <h2>本地校对（离线可用）</h2>
+      <p>
+        逐条接受、拒绝或撤销本地校对建议；只改对应文字，不改字幕时间轴和原声。采用后仍需点击“应用修改并重新生成”。
+      </p>
+      <h3>的、地、得</h3>
+      <div id="local-grammar"></div>
+      <h3>语气词显示</h3>
+      <p class="help">取消勾选即可恢复该条文字；原声和时长不变。</p>
+      <div id="local-fillers"></div>
     </dialog>
     <dialog id="proof">
       <h2>AI 同音字检查</h2>

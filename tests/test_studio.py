@@ -67,6 +67,25 @@ def test_model_diff_is_homophone_only(monkeypatch):
     assert [e["index"] for e in result] == [1]
 
 
+def test_contextual_term_change_requires_a_supported_term(monkeypatch):
+    cases = [
+        ("时间对完成走访", "实践队完成走访", True),
+        ("时间到了", "实践到了", False),
+        ("时间对", "实践对", False),
+    ]
+    for before, after, accepted in cases:
+        monkeypatch.setattr(review_tools.advanced, "configured_client", lambda: None)
+        monkeypatch.setattr(review_tools.advanced, "ask", lambda *a, after=after:
+                            json.dumps([dict(index=1, text=after)]))
+        result = review_tools.corrections([
+            dict(index=1, text=before, start=0.3, end=1.8)])
+        assert bool(result) is accepted, (before, after, result)
+        if accepted:
+            assert result[0]["context_term"] == "实践队"
+            assert result[0]["start"] == 0.3 and result[0]["end"] == 1.8
+            assert "时间对" in result[0]["sentence"]
+
+
 def test_punctuation_preserves_timestamps(monkeypatch):
     chars = [transcribe.CharTimestamp(c,i,i+1) for i,c in enumerate("你好")]
     src = transcribe.TranscriptResult("a","你好",2,chars)
@@ -84,7 +103,9 @@ def test_checkpoint_after_failure(tmp_path,monkeypatch):
             calls.append(Path(kw["input"]).name)
             if len(calls)==2:
                 raise ValueError("interrupted")
-            return [dict(text="字",timestamp=[[10,200]])]
+            # Speech is well inside each nominal 30 s window; the guard around
+            # the cut is not retained by design.
+            return [dict(text="字",timestamp=[[1000,1200]])]
     def audio(src,start,duration,out):
         with wave.open(out,"wb") as f:
             f.setparams((1,2,16000,0,"NONE",""))
@@ -131,3 +152,50 @@ def test_unwrappable_short_cue_stays_separate(monkeypatch):
             c.SubtitleCue(2,2,3,"末尾。",["末尾。"],3)]
     monkeypatch.setattr(c,"wrap_text",lambda *a:None)
     assert len(c._merge_short_cues(cues,policy)) == 2
+
+
+def test_chunk_guard_recovers_boundary_characters_once(tmp_path, monkeypatch):
+    calls, ranges = [], []
+
+    class Model:
+        def generate(self, **kw):
+            name = Path(kw["input"]).name
+            calls.append(name)
+            if name == "segment_0.wav":
+                return [dict(text="甲乙", timestamp=[[29900, 30000], [30100, 30200]])]
+            return [dict(text="甲乙", timestamp=[[900, 1000], [1100, 1200]])]
+
+    def audio(src, start, duration, out):
+        import wave
+        ranges.append((round(start, 3), round(duration, 3)))
+        with wave.open(out, "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", ""))
+            f.writeframes(bytes(32000))
+
+    monkeypatch.setattr(transcribe, "get_video_duration", lambda path: 45.0)
+    monkeypatch.setattr(transcribe, "_load_model", lambda name: Model())
+    monkeypatch.setattr(transcribe, "extract_audio_segment", audio)
+    result = transcribe.transcribe_video("a", checkpoint=tmp_path)
+    assert calls == ["segment_0.wav", "segment_1.wav"]
+    assert ranges == [(0.0, 31.0), (29.0, 16.0)]
+    assert result.full_text == "甲乙"
+    assert [round(c.start, 3) for c in result.chars] == [29.9, 30.1]
+
+
+def test_recognition_config_records_guard_and_sensevoice_hotword_limit(monkeypatch):
+    config = transcribe.recognition_config({})
+    assert config["chunk_algorithm"] == transcribe.CHUNK_ALGORITHM_VERSION
+    assert config["chunk_guard"] > 0 and config["hotwords_supported"] is True
+    sensed = transcribe.recognition_config({
+        "model_name": "sensevoice", "hotword": "实践队"})
+    assert sensed["backend"] == "sensevoice"
+    assert sensed["hotwords_supported"] is False
+
+
+def test_speaker_clustering_leaves_ambiguous_speakers_unknown_and_allows_relabel():
+    from videocut.studio import cluster_speakers
+    rows = cluster_speakers([[1, 0], [.99, .1], None, [0, 1], [.98, .2]],
+                            labels={"说话人1": "张三"})
+    assert rows[0]["label"] == rows[1]["label"] == rows[4]["label"] == "张三"
+    assert rows[2]["label"] == "待确认" and rows[3]["label"] == "待确认"
+    assert rows[2]["needs_review"] and rows[3]["needs_review"]

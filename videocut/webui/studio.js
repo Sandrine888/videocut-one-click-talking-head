@@ -42,6 +42,8 @@ const state = {
   editor: null,
   returnTo: "home",
   watch: null,
+  fonts: [],
+  fontMeta: {},
 };
 let toastTimer,
   refreshTimer,
@@ -81,6 +83,373 @@ const post = (path, data) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+function fontEntry(choice) {
+  const value = String(choice || "").trim();
+  if (!value) return null;
+  if (value.startsWith("pack:")) {
+    return state.fonts.find((item) => item.id === value.slice(5)) || null;
+  }
+  const folded = value.toLowerCase();
+  return (
+    state.fonts.find((item) => {
+      const names = [
+        item.family,
+        item.label,
+        item.ass_family,
+        ...(item.faces || []).map((face) => face.full_name || face.gdi_family),
+      ];
+      return names.some((name) => name && String(name).toLowerCase() === folded);
+    }) || null
+  );
+}
+function ensureFontFaces(entry) {
+  const alias = "vc-font-" + entry.id;
+  const id = "vc-font-faces-" + entry.id;
+  if (document.getElementById(id)) return alias;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = (entry.faces || [])
+    .map((face) => {
+      const type = String(face.file || "").toLowerCase().endsWith(".otf")
+        ? "opentype"
+        : "truetype";
+      const weight = face.variable ? "100 900" : String(face.weight || 400);
+      return (
+        '@font-face{font-family:"' +
+        alias +
+        '";src:url("/api/fonts/face/' +
+        entry.id +
+        "/" +
+        face.face_id +
+        '") format("' +
+        type +
+        '");font-weight:' +
+        weight +
+        ";font-style:" +
+        (face.italic ? "italic" : "normal") +
+        ";font-display:swap}"
+      );
+    })
+    .join("\n");
+  document.head.append(style);
+  return alias;
+}
+function fontFamilyFor(choice, fallback) {
+  const entry = fontEntry(choice);
+  if (entry) {
+    return '"' + ensureFontFaces(entry) + '", "Microsoft YaHei", "Source Han Sans SC", sans-serif';
+  }
+  const raw = String(choice || fallback || "Source Han Sans SC");
+  const family = raw
+    .replaceAll("Source Han Sans SC Medium", "Source Han Sans SC")
+    .replaceAll('"', '\\"');
+  return '"' + family + '", "Source Han Sans SC", "Microsoft YaHei", sans-serif';
+}
+function fillFontSelect(select, emptyLabel = "跟随字幕样式") {
+  const previous = select.value;
+  const builtins = ["Source Han Sans SC", "Microsoft YaHei", "SimHei"];
+  select.replaceChildren(new Option(emptyLabel, ""));
+  for (const family of builtins) select.add(new Option(family, family));
+  const groups = new Map();
+  for (const entry of state.fonts) {
+    const category = entry.category || "其他";
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(entry);
+  }
+  const order = ["01_黑体", "02_宋体楷体", "03_展示手写", "04_英文", "其他"];
+  const sorted = [...groups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  for (const category of sorted) {
+    const group = document.createElement("optgroup");
+    group.label = category;
+    for (const entry of groups.get(category)) {
+      const suffix = entry.has_cjk === false ? "（缺中文）" : "";
+      group.append(new Option((entry.label || entry.family) + suffix, "pack:" + entry.id));
+    }
+    select.append(group);
+  }
+  if (previous && ![...select.options].some((option) => option.value === previous)) {
+    select.add(new Option(previous.replace(/^pack:/, "字体包 · "), previous));
+  }
+  select.value = previous;
+}
+function setFonts(payload) {
+  state.fonts = Array.isArray(payload?.families) ? payload.families : [];
+  state.fontMeta = payload || {};
+  fillFontSelect($("font"));
+  fillFontSelect($("edit-font"), "跟随字幕样式");
+  const count = state.fonts.length;
+  $("font-library").textContent = count
+    ? "已载入 " + count + " 个字体家族 / " + (state.fontMeta.face_count || 0) + " 个文件"
+    : state.fontMeta.archive
+      ? "尚未导入，点击按钮读取素材包"
+      : "未找到字体素材包 ZIP";
+  $("import-fonts").textContent = count ? "重新导入字体素材包" : "导入字体素材包";
+}
+async function loadFonts() {
+  try {
+    setFonts(await api("/api/fonts"));
+  } catch (error) {
+    $("font-library").textContent = "字体素材库暂不可用：" + error.message;
+  }
+}
+async function importFonts() {
+  $("import-fonts").disabled = true;
+  $("font-library").textContent = "正在读取并建立字体索引…";
+  try {
+    let result;
+    try {
+      result = await post("/api/fonts/import", {});
+    } catch (error) {
+      const path = prompt(
+        "没有自动找到字体素材包。请输入本机 ZIP 文件的完整路径（留空取消）：",
+      );
+      if (!path) throw error;
+      result = await post("/api/fonts/import", { path });
+    }
+    setFonts(result);
+    notice(
+      "已导入 " + result.family_count + " 个字体家族，可在字体下拉框中选择。",
+    );
+    if (state.editor) paint();
+  } catch (error) {
+    $("font-library").textContent = error.message;
+    notice(error.message);
+  } finally {
+    $("import-fonts").disabled = false;
+  }
+}
+async function loadFillerAudit(ed) {
+  try {
+    const data = await api(ed.base + "/display_edits");
+    if (state.editor !== ed) return;
+    ed.fillers = Array.isArray(data.fillers) ? data.fillers : [];
+    ed.fillerHidden = new Set(data.hidden_filler_ids || []);
+  } catch {
+    if (state.editor === ed) {
+      ed.fillers = [];
+      ed.fillerHidden = new Set();
+    }
+  }
+}
+function fillerOptionLists(ed) {
+  if (!ed || !Array.isArray(ed.fillers)) {
+    return { hidden_filler_ids: [], visible_filler_ids: [] };
+  }
+  const hideByDefault = $("edit-hide-fillers").checked;
+  const hidden = [], visible = [];
+  for (const item of ed.fillers) {
+    const desired = ed.fillerHidden?.has(item.id);
+    const byDefault = hideByDefault && item.default_hidden;
+    if (desired && !byDefault) hidden.push(item.id);
+    else if (!desired && byDefault) visible.push(item.id);
+  }
+  return { hidden_filler_ids: hidden, visible_filler_ids: visible };
+}
+function grammarLocation(ed, item) {
+  const index = ed.cues.findIndex((cue) => cue.index === item.cue_from);
+  const box = ed.boxes[index];
+  if (!box) return null;
+  const lines = box.value.split("\n");
+  const row = (item.row_from || 1) - 1;
+  const column = item.column;
+  if (
+    row < 0 ||
+    row >= lines.length ||
+    !Number.isInteger(column) ||
+    column < 0 ||
+    column >= lines[row].length
+  )
+    return null;
+  return { index, box, lines, row, column };
+}
+function setGrammarStatus(item, action) {
+  const ed = state.editor;
+  if (!ed) return;
+  const failure = document.querySelector("#local-review-dialog .failure");
+  const location = grammarLocation(ed, item);
+  ed.grammarStatus = ed.grammarStatus || {};
+  if (action === "reject") {
+    if (location) {
+      if (
+        ed.grammarStatus[item.id] === "accepted" &&
+        location.lines[location.row][location.column] === item.after
+      ) {
+        location.lines[location.row] =
+          location.lines[location.row].slice(0, location.column) +
+          item.before +
+          location.lines[location.row].slice(location.column + 1);
+        location.box.value = location.lines.join("\n");
+        fitBox(location.box);
+        ed.cues[location.index].text = location.box.value;
+        changed(true);
+      }
+    }
+    ed.grammarStatus[item.id] = "rejected";
+    failure.textContent = "";
+    renderGrammarItems();
+    return;
+  }
+  if (!location) {
+    failure.textContent = "字幕文本已变化，无法定位这个字；请还原成片后再试。";
+    return;
+  }
+  const current = location.lines[location.row][location.column];
+  if (action === "undo") {
+    if (current !== item.before && current !== item.after) {
+      failure.textContent = "该位置文字已被手动修改，无法撤销这条建议。";
+      return;
+    }
+    if (current === item.after) {
+      location.lines[location.row] =
+        location.lines[location.row].slice(0, location.column) +
+        item.before +
+        location.lines[location.row].slice(location.column + 1);
+      location.box.value = location.lines.join("\n");
+      fitBox(location.box);
+      ed.cues[location.index].text = location.box.value;
+      changed(true);
+    }
+    ed.grammarStatus[item.id] = "pending";
+    failure.textContent = "";
+    renderGrammarItems();
+    return;
+  }
+  // action === "accept"
+  if (current !== item.before && current !== item.after) {
+    failure.textContent = "该位置文字已被手动修改，请改回后再采用。";
+    return;
+  }
+  if (current === item.before) {
+    location.lines[location.row] =
+      location.lines[location.row].slice(0, location.column) +
+      item.after +
+      location.lines[location.row].slice(location.column + 1);
+    location.box.value = location.lines.join("\n");
+    fitBox(location.box);
+    ed.cues[location.index].text = location.box.value;
+    changed(true);
+  }
+  ed.grammarStatus[item.id] = "accepted";
+  failure.textContent = "";
+  renderGrammarItems();
+}
+function renderGrammarItems() {
+  const ed = state.editor;
+  const host = $("local-grammar");
+  if (!ed || !host) return;
+  host.replaceChildren();
+  const items = ed.grammarItems || [];
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "help";
+    p.textContent = "没有本地“的/地/得”校对建议。";
+    host.append(p);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "grammar-row";
+    const info = document.createElement("div");
+    info.className = "grammar-info";
+    info.textContent =
+      "第 " +
+      item.cue_from +
+      " 条 · " +
+      item.before +
+      " → " +
+      item.after +
+      " · " +
+      (ed.grammarStatus?.[item.id] || "pending");
+    const sentence = document.createElement("small");
+    sentence.textContent =
+      (item.sentence || "").trim() +
+      (item.reason ? "　" + item.reason : "") +
+      (item.char_start != null
+        ? "　字级时间：" + item.char_start.toFixed(2) + "–" + item.char_end.toFixed(2) + " 秒"
+        : "");
+    info.append(document.createElement("br"), sentence);
+    const actions = document.createElement("div");
+    actions.className = "grammar-actions";
+    for (const [action, label] of [
+      ["accept", "采用"],
+      ["reject", "拒绝"],
+      ["undo", "撤销"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "soft";
+      b.textContent = label;
+      b.onclick = () => setGrammarStatus(item, action);
+      actions.append(b);
+    }
+    row.append(info, actions);
+    host.append(row);
+  }
+}
+function renderFillerItems() {
+  const ed = state.editor;
+  const host = $("local-fillers");
+  if (!ed || !host) return;
+  host.replaceChildren();
+  const items = ed.fillers || [];
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "help";
+    p.textContent = "没有语气词处理记录。";
+    host.append(p);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("label");
+    row.className = "switch";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = ed.fillerHidden?.has(item.id) || false;
+    input.onchange = () => {
+      if (input.checked) ed.fillerHidden?.add(item.id);
+      else ed.fillerHidden?.delete(item.id);
+      changed(false);
+    };
+    const span = document.createElement("span");
+    span.textContent =
+      item.text +
+      "　" +
+      (item.context || "") +
+      (item.answer_like ? "　（可能为答复，默认保留）" : "");
+    row.append(input, span);
+    host.append(row);
+  }
+}
+async function loadLocalReview() {
+  const ed = state.editor;
+  if (!ed) return;
+  const failure = document.querySelector("#local-review-dialog .failure");
+  failure.textContent = "";
+  $("local-grammar").textContent = "正在读取本地校对建议…";
+  $("local-fillers").textContent = "正在读取语气词记录…";
+  try {
+    const [review, edits] = await Promise.all([
+      api(ed.base + "/text_review").catch(() => ({ grammar: [] })),
+      ed.fillers ? Promise.resolve(null) : api(ed.base + "/display_edits").catch(() => null),
+    ]);
+    if (ed !== state.editor) return;
+    if (edits) {
+      ed.fillers = Array.isArray(edits.fillers) ? edits.fillers : [];
+      ed.fillerHidden = new Set(edits.hidden_filler_ids || []);
+    }
+    ed.grammarItems = review.grammar || [];
+    ed.grammarStatus = ed.grammarStatus || {};
+    for (const item of ed.grammarItems)
+      if (!(item.id in ed.grammarStatus)) ed.grammarStatus[item.id] = "pending";
+    renderGrammarItems();
+    renderFillerItems();
+  } catch (error) {
+    failure.textContent = error.message;
+  }
+}
 function closeModal() {
   document.querySelector("dialog[open]")?.close();
 }
@@ -198,9 +567,11 @@ function updateControls() {
           ? "生成 " + files.length + " 条成片"
           : "生成成片");
   const sense = $("asr").value === "sensevoice";
-  $("hotword").disabled = sense;
+  // SenseVoice has no hotword prompt, but C still uses the entered terms for
+  // offline, context-checked suggestions; never discard the user's term list.
+  $("hotword").disabled = false;
   $("model-info").textContent =
-    (sense ? "SenseVoice" : "Paraformer") +
+    (sense ? "SenseVoice · 热词转为本地术语建议" : "Paraformer") +
     ($("punctuation").checked ? " · 模型补标点" : " · 自动分行");
   $("sound-info").textContent = {
     normalize: "统一响度",
@@ -304,6 +675,27 @@ $("settings").onchange =
   $("settings").onclose =
   $("auto").onchange =
     updateControls;
+$("import-fonts").onclick = importFonts;
+$("line-mode").onchange = updateControls;
+$("hide-fillers").onchange = updateControls;
+$("edit-line-mode").onchange = () => changed(false);
+$("edit-hide-fillers").onchange = () => {
+  const ed = state.editor;
+  if (ed && Array.isArray(ed.fillers)) {
+    ed.fillerHidden = new Set(
+      $("edit-hide-fillers").checked
+        ? ed.fillers.filter((item) => item.default_hidden).map((item) => item.id)
+        : [],
+    );
+    renderFillerItems();
+  }
+  changed(false);
+};
+$("local-review-open").onclick = async () => {
+  if (!state.editor) return;
+  openModal("local-review-dialog");
+  await loadLocalReview();
+};
 $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
 async function mode(pro, announce = false) {
@@ -373,6 +765,8 @@ $("reset").onclick = () => {
   $("font").value = "";
   for (const id of ["auto", "music", "punctuation", "speakers"])
     $(id).checked = false;
+  $("hide-fillers").checked = false;
+  $("line-mode").value = "double";
   checked("trim", false);
   orientation("");
   $("fit-mode").value = "blurpad";
@@ -396,6 +790,8 @@ $("generate").onclick = () => {
     chapters: $("chapters").value,
     preset: $("preset").value,
     font: $("font").value,
+    hide_fillers: $("hide-fillers").checked,
+    line_mode: $("line-mode").value,
     local_review: !state.pro && $("local-review").checked,
   };
   submit(
@@ -420,6 +816,10 @@ function reuse(job) {
     punctuation: o.punctuation || false,
     preset: o.preset,
     font: o.font || "",
+    hide_fillers: o.hide_fillers || false,
+    line_mode: o.line_mode || "double",
+    hidden_filler_ids: o.hidden_filler_ids || [],
+    visible_filler_ids: o.visible_filler_ids || [],
     subtitle_scale: o.subtitle_scale || 100,
     subtitle_bottom: o.subtitle_bottom,
   };
@@ -756,7 +1156,7 @@ async function openJob(id) {
     go("editor", true);
     const name =
       state.jobs.find((j) => j.task_id === id)?.video_name || "口播成片";
-    state.editor = {
+    const editor = {
       job,
       cues,
       base,
@@ -766,6 +1166,9 @@ async function openJob(id) {
       boxes: [],
       name,
     };
+    state.editor = editor;
+    await loadFillerAudit(editor);
+    if (n !== editorIndex || state.editor !== editor) return;
     setupEditor(checks);
   } catch (e) {
     errorText(e);
@@ -824,9 +1227,18 @@ function setupEditor(report) {
     "speaker-file": "speakers",
     "checks-download": "checks",
     "text-review-download": "text_review",
+    "transcript-download": "transcript",
+    "mapped-transcript-download": "mapped_transcript",
+    "display-transcript-download": "display_transcript",
+    "display-edits-download": "display_edits",
+    "term-suggestions-download": "term_suggestions",
+    "content-candidates-download": "content_candidates",
+    "speech-protections-download": "speech_protections",
+    "speaker-report-download": "speaker_report",
   })) {
-    $(id).href = base + "/" + key;
-    $(id).hidden = !r[key];
+    const link = $(id);
+    link.href = base + "/" + key;
+    link.hidden = !r[key];
   }
   ed.originalCues = structuredClone(cues);
   if (r.highlights)
@@ -954,6 +1366,9 @@ function setupEditor(report) {
   }
   if (draft?.text?.length === ed.cues.length) {
     setEditorOptions(draft);
+    if (Array.isArray(draft.fillerHidden)) {
+      ed.fillerHidden = new Set(draft.fillerHidden);
+    }
     ed.boxes.forEach((b, i) => {
       b.value = draft.text[i];
       fitBox(b);
@@ -1002,7 +1417,14 @@ function fitBox(b) {
   b.style.height = b.scrollHeight + "px";
 }
 function setEditorOptions(o) {
+  if (o.font) fillFontSelect($("edit-font"));
   $("edit-font").value = o.font || "";
+  if (o.font && $("edit-font").value !== o.font) {
+    $("edit-font").add(new Option("字体包 · " + o.font, o.font));
+    $("edit-font").value = o.font;
+  }
+  $("edit-line-mode").value = o.line_mode || "double";
+  $("edit-hide-fillers").checked = !!o.hide_fillers;
   select("looks", o.preset || "default");
   $("size").value = o.subtitle_scale || 100;
   $("pos").value =
@@ -1018,9 +1440,15 @@ function setEditorOptions(o) {
   paint();
 }
 function editorOptions() {
+  const ed = state.editor;
+  const filler = fillerOptionLists(ed);
   return {
     preset: pickValue("looks"),
     font: $("edit-font").value,
+    hide_fillers: $("edit-hide-fillers").checked,
+    line_mode: $("edit-line-mode").value,
+    hidden_filler_ids: filler.hidden_filler_ids,
+    visible_filler_ids: filler.visible_filler_ids,
     subtitle_scale: +$("size").value,
     subtitle_bottom: +$("pos").value,
     audio_mode: on("denoise")
@@ -1038,6 +1466,7 @@ function saveDraft() {
       "studio-" + ed.job.task_id,
       JSON.stringify({
         ...editorOptions(),
+        fillerHidden: Array.isArray(ed.fillers) ? [...ed.fillerHidden] : undefined,
         text: ed.boxes.map((b) => b.value),
         cues: ed.retimed ? ed.cues : undefined,
       }),
@@ -1101,20 +1530,17 @@ function paint() {
   const template = state.presets.find((p) => p.id === style.preset)?.template;
   if (!template) return;
   const profile = ed.width >= ed.height ? "landscape" : "portrait";
+  const chosenFamily =
+    fontEntry(style.font)?.family || style.font || template.font_windows;
   sub.style.fontSize =
     ((Math.min(1, ed.height / ed.width) *
       template[profile].font_short_edge_ratio) /
-      ((style.font || template.font_windows).startsWith("Source Han")
-        ? 1.448
-        : 1)) *
+      (chosenFamily.startsWith("Source Han") ? 1.448 : 1)) *
       style.subtitle_scale +
     "cqw";
   sub.style.bottom = style.subtitle_bottom + "%";
   sub.style.color = template.text_color;
-  sub.style.fontFamily = (style.font || template.font_windows).replace(
-    "Source Han Sans SC Medium",
-    "Source Han Sans SC",
-  );
+  sub.style.fontFamily = fontFamilyFor(style.font, template.font_windows);
   sub.style.fontWeight = template.font_weight || 500;
   sub.style.backgroundColor = "rgba(0,0,0," + (template.box_opacity || 0) + ")";
   const word = ed.highlights?.[ed.cues[ed.index]?.index];
@@ -1437,6 +1863,7 @@ async function boot() {
   } catch (e) {
     $("environment").textContent = "本机服务不可用，请重新启动。" + e.message;
   }
+  await loadFonts();
   updateControls();
 }
 async function enterRefinement() {

@@ -60,7 +60,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -261,6 +261,7 @@ class SubtitlePolicy:
     bottom_margin_ratio: float = 0.15
     fade_in_ms: int = 120
     font_short_edge_ratio: float = 0.055
+    line_mode: str = "double"
 
     @property
     def max_cue_chars(self) -> int:
@@ -297,11 +298,13 @@ class SubtitlePolicy:
                 width, height = width or 720, height or 1280
         orientation = orientation or ("portrait" if height >= width else "landscape")
         preset = template.get(orientation, {})
+        line_mode = str(template.get("line_mode", "double"))
         policy = cls(
             width=width,
             height=height,
             orientation=orientation,
-            max_lines=int(template.get("max_lines", 2)),
+            max_lines=1 if line_mode == "single" else int(template.get("max_lines", 2)),
+            line_mode=line_mode,
             max_chars=int(preset.get("max_chars", 16 if orientation == "portrait" else 22)),
             min_chars=int(preset.get("target_min_chars", 12 if orientation == "portrait" else 16)),
             side_margin_ratio=float(template.get("side_margin_ratio", 0.08)),
@@ -321,6 +324,8 @@ class SubtitlePolicy:
             raise ValueError("orientation 必须是 portrait 或 landscape")
         if self.max_lines < 1:
             raise ValueError("max_lines 必须 >= 1")
+        if self.line_mode not in {"double", "single"}:
+            raise ValueError("line_mode 必须是 double 或 single")
         if self.max_chars < 4:
             raise ValueError("max_chars 过小")
         if not (0 < self.max_cps <= 20):
@@ -338,6 +343,7 @@ class SubtitlePolicy:
             "width": self.width,
             "height": self.height,
             "max_lines": self.max_lines,
+            "line_mode": self.line_mode,
             "max_chars_per_line": self.max_chars,
             "target_min_chars_per_line": self.min_chars,
             "max_cue_chars": self.max_cue_chars,
@@ -461,6 +467,7 @@ _DEFAULT_TERMS: dict[str, list[str]] = {
         "华为", "小米", "京东", "美团", "拼多多", "网易", "快手", "哔哩哔哩",
         "宁德时代", "比亚迪", "中芯国际", "大疆", "科大讯飞", "商汤科技",
         "旷视科技", "智谱AI", "月之暗面", "深度求索", "OpenAI", "Anthropic",
+        "实践队",
         "Google", "Microsoft", "Apple", "Meta", "Amazon", "NVIDIA", "英伟达",
         "英特尔", "台积电", "三星", "纳斯达克", "纽交所", "港交所", "上交所",
         "深交所", "科创板", "创业板",
@@ -506,6 +513,11 @@ _DEFAULT_ALIASES: dict[str, tuple[str, ...]] = {
     "深度伪造": ("深度伪造", "Deepfake", "DeepFake"),
     "关键信息基础设施": ("关键信息基础设施", "关基"),
 }
+
+
+def _default_glossary_path() -> Path:
+    """The shipped glossary file, resolved from the package, not the cwd."""
+    return Path(__file__).resolve().parent.parent / "subtitle_glossary.json"
 
 
 class Glossary:
@@ -562,6 +574,14 @@ class Glossary:
 
     @classmethod
     def default(cls) -> "Glossary":
+        # Load the file that the repository ships as the glossary source of
+        # truth.  Earlier this method rebuilt a separate hard-coded list, so an
+        # external JSON update (for example adding 实践队) never reached
+        # team_adapters.build_subtitles.  Keep the built-in list only as a
+        # fallback for source distributions that omit the JSON file.
+        path = _default_glossary_path()
+        if path.is_file():
+            return cls.from_json(path)
         terms: list[Term] = []
         for category, items in _DEFAULT_TERMS.items():
             for item in items:
@@ -1466,6 +1486,17 @@ def _refine_cues(
                 chosen = min(layout_ok, key=lambda o: o["balance"])
         if chosen is None:
             if lines is None:
+                if policy.line_mode == "single" and policy.max_lines <= 1:
+                    # A single-line cue that cannot fit even at its semantic
+                    # boundary may fall back to two lines rather than drop
+                    # trailing characters. This is the documented 14 fallback.
+                    two_line_policy = replace(policy, max_lines=2)
+                    fallback = wrap_text(cue.text, two_line_policy, glossary)
+                    if fallback:
+                        cue.lines = fallback
+                        cue.flags.append("single_line_fallback")
+                        finished.append(cue)
+                        continue
                 lines = _hard_wrap(cue.text, policy)
                 cue.flags.append("layout_fallback")
             cue.lines = lines or [cue.text]
@@ -1503,7 +1534,9 @@ def _best_atom_split(
 
 def _hard_wrap(text: str, policy: SubtitlePolicy) -> list[str]:
     if policy.max_lines <= 1:
-        return [text[: policy.max_chars]]
+        # Never truncate recognized text: a layout report may flag this row,
+        # but C must not silently lose trailing characters.
+        return [text]
     half = math.ceil(len(text) / 2)
     half = min(max(half, 1), len(text) - 1) if len(text) > 1 else 1
     return [text[:half], text[half:]]
@@ -1616,6 +1649,16 @@ def _apply_timing(cues: list[SubtitleCue], duration: float, policy: SubtitlePoli
             cue.flags.append("speed_over")
         if cue.end - speech_end > policy.max_sync_offset + 0.001:
             cue.flags.append("sync_end_over")
+    if policy.line_mode == "single" or policy.max_lines == 1:
+        # Sequential one-line captions should not blink with a few frames of
+        # empty screen between adjacent speech. Close only short transition
+        # gaps; a real paragraph pause remains a visible gap.
+        for index in range(len(cues) - 1):
+            gap = cues[index + 1].start - cues[index].end
+            if 0 < gap <= 0.14:
+                cues[index + 1].start = cues[index].end
+                cues[index + 1].cps = cues[index + 1].chars / max(
+                    cues[index + 1].end - cues[index + 1].start, 0.001)
 
 
 # ---------------------------------------------------------------------------
