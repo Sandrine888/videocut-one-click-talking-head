@@ -55,6 +55,21 @@ def prepare_for_edit(source, dest, plan):
     return str(dest)
 
 
+def loudness(path):
+    """Integrated LUFS of a media file via ffmpeg ebur128; None when unmeasurable."""
+    try:
+        log = run_process([tool("ffmpeg"), "-nostdin", "-hide_banner", "-nostats",
+                           "-i", path, "-map", "0:a:0", "-af", "ebur128=framelog=quiet",
+                           "-f", "null", "-"], timeout=300).stderr
+    except (MediaError, OSError, ValueError):
+        return None
+    match = re.search(r"(?:Integrated|I):[^-\d]*(-?[\d.]+)\s+LUFS", log)
+    if not match:
+        return None
+    value = float(match.group(1))
+    return value if math.isfinite(value) and value > -70 else None
+
+
 def audio_plan(source, mode=None):
     """Measure the edited dialogue once. Keep inaudible or silent tracks untouched."""
     if mode is None:

@@ -1,4 +1,4 @@
-# D 模块 · 跨模块接口契约 v1.5
+# D 模块 · 跨模块接口契约 v1.6
 
 > 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
@@ -6,6 +6,7 @@
 > v1.3（2026-12-01）：按 PRD 验收报告修复换行保真、自检有效性、高亮跨行、错误契约四项。
 > v1.4（2026-12-07）：按新版分工说明新增横竖屏缩放/裁切（`crop_plan`/`fit_video`，`render(fit=...)`、CLI `--fit`）。
 > v1.5（2026-12-15）：按下一阶段分工——动效尊重 A 多套预设（`accent_terms` 选词、`chapter_badge_ms` 角标时长封顶）、新增高亮元数据 `highlight_word` 输出，供前端叠加层「预览=成片」同步。
+> v1.6（2026-12-18）：按 01_基础版分工——配乐混音修复与选曲目录（§6）、片段转场（§7）、字幕动效开关（§8）、章节/已讲重点卡片元数据（§9）。
 
 ## 1. 输入约定
 
@@ -220,3 +221,52 @@ python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation p
 - C：`segments` 若带毫秒整数时间戳，请在 C→D 边界换算成秒 float（D 不做单位猜测）。
 - E：若 E 统一负责烧录，用 `render_ass` 拿 ASS 即可，不必调 `render`。前端实时叠加层
   的高亮词请读 §2.6 元数据（按 `index` 对齐），不要自行重新选词。
+
+## 6. 配乐混音与选曲（v1.6，06a/06b）
+
+实现位置：`videocut/studio.py`（目录/合成/混音图/预览）+ `videocut/media.render_video`（导出）。
+
+**根因修复（06a）**：旧 `score()` 峰值×1150 实测约 **-39 LUFS**，比响度归一后人声（-16 LUFS）低 23dB，混音后听不见。现按目标 RMS 电平合成归一，实测三条曲目 **-26 ~ -31 LUFS**，混音报告可直接核对。
+
+| 接口 | 签名 | 说明 |
+|---|---|---|
+| `TRACKS` / `TRACK_IDS` | 常量 | 首批三首：`bright`轻快 / `calm`舒缓 / `restrained`克制。全部 **numpy 原创和弦合成**，无第三方素材、可自由分发；循环无缝（首尾样本连续） |
+| `score(path, track="bright", seconds=16, sr=48000)` | → path | 未知曲目抛 `ValueError`；输出单声道 48k WAV，RMS 钳到曲目声明电平 |
+| `music_settings(value)` | bool/dict → dict | `True/False/None/dict(track,volume,enabled)` 统一为 `{enabled, track, volume, gain_db}`；volume 0–1.5（0=关闭），非法抛 `ValueError` |
+| `music_graph(duration, voice_filters, settings, *, voice_label, out_label)` | → str | 唯一混音图，导出/预览/试听共用；顺序固定：人声降噪/响度 → aresample → 伴奏电平/淡入淡出 → `amix normalize=0` → limiter |
+| `music_preview(video, out_dir, music=True, *, start, seconds, audio_mode)` | → dict | 产出 `preview_voice/accompaniment/mix.m4a` + `music_report.json`（`owner:"D"`，含三段 LUFS 与 `audible`）。混音与 `render_video` 走同一 `music_graph` → 预览=成片 |
+| `render_video(..., music: bool|dict)` | v1.6 扩展 | 接受 bool 或 dict；关闭也返回；`audio["music"] = settings`（dict）写入 processing.json，供 B 改字重烧核对参数存活 |
+
+**给 B**：重烧时把 processing.json 的 `audio.music` 原样回传 `render_video(music=…)` 即可保持同配置；`music=True` 兼容旧调用。
+
+## 7. 片段转场（v1.6，05 协作）
+
+实现位置：`videocut/render/effects.py`。
+
+- `transition_plan(durations, mode="cut", fade_ms=200)` → `{"mode","fade_ms","overlaps","fallbacks","total_overlap"}`。默认 **硬切**；`crossfade` 请求值钳制 **120–250ms**；两侧片段太短先缩短（≤40% 短侧时长），不足 60ms 该点回退硬切并记入 `fallbacks`。**overlaps/total_overlap 为成片实际扣除的重叠秒数——B 做变速/时间映射时直接读这两个字段，勿再二次扣时。**
+- `apply_transitions(clips, out_path, mode="cut", fade_ms=200)` → `{"video","plan","duration"}`。硬切 concat、叠化 xfade+acrossfade 逐点串联；片段缺失抛 `InputError`，ffmpeg 失败抛 `RenderError`。
+- 关闭（默认 `cut`）成片与逐段硬拼逐帧一致、时长不缩水——E 可直接做对照样片。
+
+## 8. 字幕动效开关（v1.6，15 协作）
+
+实现位置：`effects.build_ass` / `load_template`。
+
+- `effects.fade_in_ms`：**0 = 完整关闭**（直接不写 `\fad`，不被 80ms 下限钳制重启）；非 0 越界仍钳 80–150；默认建议值 **100ms**。
+- `effects.fade_out_ms`：新增，默认 **0**（B `d_contract` 逐条 `\fad(in,0)` 保持绿）；模板显式给值才启用淡出（建议 80ms），越界钳 80–1000。**B 侧若放宽契约请同步 `team_adapters.build_d_effects` 的 `fade_changed` 检查。**
+- 顶层可选 `short_cue_s`（秒）：开启后时长小于该值的字幕淡入淡出 ≤30% 自身时长（淡入不吃短字幕）。**默认不启用**——启用会使 `\fad` 值偏离模板值，B 的 `fade_changed` 契约需同步放宽为 `≤ 模板值`。
+- segment 可选 `highlight_at`（float 秒）：词级时间可靠时高亮只在读到该词时刻变色一次（拆为变色前后两个连续事件）；缺失/越界/非法一律回退整条静态高亮。B 不传该字段时事件数量与 v1.5 完全一致。
+
+## 9. 章节卡片与已讲重点（v1.6，16）
+
+实现位置：`videocut/studio.py`、`videocut/framing.py`。
+
+- `cards(...)` 行为不变（片头卡 ~1.2s、段落边界中卡、高层全帧底衬不露字幕），**新增落盘 `folder/cards_meta.json`**：`{"schema_version":1,"owner":"D","offset_ms":片头偏移,"cards":[{label,start_ms,end_ms}]}`——B 的时间轴核对与 E 的可编辑列表同用此文件，与 ASS 同源生成。
+- `summary_cards(asset, items, folder, shift_ms=0, video=None, info=None)` → `{"ass","meta"}`：已讲重点单行**静态**总结卡（无入场动画）。item：`{"text": ≤24字单行, "start": C 原话结束时间(秒), "duration_ms":1600, "position":"top|left|right|auto", "enabled":true}`——文本/位置/时长/开关四项 E 可直接编辑后重调用。同时写 `summaries_meta.json`。
+- `framing.card_placement(frames, w, h, card_w, card_h, *, preferred)` → `{status, position, x, y}`：候选位 top/left/right(+下半侧位)，避开人脸（含 4% 余量）与底部字幕带；**检测失败/关闭 → status=fallback 用指定/顶部位，绝不猜位；全部被挡 → status=insufficient，调用方须提示「改位或关闭」**。
+- 预览=成片：E 叠加层请读 `cards_meta.json` / `summaries_meta.json` 渲染，烧录用同名 ASS，二者同源。
+
+## 10. v1.6 验收补记
+
+- 混音可闻性以 `music_report.json` 为准（voice−music < 20dB 判 audible）；实测 bright -27.9 / calm -30.2 / restrained -33.9，半音量、关曲、换曲在预览与导出均可复现。
+- `apply_transitions` 实测 1+2+3s 三片：硬切 6.0s，crossfade 5.6s（0.4s 重叠只扣一次）。
+- 回归命令：`python -m pytest -q tests/test_effects.py tests/test_studio.py tests/test_quality.py tests/test_generate_media.py`。
