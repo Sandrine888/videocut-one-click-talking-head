@@ -57,3 +57,21 @@ def test_layout_failure_keeps_diagnostics_and_blocks_export(workflow):
     report = json.loads((directory / "layout.json").read_text(encoding="utf-8"))
     assert report["failed_cues"] == 1 and not report["ok"]
     assert report["cues"][0]["lines"] == ["A" * 80]
+
+
+def test_studio_overrides_survive_reload_and_stay_local(workflow):
+    workflow.preset = "clean_box"
+    workflow.font = "SimSun"
+    workflow.subtitle_scale = 125
+    workflow.subtitle_bottom = 19
+    workflow.subtitle_style = dict(palette="纸白墨蓝", accent_color="#0066BB", effects=False)
+    first = pipeline.generate(workflow)
+    config = json.loads((Path(first["task_dir"]) / "effective_config.json").read_text("utf8"))
+    assert config["options"]["subtitle_style"] == workflow.subtitle_style
+    assert config["template"]["box_opacity"] == .94
+    again = pipeline.generate(pipeline.GenerateOptions(**config["options"]))
+    original = json.loads(Path(first["layout_report"]).read_text("utf8"))["preview"]
+    assert original == json.loads(Path(again["layout_report"]).read_text("utf8"))["preview"]
+    assert original["requested_font"] == "SimSun" and original["accent_color"] == "#0066BB"
+    assert original["box_color"] == "#FFF8EA" and original["outline_px"] == 0
+    assert pipeline.load_template(preset="clean_box")["box_color"] == "#000000"
