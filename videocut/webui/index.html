@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -307,6 +307,45 @@
                 ><button data-edit="merge">合并下一句</button>
               </div>
             </details>
+            <details id="edit-plan">
+              <summary>剪辑与候选方案</summary>
+              <div class="cue-tools">
+                <label>选中起点<input id="cut-start" type="number" min="0" step="0.01" placeholder="秒"></label>
+                <label>选中终点<input id="cut-end" type="number" min="0" step="0.01" placeholder="秒"></label>
+                <button id="cut-add" type="button">加入剪段</button>
+                <button id="cut-undo" type="button">撤销上一段</button>
+                <button id="cut-clear" type="button">清空剪段</button>
+              </div>
+              <div id="cuts"></div>
+              <div class="cue-tools">
+                <label>倍速<select id="edit-speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select></label>
+                <label>转场<select id="edit-transition">
+                  <option value="hard">直接切换</option>
+                  <option value="xfade">交叉淡化</option>
+                </select></label>
+                <label>转场时长<select id="transition-ms">
+                  <option value="120">120ms</option>
+                  <option value="180">180ms</option>
+                  <option value="250">250ms</option>
+                </select></label>
+                <button id="plan-apply" type="button">按当前剪段重新生成</button>
+              </div>
+              <h4>无人声候选</h4>
+              <div id="silences"></div>
+              <h4>逐项候选（原话 / 建议 / 影响）</h4>
+              <div id="candidates"></div>
+              <h4>版本方案</h4>
+              <div class="cue-tools">
+                <select id="plans" aria-label="选择已存版本"></select>
+                <button id="save-plan" type="button">保存为新版本</button>
+                <button id="plan-restore" type="button">恢复所选版本</button>
+              </div>
+            </details>
             <div class="proof">
               <button data-dialog="proof" data-i="sparkles">
                 AI 同音字检查</button
@@ -318,6 +357,8 @@
           <section class="stage">
             <div class="row">
               <button id="preview" title="切换成片和编辑预览">成片预览</button
+              ><button id="listen-source" type="button" title="从原片对应位置试听原声">原声试听</button
+              ><button id="compare" type="button" title="左右对照原片与当前成片">原片对照</button
               ><span id="dimensions"></span>
             </div>
             <div class="screen">
@@ -442,6 +483,16 @@
                   id="bgm"
                 ></button>
               </div>
+              <div class="cue-tools">
+                <label>配乐曲目<select id="bgm-track">
+                  <option value="calm">舒缓</option>
+                  <option value="bright">轻快</option>
+                  <option value="restrained">克制</option>
+                </select></label>
+                <label>配乐音量<input id="bgm-volume" type="range" min="0" max="100" value="35"></label>
+                <button id="bgm-preview" type="button">试听配乐</button>
+                <button id="bgm-mix-preview" type="button" title="按当前曲目和音量试听人声+配乐混音">试听成片混音</button>
+              </div>
             </div>
           </section>
         </div>
@@ -465,6 +516,7 @@
               <div class="ticks"></div>
               <canvas class="strip" width="1344" height="60"></canvas>
               <div class="wave"></div>
+              <div id="selection" class="selection" hidden></div>
               <b id="cursor"></b
               ><input
                 type="range"
@@ -480,6 +532,22 @@
       </section>
     </main>
     <div id="toast" role="status" hidden></div>
+    <audio id="music-preview" preload="none"></audio>
+    <dialog id="compare-dialog">
+      <h2>原片与成片对照</h2>
+      <p class="hint" id="compare-note">两版已定位到当前时间；手机上可上下切换查看。</p>
+      <div class="compare-pair">
+        <figure>
+          <figcaption>原片（无字幕）</figcaption>
+          <video id="compare-source" controls preload="metadata" playsinline></video>
+        </figure>
+        <figure>
+          <figcaption>当前成片</figcaption>
+          <video id="compare-final" controls preload="metadata" playsinline></video>
+        </figure>
+      </div>
+      <button class="primary full" data-close>完成</button>
+    </dialog>
     <dialog id="help">
       <h2>使用拾言剪辑</h2>
       <p>

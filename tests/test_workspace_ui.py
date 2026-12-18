@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from threading import Event
 from urllib.request import build_opener, HTTPCookieProcessor
 from http.cookiejar import CookieJar
@@ -63,3 +64,21 @@ def test_workspace_resources_and_queue(tmp_path):
         server.server_close()
         server.manager.close()
         thread.join(3)
+
+
+def test_studio_editor_exposes_draft_timeline_and_review_controls():
+    root = Path(__file__).resolve().parents[1] / "videocut" / "webui"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    script = (root / "studio.js").read_text(encoding="utf-8")
+    for element in ("edit-plan", "cut-start", "cut-end", "cut-add", "cuts", "edit-speed",
+                    "edit-transition", "silences", "candidates", "plans", "save-plan",
+                    "plan-restore", "listen-source", "bgm-track", "bgm-volume",
+                    "bgm-preview", "bgm-mix-preview", "selection", "music-preview",
+                    "compare", "compare-dialog", "compare-source", "compare-final"):
+        assert f'id="{element}"' in page, element
+    for token in ("persistServerDraft", "/edit-draft", "/plans", "/candidates",
+                  "allow_empty_subtitles", "playSourceRange",
+                  'localStorage.getItem("studio-"', "/music-preview?",
+                  "resetMusicButtons", "pauseOtherAudio(audio)",
+                  "compare-dialog", "/source_video"):
+        assert token in script, token

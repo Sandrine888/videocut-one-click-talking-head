@@ -7,6 +7,7 @@ import mimetypes
 from pathlib import Path
 import re
 import secrets
+import shutil
 import threading
 from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
@@ -25,6 +26,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
     root = manager.root
     imports = root / "imports"
     imports.mkdir(exist_ok=True)
+    preview_lock = threading.Lock()
     token = secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -103,7 +105,10 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                      for name in ("mint", "white", "gold"))
                         for item in items:
                             item.update(id=item["name"], template=load_template(preset=item["name"]))
-                    self.json({"presets": items})
+                        self.json({"presets": items, "palettes": PALETTES,
+                                   "fonts": available_fonts()})
+                    else:
+                        self.json({"presets": items})
                 elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
                     font_path = Path(__file__).resolve().parent / "presets" / "fonts" / match[1]
                     if not font_path.is_file():
@@ -142,6 +147,49 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if not wav.is_file():
                         score(wav, track=match[1])
                     self.send_file(wav, download=False)
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/music-preview", path):
+                    from .studio import TRACK_IDS, music_preview
+                    job = manager.snapshot(match[1])
+                    if job["status"] != "completed":
+                        raise ValueError("请先完成出片再试听混音。")
+                    query = parse_qs(urlsplit(self.path).query)
+                    track = query.get("track", ["calm"])[0]
+                    if track not in TRACK_IDS:
+                        raise ValueError("未知配乐曲目。")
+                    try:
+                        volume = float(query.get("volume", ["0.35"])[0])
+                        start = float(query.get("start", ["0"])[0])
+                        seconds = float(query.get("seconds", ["10"])[0])
+                    except ValueError:
+                        raise ValueError("试听参数不是数字。") from None
+                    if not (0 <= volume <= 1.5) or not (1 <= seconds <= 30) or start < 0:
+                        raise ValueError("试听参数超出范围。")
+                    voice = query.get("voice", ["normalize"])[0]
+                    if voice not in {"original", "normalize", "denoise"}:
+                        raise ValueError("音频模式无效。")
+                    result = job.get("result") or {}
+                    video = Path(result.get("clean_source") or result.get("video") or "")
+                    if not video.is_file():
+                        raise ValueError("找不到可试听的画面音频。")
+                    folder = root / "previews" / match[1]
+                    folder.mkdir(parents=True, exist_ok=True)
+                    out = folder / f"{track}-{volume:.2f}-{voice}-{start:.2f}-{seconds:.1f}.m4a"
+                    if not out.is_file():
+                        with preview_lock:
+                            if not out.is_file():
+                                work = folder / ("tmp-" + uuid.uuid4().hex)
+                                try:
+                                    built = music_preview(
+                                        video, work,
+                                        dict(enabled=volume > 0, track=track, volume=volume),
+                                        start=start, seconds=seconds, audio_mode=voice)
+                                    source_audio = (built.get("mix") if volume > 0 else built.get("voice")) or built.get("voice")
+                                    if not source_audio:
+                                        raise ValueError("混音试听生成失败。")
+                                    shutil.move(str(source_audio), str(out))
+                                finally:
+                                    shutil.rmtree(work, ignore_errors=True)
+                    self.send_file(out, download=False)
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/(edit-draft|plans|candidates)", path):
                     job = manager.snapshot(match[1])
                     if match[2] == "candidates":
