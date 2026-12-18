@@ -20,9 +20,11 @@ def build_subtitles(transcript, template, media):
     from . import subtitle_segmentation as c
 
     style = load_style(media["width"], media["height"], template=template)
+    line_mode = str(template.get("line_mode", "double"))
     policy = c.SubtitlePolicy(
         width=style.width, height=style.height, orientation=style.orientation,
-        max_lines=style.max_lines, max_chars=style.max_chars,
+        max_lines=1 if line_mode == "single" else style.max_lines,
+        line_mode=line_mode, max_chars=style.max_chars,
         min_chars=style.target_min_chars,
         side_margin_ratio=style.margin_x / style.width,
         bottom_margin_ratio=template["bottom_margin_ratio"],

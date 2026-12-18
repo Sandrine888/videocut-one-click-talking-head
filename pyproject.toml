@@ -39,6 +39,9 @@ dependencies = [
     "rich>=13.0.0",
     "pyJianYingDraft>=0.1.0",
     "pysubs2>=1.7.0",
+    "pypinyin>=0.50.0",
+    "fonttools>=4.50.0",
+    "jieba>=0.42.1",
 ]
 
 [project.optional-dependencies]

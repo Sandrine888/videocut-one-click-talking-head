@@ -310,6 +310,206 @@ def detect_all(transcript: TranscriptResult) -> SlipDetectResult:
 _ISOLATED_FILLERS = ("那个", "呃", "嗯", "啊")
 _NAGE_BLOCK_NEXT = frozenset("时候人事东西地方问题样子意思年代方面")
 
+# AABB reduplications that jieba may return as one token.  Their two AA parts
+# are legitimate wording, not a stutter.  The set is intentionally explicit so
+# a real rapid "谢谢谢谢" cannot hide behind a generic double-character rule.
+_LEGAL_AABB = frozenset({
+    "真真切切", "方方面面", "时时刻刻", "分分秒秒", "日日夜夜", "岁岁年年",
+    "年年岁岁", "生生世世", "反反复复", "来来回回", "进进出出", "上上下下",
+    "前前后后", "左左右右", "是是非非", "风风雨雨", "山山水水", "多多少少",
+    "大大小小", "老老少少", "男男女女", "朝朝暮暮", "恩恩爱爱", "和和美美",
+    "平平安安", "健健康康", "快快乐乐", "高高兴兴", "开开心心", "干干净净",
+    "清清楚楚", "明明白白", "实实在在", "老老实实", "踏踏实实", "认认真真",
+    "仔仔细细", "端端正正", "整整齐齐", "简简单单", "轻轻松松", "随随便便",
+    "大大方方", "偷偷摸摸", "吞吞吐吐", "结结巴巴", "断断续续", "陆陆续续",
+    "密密麻麻", "零零散散", "星星点点", "勉勉强强", "马马虎虎", "跌跌撞撞",
+    "摇摇晃晃", "匆匆忙忙", "慌慌张张", "郁郁葱葱", "层层叠叠",
+})
+
+
+def _jieba_tokens(text):
+    """Return tokens with their exact offsets, suppressing jieba's console banner."""
+    try:
+        import jieba
+        import jieba.posseg
+        jieba.setLogLevel(60)
+        pieces = list(jieba.posseg.cut(text))
+    except Exception:
+        return []
+    tokens, position = [], 0
+    for piece in pieces:
+        word = str(piece.word)
+        stop = position + len(word)
+        tokens.append((piece, position, stop))
+        position = stop
+    return tokens
+
+
+def _rule_text(chars, text, start, end, kind, reason):
+    if not chars or start >= end or end > len(chars):
+        return None
+    return dict(
+        kind=kind, text=text[start:end], char_from=start, char_to=end,
+        start=round(float(chars[start].start), 3),
+        end=round(float(chars[end - 1].end), 3), reason=reason,
+    )
+
+
+def protected_repetition_rules(chars, *, text=None):
+    """Return reusable legal-repetition protection spans for a transcript.
+
+    Covers (1) dictionary reduplications and AABB idioms, (2) repeated
+    characters that straddle two real words ("宣传部|部长"), and (3) stretched
+    or separated same-character runs where deleting one syllable would clip
+    real speech.  A genuine short stutter is deliberately not protected.
+    """
+    from .text_review import _NORMAL_REDUPLICATIONS
+    from .speech_tools import elongation_runs
+
+    chars = list(chars or [])
+    if not chars:
+        return []
+    text = "".join(c.char for c in chars) if text is None else str(text)
+    if len(text) != len(chars):
+        return []
+    legal = set(_NORMAL_REDUPLICATIONS) | set(VALID_REPEATED_WORDS) | set(_LEGAL_AABB)
+    rules = []
+    tokens = _jieba_tokens(text)
+    previous = None
+    for piece, start, stop in tokens:
+        word = text[start:stop]
+        tag = str(getattr(piece, "flag", ""))
+        if word.strip() and word in legal:
+            rule = _rule_text(chars, text, start, stop, "legal_reduplication",
+                              "固定叠词/成语，原声原字保留")
+            if rule:
+                rules.append(rule)
+        elif (len(word) >= 2 and len(set(word)) == 1 and tag in {
+                "n", "v", "a", "ad", "d", "i", "l", "nz", "nr", "ns"}):
+            rule = _rule_text(chars, text, start, stop, "legal_reduplication",
+                              "词典叠词，原声原字保留")
+            if rule:
+                rules.append(rule)
+        elif (len(word) == 4 and word[0] == word[1] and word[2] == word[3]
+              and tag in {"a", "ad", "d", "i", "l", "v"}):
+            rule = _rule_text(chars, text, start, stop, "legal_reduplication",
+                              "AABB 叠词，原声原字保留")
+            if rule:
+                rules.append(rule)
+        if (previous and word.strip() and previous[0] and
+                len(previous[0]) >= 2 and len(word) >= 2 and
+                previous[0][-1] == word[0] and previous[0] != word and
+                previous[2] == start):
+            # The same character is the end of the previous word and the start
+            # of this word: 宣传部 + 部长.  Keep both characters.
+            rule = _rule_text(chars, text, start - 1, start + 1, "word_boundary",
+                              f"跨词边界重字：{previous[0]}|{word}")
+            if rule:
+                rules.append(rule)
+        if word.strip() and not re.fullmatch(r"[\s，。！？；：、,.!?;:（）()《》【】]+", word):
+            previous = (word, start, stop)
+    for run in elongation_runs(chars):
+        if run["kind"] not in {"likely_elongation", "possible_elongation", "separated_repeat"}:
+            continue
+        reason = {
+            "likely_elongation": "同字无停顿、覆盖一次拖长发音；不作为删除建议",
+            "possible_elongation": "拖音证据不足，保留原文并提示校对",
+            "separated_repeat": "两次真实发音之间有停顿，保留两声",
+        }[run["kind"]]
+        rules.append(dict(
+            kind=run["kind"], text=run["text"], char_from=run["char_from"],
+            char_to=run["char_to"], start=run["start"], end=run["end"], reason=reason,
+        ))
+    # Remove duplicate spans while retaining the strongest/most specific entry.
+    deduped, seen = [], set()
+    priority = {"separated_repeat": 0, "word_boundary": 1, "legal_reduplication": 2,
+                "likely_elongation": 3, "possible_elongation": 4}
+    for rule in sorted(rules, key=lambda item: (item["char_from"], item["char_to"],
+                                                priority.get(item["kind"], 9))):
+        key = (rule["char_from"], rule["char_to"])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(rule)
+    return deduped
+
+
+def filter_protected_suggestions(suggestions, chars):
+    """Drop any B/API suggestion that overlaps a protected repetition span."""
+    rules = protected_repetition_rules(chars)
+    accepted, rejected = [], []
+    for row in suggestions:
+        try:
+            start, end = float(row.get("start", 0.0)), float(row.get("end", 0.0))
+        except (TypeError, ValueError):
+            accepted.append(row)
+            continue
+        hits = [rule for rule in rules if start < float(rule["end"]) and end > float(rule["start"])]
+        if hits:
+            copy = dict(row)
+            copy["protected_by"] = [{key: hit[key] for key in
+                                     ("kind", "text", "start", "end", "reason")}
+                                    for hit in hits]
+            rejected.append(copy)
+        else:
+            accepted.append(row)
+    return accepted, rejected
+
+
+def filler_candidates(chars, *, duration: float | None = None):
+    """Mark filler occurrences that can be hidden from subtitles.
+
+    Hiding is text-only.  This function never changes audio timing or deletes
+    source transcript characters.  "嗯" at the start of a reply after a pause
+    is marked answer-like and is not hidden by default; callers can still
+    expose an explicit per-item restore/override control.
+    """
+    chars = list(chars or [])
+    duration = float(duration if duration is not None else
+                     (chars[-1].end if chars else 0.0))
+    fillers = sorted(set(FILLER_WORDS), key=len, reverse=True)
+    result, i = [], 0
+    while i < len(chars):
+        hit = None
+        for word in fillers:
+            if "".join(c.char for c in chars[i:i + len(word)]) == word:
+                hit = (word, i, i + len(word))
+                break
+        if not hit:
+            i += 1
+            continue
+        word, start, stop = hit
+        before = chars[start - 1] if start else None
+        after = chars[stop] if stop < len(chars) else None
+        gap_before = chars[start].start if before is None else max(0.0, chars[start].start - before.end)
+        gap_after = (duration - chars[stop - 1].end) if after is None else max(0.0, after.start - chars[stop - 1].end)
+        isolated = gap_before >= 0.15 and gap_after >= 0.15
+        answer_like = bool(
+            word == "嗯" and gap_before >= 0.28 and gap_after >= 0.20
+        )
+        if word in {"呃", "额"}:
+            default_hidden = True
+        elif word == "嗯":
+            default_hidden = not answer_like
+        else:
+            default_hidden = isolated and word in {"啊", "哦", "哎", "诶", "唉"}
+        context = (("".join(c.char for c in chars[max(0, start - 3):start]))
+                   + f"【{word}】" +
+                   ("".join(c.char for c in chars[stop:stop + 3])))
+        result.append(dict(
+            id=len(result) + 1, text=word, char_from=start, char_to=stop,
+            start=round(float(chars[start].start), 3),
+            end=round(float(chars[stop - 1].end), 3),
+            context=context, hideable=True, default_hidden=bool(default_hidden),
+            answer_like=answer_like, isolated=isolated,
+            pause_before=round(gap_before, 3), pause_after=round(gap_after, 3),
+            needs_review=bool(answer_like or word in {"啊", "哦", "哎", "诶", "唉"}),
+            reason=("答复用「嗯」，默认保留；可逐条恢复/隐藏" if answer_like
+                    else "语气词；隐藏只影响字幕，不影响原声和时长"),
+        ))
+        i = stop
+    return result
+
 
 def detect_local_suggestions(
     transcript: TranscriptResult,
@@ -470,9 +670,116 @@ def detect_local_suggestions(
                 prev["text"] = f"{prev['text']} / {item['text']}"
         else:
             merged.append(dict(item))
+    # 08 的合法重复/跨词重字/拖音保护必须在本地建议出口再过一次。
+    # Advanced/API suggestions are filtered again after merging in pipeline.
+    merged, _ = filter_protected_suggestions(merged, chars)
     for idx, item in enumerate(merged, 1):
         item["id"] = idx
     return merged
+
+
+def _audio_rms(video, *, sample_rate=8000, frame_seconds=0.05):
+    """Small offline energy profile for 04 handoff; returns None if unavailable."""
+    try:
+        import numpy as np
+        import subprocess
+        from .media import run_process, tool
+        result = subprocess.run([
+            tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", str(video),
+            "-vn", "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "pipe:1",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=True)
+        samples = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+        width = max(1, int(sample_rate * frame_seconds))
+        count = len(samples) // width
+        if count <= 0:
+            return None
+        frames = samples[:count * width].reshape(count, width)
+        rms = np.sqrt((frames * frames).mean(axis=1))
+        return rms, frame_seconds, sample_rate
+    except Exception:
+        return None
+
+
+def speech_protection_report(transcript, suggestions=(), *, media_path=None,
+                             analyze_audio=True):
+    """Intervals B/04 should not treat as removable speech.
+
+    Covers legal/stretched repetitions, the previous character's tail, the next
+    character's onset, a kept duplicate after a stutter, and (when audio is
+    available) relatively quiet but audible speech.  Intervals are on the
+    transcript/source timeline supplied by the caller.
+    """
+    chars = list(getattr(transcript, "chars", []) or [])
+    rules = protected_repetition_rules(chars)
+    previous_tail, next_character, adjacent_keep = [], [], []
+    for row in suggestions or ():
+        try:
+            start, end = float(row.get("start", 0.0)), float(row.get("end", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        before = [char for char in chars if char.end <= start + 0.002]
+        after = [char for char in chars if char.start >= end - 0.002]
+        if before:
+            char = before[-1]
+            previous_tail.append(dict(start=round(float(char.start), 3),
+                                      end=round(min(start, float(char.end)), 3),
+                                      text=char.char, reason="待删范围前一字及其拖尾保护"))
+        if after:
+            char = after[0]
+            next_character.append(dict(start=round(max(end, float(char.start) - 0.04), 3),
+                                       end=round(float(char.end) + 0.04, 3),
+                                       text=char.char, reason="待删范围下一字起音保护"))
+            deleted_text = str(row.get("text", "")).strip()
+            if deleted_text and len(deleted_text) <= 8:
+                kept = []
+                cursor = after[0].start
+                for char in chars:
+                    if char.end <= start or char.start < end - 0.01:
+                        continue
+                    kept.append(char)
+                    if len(kept) >= len(deleted_text):
+                        break
+                if len(kept) == len(deleted_text) and "".join(c.char for c in kept) == deleted_text:
+                    adjacent_keep.append(dict(start=round(float(kept[0].start), 3),
+                                              end=round(float(kept[-1].end), 3),
+                                              text=deleted_text,
+                                              reason="重复词只删旧起句，后一次完整保留"))
+    quiet = []
+    audio_info = dict(available=False, reason="未提供媒体或音频解码不可用")
+    if analyze_audio and media_path:
+        profile = _audio_rms(media_path)
+        if profile is not None:
+            rms, frame_seconds, _sample_rate = profile
+            char_levels = []
+            for char in chars:
+                first = max(0, int(float(char.start) / frame_seconds))
+                last = min(len(rms), max(first + 1, int(float(char.end) / frame_seconds + 0.999)))
+                level = float(rms[first:last].mean()) if last > first else 0.0
+                char_levels.append(level)
+            audible = sorted(level for level in char_levels if level > 0.004)
+            if audible:
+                reference = audible[len(audible) // 2]
+                for char, level in zip(chars, char_levels):
+                    if 0.0025 <= level <= reference * 0.45:
+                        quiet.append(dict(start=round(float(char.start), 3),
+                                          end=round(float(char.end), 3), text=char.char,
+                                          level=round(level, 5),
+                                          reason="低声但可听语音，删除前请交 04 试听"))
+            audio_info = dict(available=True, reason="", reference_level=round(reference, 5)
+                              if audible else None)
+    trailing = [dict(start=rule["start"], end=rule["end"], text=rule["text"],
+                     kind=rule["kind"], reason=rule["reason"]) for rule in rules
+                if rule["kind"] in {"likely_elongation", "possible_elongation",
+                                    "separated_repeat"}]
+    return dict(
+        schema_version=1, owner="C", timeline="source",
+        repetition_rules=rules, previous_tail=previous_tail,
+        next_character=next_character, adjacent_keep=adjacent_keep,
+        trailing_elongation=trailing, quiet_speech=quiet, audio_analysis=audio_info,
+        note="保护区间只供 B/04 合并建议和删音频时参考；C 不删除音视频。",
+    )
 
 
 if __name__ == "__main__":

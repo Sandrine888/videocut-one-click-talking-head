@@ -64,7 +64,7 @@ generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
 | 底部安全区 | 15% |
 | 淡入 | 120 ms（A 的模板） |
 | 阅读速度 | ≤9 字/秒 |
-| 术语 | 188 个规范词条 / 195 个匹配面，最长优先 |
+| 术语 | 189 个规范词条 / 196 个匹配面，最长优先 |
 | 数字 | 数字+单位、百分比、日期、第 N 整体保护 |
 | 英文 | 缩写、型号、英文词组整体保护 |
 | 标点 | 每条句末必须有；长停顿补逗号，转折/话题转换补句号 |
@@ -97,3 +97,22 @@ python -m pytest -q
 - 横屏 22 字/行；
 - 数字、英文缩写、术语不跨条；
 - 非法 transcript 输入拒绝。
+
+## 5. 2026-12-18 第三轮补充
+
+- `line_mode="single"`：最多 1 行；小间隙合并、相邻条无缝接续；
+  单行排不下时回退两行并标记 `single_line_fallback`，不截断文字。
+  网页编辑器、设置和 `--line-mode` 都支持。
+- `display_transcript` 是真正进入 C 断句的文字；`transcript` /
+  `mapped_transcript` 原样保留，只有显示层会隐藏语气词或合并强拖音。
+- `review_subtitle_text` 的 `grammar` 给出本地“的/地/得”建议，带所在句、
+  字级时间和 accept/reject/undo 数据；具体保护规则和事件见
+  `docs/C_第三轮交付与验收_2026-12-18.md`。
+- `content_candidates` 给出重点/章节候选，全部带原话与显示结束时间，
+  默认需要人工复核。
+- 本轮后测试结果：`335 passed, 1 skipped, 4 subtests passed`。
+- 返修（2026-12-18）：`Glossary.default()` 现在直接读取仓库根的
+  `subtitle_glossary.json`，避免默认词表与 JSON 脱节；“实践队”已通过
+  `team_adapters.build_subtitles` 的集成测试，分句不拆专名。
+  08 的正常字级时间回归确认：真真切切、宣传部部长不进入删减建议，
+  “就是就是”仍作为真实卡顿给出建议。
