@@ -161,19 +161,17 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
                          "-c:a", "aac", "-b:a", "192k"]
     music_input = []
     audio_map = ["-map", "0:a:0"]
-    if music:
-        from .studio import score
-        score(workdir / "score.wav")
-        end = input_media["duration"]
-        voice = ",".join(audio["filters"]) or "anull"
-        graph = (f"[0:a:0]{voice},aresample=48000[voice];"
-                 f"[1:a]atrim=end={end},afade=t=in:d=0.4,afade=t=out:st={max(0,end-1)}:d=1[bg];"
-                 "[voice][bg]amix=inputs=2:duration=first:normalize=0,"
-                 "alimiter=limit=0.94:level=false:latency=1[mixed]")
-        music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
-        audio_map = ["-map", "[mixed]"]
-        audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-        audio["music"] = True
+    if music is not None and music is not False:
+        from .studio import music_graph, music_settings, score
+        settings = music_settings(music)
+        audio["music"] = settings
+        if settings["enabled"]:
+            score(workdir / "score.wav", track=settings["track"])
+            end = input_media["duration"]
+            graph = music_graph(end, audio["filters"], settings, voice_label="0:a:0")
+            music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
+            audio_map = ["-map", "[mixed]"]
+            audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
         *music_input, "-map", "0:V:0", *audio_map, "-vf", filter_arg,
