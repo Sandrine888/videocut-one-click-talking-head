@@ -11,7 +11,68 @@ from .runtime import application_root
 from .media import run_process, tool
 
 
-def speaker_cues(video, segments):
+def cluster_speakers(embeddings, *, threshold=.4, min_cluster_size=2, labels=None):
+    """Assign local speaker labels with an explicit pending-review label.
+
+    A cluster seen only once is not enough evidence to give a person a name;
+    such cues stay "待确认".  The caller may later replace a label through
+    ``labels`` (for example {"说话人1": "张三"}) and re-run this pure helper
+    without re-extracting audio embeddings.
+    """
+    import numpy as np
+
+    vectors = []
+    for value in embeddings:
+        if value is None:
+            vectors.append(None)
+            continue
+        vector = np.asarray(value, dtype=np.float32)
+        norm = float(np.linalg.norm(vector))
+        vectors.append(vector / max(norm, 1.e-9) if norm else None)
+    sums, counts, assignments, cluster_order = [], [], [], []
+    for vector in vectors:
+        if vector is None:
+            assignments.append(None)
+            continue
+        scores = [float(centroid @ vector) for centroid in sums]
+        if not scores or max(scores) < threshold:
+            idx = len(sums)
+            sums.append(vector.copy())
+            counts.append(1)
+            cluster_order.append(idx)
+        else:
+            idx = int(np.argmax(scores))
+            sums[idx] = sums[idx] + vector
+            counts[idx] += 1
+        assignments.append(idx)
+    centroids = [sums[i] / max(counts[i], 1) for i in range(len(sums))]
+    centroids = [value / max(float(np.linalg.norm(value)), 1.e-9)
+                 for value in centroids]
+    # Only clusters with at least two cues are named. Number named speakers by
+    # first appearance so an unknown interjection does not create a gap.
+    named = {}
+    for idx in sorted(cluster_order):
+        if counts[idx] >= max(2, int(min_cluster_size)):
+            named[idx] = f"说话人{len(named) + 1}"
+    custom = dict(labels or {})
+    rows = []
+    for position, (vector, assigned) in enumerate(zip(vectors, assignments)):
+        if vector is None or assigned is None or assigned not in named:
+            rows.append(dict(position=position, label="待确认", cluster=None,
+                             confidence=0.0, needs_review=True))
+            continue
+        confidence = float(centroids[assigned] @ vector)
+        label = named[assigned]
+        label = custom.get(label, custom.get(str(label),
+                          custom.get(assigned, custom.get(str(assigned), label))))
+        needs_review = confidence < 0.45
+        rows.append(dict(position=position, label=str(label),
+                         cluster=int(assigned), confidence=round(confidence, 3),
+                         needs_review=needs_review))
+    return rows
+
+
+def speaker_cues(video, segments, *, labels=None, return_report=False):
     """Cluster cue-level embeddings within this clip only, without identifying people."""
     import numpy as np
     import sherpa_onnx as sh
@@ -20,7 +81,7 @@ def speaker_cues(video, segments):
         raise ValueError("本地说话人模型不可用。")
     extractor = sh.SpeakerEmbeddingExtractor(sh.SpeakerEmbeddingExtractorConfig(
         model=str(model), num_threads=3))
-    clusters, labelled = [], []
+    embeddings = []
     with tempfile.TemporaryDirectory() as work:
         audio = Path(work)/"speech.wav"
         run_process([tool("ffmpeg"), "-v", "error", "-i", video, "-vn", "-ar", "16000",
@@ -29,24 +90,28 @@ def speaker_cues(video, segments):
             for cue in segments:
                 wav.setpos(min(wav.getnframes(), int(cue.start*16000)))
                 samples = np.frombuffer(wav.readframes(int(min(8, cue.end-cue.start)*16000)), np.int16)
-                label = "待确认"
+                vector = None
                 if len(samples) >= 14400:
                     stream = extractor.create_stream()
                     stream.accept_waveform(16000, samples.astype(np.float32)/32768)
                     stream.input_finished()
                     if extractor.is_ready(stream):
-                        v = np.asarray(extractor.compute(stream))
-                        v /= max(1.e-9, np.linalg.norm(v))
-                        scores = [float(c@v) for c in clusters]
-                        if not scores or max(scores) < .4:
-                            idx = len(clusters)
-                            clusters.append(v)
-                        else:
-                            idx = int(np.argmax(scores))
-                            merged = clusters[idx]*.8 + v*.2
-                            clusters[idx] = merged / max(np.linalg.norm(merged), 1.e-9)
-                        label = f"说话人{idx+1}"
-                labelled.append(replace(cue, text=f"【{label}】{cue.text}"))
+                        value = np.asarray(extractor.compute(stream))
+                        if np.linalg.norm(value) > 0:
+                            vector = value
+                embeddings.append(vector)
+    rows = cluster_speakers(embeddings, labels=labels)
+    labelled = []
+    for cue, row in zip(segments, rows):
+        row = dict(row, cue_index=cue.index, start=cue.start, end=cue.end,
+                   text=cue.text, speaker=row["label"])
+        labelled.append(replace(cue, text=f"【{row['label']}】{cue.text}"))
+    report = dict(schema_version=1, owner="C", unknown_count=sum(
+        1 for row in rows if row["label"] == "待确认"), cues=rows,
+        quality_status="partial", manual_review="not_tested",
+        message="说话人标签仅基于本片片段聚类；归属不明使用“待确认”，标签可人工纠正后重新应用。")
+    if return_report:
+        return labelled, report
     return labelled
 
 

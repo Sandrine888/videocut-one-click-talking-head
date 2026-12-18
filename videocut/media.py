@@ -123,17 +123,48 @@ def inspect_media(path, *, require_audio=True):
                 audio_codec=audio.get("codec_name") if audio else None)
 
 
-def with_bundled_fonts(filter_arg):
-    """Escape the font directory for FFmpeg's option and filtergraph parsers."""
-    directory = Path(__file__).resolve().parent / "presets" / "fonts"
-    if not directory.is_dir():
-        return filter_arg
+def _link_or_copy(source, target):
+    if target.exists():
+        return
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def with_bundled_fonts(filter_arg, extra_fonts=(), workdir=None):
+    """Escape the font directory for FFmpeg's option and filtergraph parsers.
+
+    When imported commercial faces are requested, stage the bundled Source Han
+    files plus those faces in the task work directory. libass resolves the
+    chosen family from this private directory, so no system-wide font install
+    is needed and user font selection cannot leak between tasks.
+    """
+    bundled_dir = Path(__file__).resolve().parent / "presets" / "fonts"
+    bundled = [bundled_dir / f"SourceHanSansSC-{weight}.otf" for weight in ("Medium", "Bold")]
+    for font in bundled:
+        if not font.is_file():
+            raise MediaError(f"缺少内置字幕字体：{font.name}")
+    extra = [Path(path) for path in (extra_fonts or ())]
+    if extra:
+        if workdir is None:
+            raise MediaError("导入字体渲染需要任务字体目录。")
+        directory = Path(workdir) / "render_fonts"
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True)
+        for font in [*bundled, *extra]:
+            if not font.is_file():
+                raise MediaError(f"缺少字幕字体：{font.name}")
+            _link_or_copy(font, directory / font.name)
+    else:
+        directory = bundled_dir
     path = directory.as_posix().replace(":", r"\:").replace("'", r"\'")
     return filter_arg + ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
 
 
 def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, music=False,
-                 music_track=None, music_volume=None):
+                 music_track=None, music_volume=None, extra_fonts=()):
     # Use a short relative asset name and a private cwd: Windows drive letters,
     # apostrophes and Unicode input paths never become FFmpeg filter syntax.
     input_media = inspect_media(input_path)
@@ -153,7 +184,7 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
             shutil.copyfile(subtitle_asset, safe_asset)
         filter_arg = f"subtitles=filename={safe_asset.name}"
         if suffix == ".ass":
-            filter_arg = with_bundled_fonts(filter_arg)
+            filter_arg = with_bundled_fonts(filter_arg, extra_fonts=extra_fonts, workdir=workdir)
         filter_arg = ",".join([*video["filters"], filter_arg])
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
                      ["-c:a", "aac", "-b:a", "192k", "-t", str(input_media["duration"])])

@@ -84,14 +84,20 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     asset = Path(__file__).parent / "webui" / path[1:]
                     mime = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
                     self.send_bytes(asset.read_bytes(), content_type=mime[asset.suffix])
+                elif path == "/api/fonts":
+                    from .fonts import list_families
+                    self.json(list_families(auto_import=False))
+                elif match := re.fullmatch(r"/api/fonts/face/([a-f0-9]{12})/(f\d{2})", path):
+                    from .fonts import face_path
+                    self.send_file(face_path(match[1], match[2]), download=False)
                 elif path == "/api/advanced/settings":
                     from .advanced import public_settings
                     self.json(public_settings())
                 elif path == "/api/features":
-                    from .speech_tools import available
+                    from .speech_tools import available, backend_report
                     status = root / "update.json"
                     update = json.loads(status.read_text(encoding="utf8")) if status.is_file() else {}
-                    self.json({**available(), **update})
+                    self.json({**available(), **update, "backend_report": backend_report()})
                 elif path == "/api/presets":
                     query = parse_qs(urlsplit(self.path).query)
                     width = int(query.get("width", ["1280"])[0])
@@ -158,7 +164,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         self.json({"draft": manager.drafts.read(match[1])})
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report|card_review)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report|card_review|transcript|mapped_transcript|display_transcript|display_edits|term_suggestions|content_candidates|speech_protections|speaker_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -238,6 +244,20 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError("请求过长。")
                     self.rfile.read(length)
                     self.json(manager.cleanup_storage())
+                elif path == "/api/fonts/import":
+                    if length > 65536:
+                        raise ValueError("请求过长。")
+                    data = json.loads(self.rfile.read(length) or b"{}")
+                    from .fonts import import_font_archive, find_archive
+                    archive = data.get("path") or None
+                    if archive is not None:
+                        archive_path = Path(str(archive)).expanduser().resolve()
+                        if not archive_path.is_file() or archive_path.suffix.lower() != ".zip":
+                            raise ValueError("请选择本机的字体 ZIP 文件。")
+                        archive = str(archive_path)
+                    elif find_archive() is None:
+                        raise ValueError("未找到字体素材包 ZIP，请通过命令行或 VIDEOCUT_FONT_ARCHIVE 指定。")
+                    self.json(import_font_archive(archive, force=bool(data.get("force"))))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/(correct|draft)", path):
                     if length > 1024:
                         raise ValueError("请求过大。")
@@ -332,6 +352,15 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     font = normalize_font_name(data.get('font', ''))
                     preset = data.get('preset') or None
                     local_review = data.get('local_review', False)
+                    hide_fillers = data.get('hide_fillers', False)
+                    line_mode = data.get('line_mode', 'double')
+                    hidden_filler_ids = data.get('hidden_filler_ids', [])
+                    visible_filler_ids = data.get('visible_filler_ids', [])
+                    if (type(hide_fillers) is not bool or line_mode not in ('double', 'single') or
+                            not isinstance(hidden_filler_ids, list) or
+                            not isinstance(visible_filler_ids, list) or
+                            any(type(item) is not int for item in (*hidden_filler_ids, *visible_filler_ids))):
+                        raise ValueError('字幕隐藏语气词或行模式设置无效。')
                     audio_mode = data.get('audio_mode')
                     if audio_mode not in (None, 'normalize', 'denoise', 'original'):
                         raise ValueError('无效的音频处理模式。')
@@ -441,8 +470,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               music_track=music_track, music_volume=music_volume,
                                               allow_empty_subtitles=allow_empty,
                                               candidates=tuple(candidates), decisions=tuple(decisions),
-                                              base_task=base_task)
-                    extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}"
+                                              base_task=base_task, hide_fillers=hide_fillers, line_mode=line_mode,
+                                              hidden_filler_ids=tuple(hidden_filler_ids), visible_filler_ids=tuple(visible_filler_ids))
+                    extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}:{hide_fillers}:{line_mode}:{hidden_filler_ids}:{visible_filler_ids}"
                     req_suffix = (f":{uuid.uuid4().hex}" if reburn_task
                                   else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}:{sorted(custom.items())}")
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)

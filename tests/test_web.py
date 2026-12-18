@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import threading
 import time
+import zipfile
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPCookieProcessor, Request, urlopen
 
@@ -73,6 +74,48 @@ def test_jobs_reject_truthy_string_for_trim_switch(service):
     assert error.value.code == 400
 
 
+def test_job_options_carry_hide_fillers_and_single_line(service):
+    server, url, client = service
+    captured = {}
+    server.manager.runner = lambda options, **kwargs: captured.update(options=options) or {}
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(client.open(Request(url + "/api/jobs", data=json.dumps({
+        "import_id": imported["import_id"], "hide_fillers": True,
+        "line_mode": "single", "hidden_filler_ids": [2],
+    }).encode())).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    assert captured["options"].hide_fillers is True
+    assert captured["options"].line_mode == "single"
+    assert captured["options"].hidden_filler_ids == (2,)
+
+
+def test_font_library_api_import_and_face_serving(service, tmp_path, monkeypatch):
+    server, url, client = service
+    from videocut import fonts
+    library = tmp_path / "字体素材库"
+    monkeypatch.setenv("VIDEOCUT_FONT_LIBRARY", str(library))
+    archive = tmp_path / "fonts.zip"
+    source = fonts.application_root() / "videocut" / "presets" / "fonts" / "SourceHanSansSC-Medium.otf"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(source, "商用字体素材包2026/01_黑体/思源黑体SC/SourceHanSansSC-Medium.otf")
+    response = client.open(Request(url + "/api/fonts/import", data=json.dumps(
+        {"path": str(archive)}).encode(), headers={"Content-Type": "application/json"}))
+    imported = json.loads(response.read())
+    assert imported["family_count"] == 1
+    listed = json.loads(client.open(url + "/api/fonts").read())
+    entry = listed["families"][0]
+    assert entry["family"] == "Source Han Sans SC"
+    face = entry["faces"][0]
+    face_url = url + "/api/fonts/face/" + entry["id"] + "/" + face["face_id"]
+    with client.open(face_url) as served:
+        assert served.read() == source.read_bytes()
+
+
 def test_result_supports_video_seeking_and_subtitle_download(service):
     server, url, client = service
     def runner(options, **kwargs):
@@ -87,9 +130,22 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
         text_review.write_text('{"ok":true,"counts":{}}', encoding="utf-8")
         fit_report = directory / "fit_report.json"
         fit_report.write_text('{"mode":"crop","subject_kept":true}', encoding="utf-8")
+        extras = {
+            "transcript": '{"full_text":"raw"}',
+            "mapped_transcript": '{"full_text":"mapped"}',
+            "display_transcript": '{"full_text":"display"}',
+            "display_edits": '{"hidden_fillers":[],"audio_changed":false}',
+            "term_suggestions": "[]",
+            "content_candidates": '{"highlights":[]}',
+            "speech_protections": '{"intervals":[]}',
+            "speaker_report": '{"speakers":[]}',
+        }
+        for key, payload in extras.items():
+            (directory / (key + ".json")).write_text(payload, encoding="utf-8")
         return {"video": str(video), "srt": str(srt), "task_dir": str(directory),
                 "subtitles": str(subtitles), "text_review": str(text_review),
-                "fit_report": str(fit_report), "effect_report": None}
+                "fit_report": str(fit_report), "effect_report": None,
+                **{key: str(directory / (key + ".json")) for key in extras}}
     server.manager.runner = runner
     imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
                                              headers={"X-Filename": "source.mp4"})).read())
@@ -115,6 +171,10 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
         assert json.loads(response.read())["ok"] is True
     with client.open(base + "/fit_report") as response:
         assert json.loads(response.read())["mode"] == "crop"
+    for key in ("transcript", "mapped_transcript", "display_transcript", "display_edits",
+                "term_suggestions", "content_candidates", "speech_protections", "speaker_report"):
+        with client.open(base + "/" + key) as response:
+            assert response.status == 200 and response.read()
     with pytest.raises(HTTPError) as unavailable:
         client.open(base + "/effect_report")
     assert unavailable.value.code == 404

@@ -2032,3 +2032,9 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 #sub { white-space: pre; overflow-wrap: normal; paint-order: stroke fill; }
 #sub em, #type-sample em, #looks em { font-weight: inherit; paint-order: stroke fill; }
 #looks .preset { display: inline-block; font-size: 11px; white-space: normal; }
+
+.grammar-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
+.grammar-info{min-width:0;line-height:1.55}
+.grammar-info small{display:block;color:var(--muted)}
+.grammar-actions{display:flex;flex-shrink:0;gap:6px}
+.grammar-actions button{padding:8px 12px;font-size:13px}
