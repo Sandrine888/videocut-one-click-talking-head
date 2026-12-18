@@ -143,3 +143,24 @@ def test_packaged_model_loads_under_unicode_path(tmp_path, monkeypatch):
     src, _, _ = source(tmp_path)
     frames, status = framing.detect(src, 320, 180)
     assert status == "no_face" and len(frames) == 12
+
+
+@ffmpeg
+def test_loudness_measures_synthesized_tracks(tmp_path):
+    from videocut.studio import TRACK_IDS, score
+    for track in TRACK_IDS:
+        path = tmp_path / f"{track}.wav"
+        score(path, track, seconds=8)
+        value = quality.loudness(path)
+        assert value is not None and -40 < value < -15  # 06a：不再是 -39 LUFS 以下的静音级
+
+
+@ffmpeg
+def test_loudness_tolerates_missing_or_silent(tmp_path):
+    assert quality.loudness(tmp_path / "nope.wav") is None
+    silent = tmp_path / "silence.wav"
+    import wave
+    with wave.open(str(silent), "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", ""))
+        f.writeframes(bytes(32000 * 2))
+    assert quality.loudness(silent) is None

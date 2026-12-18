@@ -1,4 +1,4 @@
-"""B-owned noninteractive workflow; UI and CLI use this exact function."""
+﻿"""B-owned noninteractive workflow; UI and CLI use this exact function."""
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -262,8 +262,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 or not options.base_task.isalnum()):
             raise ValueError("关联的原任务标识无效。")
         if options.music_track is not None:
-            from .studio import TRACKS
-            if options.music_track not in TRACKS:
+            from .studio import TRACK_IDS
+            if options.music_track not in TRACK_IDS:
                 raise ValueError(f"配乐曲目不存在：{options.music_track}")
         if options.music_volume is not None:
             if type(options.music_volume) not in (int, float) or not 0 <= options.music_volume <= 1:
