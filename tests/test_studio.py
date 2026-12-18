@@ -131,3 +131,114 @@ def test_unwrappable_short_cue_stays_separate(monkeypatch):
             c.SubtitleCue(2,2,3,"末尾。",["末尾。"],3)]
     monkeypatch.setattr(c,"wrap_text",lambda *a:None)
     assert len(c._merge_short_cues(cues,policy)) == 2
+
+
+# ---------------------------------------------------------------- 06a/06b 配乐
+def test_track_catalog_has_three_source_declared_tracks():
+    from videocut.studio import TRACKS, TRACK_IDS
+    assert list(TRACK_IDS) == ["bright", "calm", "restrained"]
+    assert len(TRACKS) == 3
+    for track in TRACKS:
+        assert {"id", "label", "note", "rms_db", "chords", "pattern"} <= track.keys()
+        assert -40 <= track["rms_db"] <= -18
+    # 06b 交付要求：首批轻快/舒缓/克制各一首，来源/可分发方式须声明
+    assert [t["label"] for t in TRACKS] == ["轻快", "舒缓", "克制"]
+    import videocut.studio as studio
+    assert "无任何第三方素材" in studio.score.__doc__
+
+
+def test_score_is_seamless_and_normalized(tmp_path):
+    import wave
+    import numpy as np
+    from videocut.studio import score
+    path = tmp_path / "loop.wav"
+    score(path, "calm", seconds=8)
+    with wave.open(str(path)) as wav:
+        assert wav.getnchannels() == 1 and wav.getframerate() == 48000
+        data = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(float)
+    rms = float(np.sqrt((data ** 2).mean())) / 32768
+    assert 0.02 < rms < 0.2  # ≈-33..-14 dBFS，旧版 *1150 峰值方案只有 ~-39 LUFS
+    jump = abs(data[0] - data[-1]) / (np.abs(data).max() + 1e-9)
+    assert jump < 0.02  # 首尾样本连续，循环处无爆音
+
+
+def test_score_rejects_unknown_track():
+    from videocut.studio import score
+    with pytest.raises(ValueError, match="未知曲目"):
+        score("x.wav", "nope")
+
+
+def test_music_settings_normalizes_bool_and_dict():
+    from videocut.studio import music_settings
+    assert music_settings(False) == dict(enabled=False, track="bright",
+                                         volume=0.0, gain_db=None)
+    on = music_settings(True)
+    assert on["enabled"] and on["gain_db"] == 0.0
+    half = music_settings(dict(track="calm", volume=0.5))
+    assert half["track"] == "calm" and abs(half["gain_db"] + 6.02) < 0.01
+    assert music_settings(dict(volume=0))["enabled"] is False  # 0=关闭
+    assert music_settings(dict(enabled=False, volume=1))["enabled"] is False
+    for bad in ("loud", 3, dict(track="x"), dict(volume=True), dict(volume=2)):
+        with pytest.raises(ValueError):
+            music_settings(bad)
+
+
+def test_music_graph_is_shared_and_ordered():
+    from videocut.studio import music_graph, music_settings
+    graph = music_graph(10, ["afftdn=nr=6", "loudnorm=I=-16"], music_settings(dict(volume=0.5)))
+    voice, bg, tail = graph.split(";")
+    assert voice.startswith("[0:a]afftdn=nr=6,loudnorm=I=-16")  # 人声降噪/响度先于混音
+    assert "normalize=0" in tail and "alimiter" in tail
+    assert f"volume={music_settings(dict(volume=0.5))['gain_db']:.2f}dB" in bg
+    assert "afade=t=in" in bg and "afade=t=out" in bg
+    silent = music_graph(2, [], music_settings(True), voice_label="0:a:0")
+    assert silent.startswith("[0:a:0]anull")
+
+
+# ---------------------------------------------------------------- 16 卡片
+def test_cards_meta_reports_offset_and_card_times(tmp_path):
+    from videocut.render import effects as fx
+    from videocut.studio import cards
+    segs = [dict(index=1, start=0.0, end=5.0, text="第一段内容。"),
+            dict(index=2, start=5.0, end=10.0, text="第二段内容。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "base.ass")
+    cards(asset, "0:00 开场\n0:06 要点", 10.0, tmp_path, shift_ms=1200)
+    meta = json.loads((tmp_path / "cards_meta.json").read_text(encoding="utf-8"))
+    assert meta["offset_ms"] == 1200 and len(meta["cards"]) == 2
+    assert meta["cards"][0] == dict(label="开场", start_ms=0, end_ms=1200)
+    assert meta["cards"][1]["start_ms"] == 7200  # 6s 章节 + 片头 1.2s 偏移
+    for card in meta["cards"]:
+        assert card["end_ms"] - card["start_ms"] <= 1200  # ~1.2s 片头卡保持
+
+
+def test_summary_cards_are_static_one_line_and_editable(tmp_path):
+    import pysubs2
+    from videocut.render import effects as fx
+    from videocut.studio import summary_cards
+    segs = [dict(index=1, start=0.0, end=5.0, text="第一段内容。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "base.ass")
+    result = summary_cards(asset, [
+        dict(text="核心结论一句话", start=4.9, duration_ms=1500),
+        dict(text="用户关闭的卡", start=6.0, enabled=False),
+    ], tmp_path, shift_ms=1200)
+    subs = pysubs2.load(str(result["ass"]), encoding="utf-8")
+    events = [e for e in subs if e.style == "Summary"]
+    assert len(events) == 1  # enabled=False 不渲染
+    assert events[0].start == 6100 and events[0].end == 7600
+    assert "\\fad" not in events[0].text and "\\t(" not in events[0].text  # 静态
+    assert events[0].layer > max(e.layer for e in subs if e.style == "Default")  # 不露底
+    assert [m["status"] for m in result["meta"]] == ["placed", "disabled"]
+    assert (tmp_path / "summaries_meta.json").is_file()
+    with pytest.raises(ValueError, match="单行"):
+        summary_cards(asset, [dict(text="太" .join(["长"]) * 25 + "！" * 30, start=1)], tmp_path)
+
+
+def test_card_placement_conservative_fallback():
+    from videocut.framing import card_placement
+    assert card_placement([], 1080, 1920, 300, 80)["status"] == "fallback"
+    assert card_placement(None, 1080, 1920, 300, 80, preferred="left")["position"] == "left"
+    faces = [[(0.0, 0.0, 1.0, 0.95)]]  # 全遮脸：必须报位置不足而不是硬放
+    assert card_placement(faces, 1080, 1920, 900, 300)["status"] == "insufficient"
+    faces = [[(0.35, 0.10, 0.65, 0.40)]]
+    slot = card_placement(faces, 1080, 1920, 300, 80)
+    assert slot["status"] == "placed" and slot["y"] > 0.40 * 1920
