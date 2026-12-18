@@ -15,7 +15,7 @@ import webbrowser
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
 from .pipeline import GenerateOptions, load_adapters, write_json
-from .subtitle_style import list_presets, normalize_font_name
+from .subtitle_style import PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -103,7 +103,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                      for name in ("mint", "white", "gold"))
                         for item in items:
                             item.update(id=item["name"], template=load_template(preset=item["name"]))
-                    self.json({"presets": items})
+                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts()})
+                    else:
+                        self.json({"presets": items})
                 elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
                     font_path = Path(__file__).resolve().parent / "presets" / "fonts" / match[1]
                     if not font_path.is_file():
@@ -321,6 +323,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
                     hotword = data.get('hotword', '')
+                    custom = validate_style(data.get("subtitle_style"))
                     scale = data.get("subtitle_scale", 100)
                     bottom = data.get("subtitle_bottom")
                     if type(scale) is not int or not 75 <= scale <= 125 or (
@@ -392,12 +395,12 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     allow_empty = data.get("allow_empty_subtitles", False)
                     if type(allow_empty) is not bool:
                         raise ValueError("允许空字幕必须是开启或关闭。")
-                    from .studio import TRACKS
+                    from .studio import TRACK_IDS
                     music_track = data.get("music_track")
                     music_volume = data.get("music_volume")
                     if (music_track is not None or music_volume is not None) and not music:
                         raise ValueError("未开启配乐时不能设置曲目或音量。")
-                    if music_track is not None and music_track not in TRACKS:
+                    if music_track is not None and music_track not in (*TRACK_IDS, "deep"):
                         raise ValueError("配乐曲目不存在。")
                     if music_volume is not None and (
                             type(music_volume) not in (int, float) or not 0 <= music_volume <= 1):
@@ -429,7 +432,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
-                                              subtitle_scale=scale, subtitle_bottom=bottom,
+                                              subtitle_style=custom, subtitle_scale=scale, subtitle_bottom=bottom,
                                               preset=preset, local_review=local_review,
                                               manual_cuts=tuple(manual_cuts), speed=speed,
                                               speed_ranges=tuple(speed_ranges),
@@ -441,7 +444,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               base_task=base_task)
                     extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}"
                     req_suffix = (f":{uuid.uuid4().hex}" if reburn_task
-                                  else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}")
+                                  else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}:{sorted(custom.items())}")
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")

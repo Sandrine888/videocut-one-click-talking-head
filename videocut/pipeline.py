@@ -98,6 +98,7 @@ class GenerateOptions:
     candidates: tuple = ()
     decisions: tuple = ()
     base_task: Optional[str] = None
+    subtitle_style: Optional[dict] = None
 
 
 @dataclass
@@ -262,8 +263,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 or not options.base_task.isalnum()):
             raise ValueError("关联的原任务标识无效。")
         if options.music_track is not None:
-            from .studio import TRACKS
-            if options.music_track not in TRACKS:
+            from .studio import TRACK_IDS
+            if options.music_track not in (*TRACK_IDS, "deep"):
                 raise ValueError(f"配乐曲目不存在：{options.music_track}")
         if options.music_volume is not None:
             if type(options.music_volume) not in (int, float) or not 0 <= options.music_volume <= 1:
@@ -306,6 +307,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if "preset" in raw_template and raw_template["preset"] in (None, ""):
             raw_template = {k: v for k, v in raw_template.items() if k != "preset"}
         preset_arg = options.preset if options.preset else None
+        if options.subtitle_style is not None:
+            raw_template = {**raw_template, "subtitle_style": options.subtitle_style}
         template = load_template(raw_template, preset=preset_arg)
         if font:
             # A owns typography; apply the user's choice to both platform slots
@@ -314,6 +317,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             template["font_other"] = font
         if type(options.subtitle_scale) is not int or not 75 <= options.subtitle_scale <= 125:
             raise ValueError("字幕大小应在 75% 至 125% 之间。")
+        template["subtitle_scale"] = options.subtitle_scale
         for profile in ("portrait", "landscape"):
             template[profile]["font_short_edge_ratio"] *= options.subtitle_scale / 100
         if options.subtitle_bottom is not None:
@@ -659,6 +663,13 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
         rendered = render_video(effective_video, asset, final_path, **audio_options)
         processing = rendered if isinstance(rendered, dict) else {}
+        if layout_report:
+            layout = json.loads(Path(layout_report).read_text(encoding="utf-8"))
+            if warning := layout.get("preview", {}).get("font_warning"):
+                warnings.append(warning)
+        if processing.get("missing_glyphs"):
+            warnings.append("字幕有缺字，请核对导出画面。实际加载字体：" +
+                            "、".join(processing["render_fonts"]))
         processing["source_plan"] = source_plan
         processing["faces"] = faces
         processing["punctuation"] = punctuation_report

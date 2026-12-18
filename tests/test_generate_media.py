@@ -196,3 +196,68 @@ def test_speed_and_crossfade_render_matches_the_planned_duration(real_video, tmp
     assert abs(crossed["expected_duration"] - 1.8) <= 0.01
     assert abs(crossed["output_media"]["duration"] - 1.8) <= 0.1
     run_process([tool("ffmpeg"), "-v", "error", "-i", crossed["video"], "-f", "null", "-"])
+
+# ------------------------------------------------ 06a/06b 配乐端到端（可闻/可关/可换）
+@pytest.fixture
+def talk_video(tmp_path):
+    path = tmp_path / "talk.mp4"
+    run_process([tool("ffmpeg"), "-hide_banner", "-y",
+                 "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=6",
+                 "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=6",
+                 "-c:v", "libx264", "-c:a", "aac", path])
+    return path
+
+
+SRT_TWO = "1\n00:00:01,000 --> 00:00:03,000\n你好世界\n\n2\n00:00:3,500 --> 00:00:05,000\n第二条\n"
+
+
+def _render(talk_video, tmp_path, name, music):
+    srt = tmp_path / (name + ".srt")
+    srt.write_text(SRT_TWO, encoding="utf-8")
+    from videocut.media import render_video
+    result = render_video(talk_video, srt, tmp_path / (name + ".mp4"),
+                          audio_mode="original", music=music)
+    return tmp_path / (name + ".mp4"), result
+
+
+
+
+def test_music_on_off_switch_audible_and_duration(tmp_path, talk_video):
+    from videocut.quality import loudness
+    off_path, off = _render(talk_video, tmp_path, "off", False)
+    on_path, on = _render(talk_video, tmp_path, "on", True)
+    alt_path, alt = _render(talk_video, tmp_path, "alt",
+                            dict(track="restrained", volume=0.5))
+    assert off.get("audio", {}).get("music") is None  # 关闭不落混音设置
+    assert on["audio"]["music"] == dict(enabled=True, track="bright",
+                                        volume=1.0, gain_db=0.0)
+    assert alt["audio"]["music"]["track"] == "restrained"
+    base, mixed, quieter = (loudness(p) for p in (off_path, on_path, alt_path))
+    assert base is not None and mixed is not None
+    assert mixed - base > 0.3          # 开配乐后总响度上升 = 确实混进去了
+    assert 0.3 < mixed - quieter < 5.0  # 半音量换曲 → 电平可闻变化
+    for path in (off_path, on_path, alt_path):
+        assert abs(inspect_media(path)["duration"]
+                   - inspect_media(talk_video)["duration"]) < 0.1
+
+
+def test_music_volume_zero_equals_off(tmp_path, talk_video):
+    from videocut.quality import loudness
+    zero_path, zero = _render(talk_video, tmp_path, "zero", dict(volume=0))
+    off_path, _ = _render(talk_video, tmp_path, "zeroff", False)
+    assert zero["audio"]["music"]["enabled"] is False
+    assert abs(loudness(zero_path) - loudness(off_path)) < 0.5
+
+
+def test_music_preview_reports_match_export(tmp_path, talk_video):
+    from videocut.studio import music_preview
+    from videocut.quality import loudness
+    result = music_preview(talk_video, tmp_path / "prev", dict(track="calm"),
+                           seconds=5, audio_mode="original")
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert report["owner"] == "D" and report["audible"] is True
+    assert report["voice_lufs"] - report["music_lufs"] < 20
+    assert abs(loudness(result["mix"]) - report["mix_lufs"]) < 1.0
+    off = music_preview(talk_video, tmp_path / "prev-off", False,
+                        seconds=5, audio_mode="original")
+    assert off["mix"] is None and off["report"] is None and off["voice"].is_file()

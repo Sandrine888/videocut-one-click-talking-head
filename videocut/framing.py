@@ -120,6 +120,42 @@ def dynamic_plan(video, plan, source, dest, mode, directory):
     return plan
 
 
+CARD_ANCHORS = {"top": (0.50, 0.16), "left": (0.24, 0.30), "right": (0.76, 0.30),
+                "left_low": (0.24, 0.55), "right_low": (0.76, 0.55)}
+CARD_SUBTITLE_BAND = 0.72  # 归一化：底部字幕/安全区，卡片不压字幕
+
+
+def card_placement(frames, width, height, card_w, card_h, *, preferred=None,
+                   faces=None):
+    """16 协作：给静态总结卡选一个不压人脸、不压字幕的锚点。
+
+    frames 为 detect() 的归一化时序盒（或 faces 直接传一组归一化盒）。
+    返回 {"status": placed|no_faces|fallback|insufficient, "position", "x", "y"}。
+    - 无检测数据（检测失败/关闭）→ status=fallback，回退 preferred 或顶部，绝不猜位；
+    - 候选位（top/left/right 及下半侧位）都被人脸或字幕区挡住 →
+      status=insufficient，由调用方提示「改位或关闭」。
+    """
+    if faces is None:
+        faces = [box for sample in (frames or []) for box in sample]
+    if not faces:
+        name = preferred if preferred in CARD_ANCHORS else "top"
+        x, y = CARD_ANCHORS[name]
+        return dict(status="fallback", position=name, x=int(x * width), y=int(y * height))
+    order = ([preferred] if preferred in CARD_ANCHORS else []) + \
+            [n for n in CARD_ANCHORS if n != preferred]
+    for name in order:
+        cx, cy = CARD_ANCHORS[name]
+        left, top = cx * width - card_w / 2, cy * height - card_h / 2
+        right, bottom = left + card_w, top + card_h
+        if left < 0 or top < 0 or right > width or bottom > height * CARD_SUBTITLE_BAND:
+            continue
+        if all(right < (fx0 - .04) * width or left > (fx2 + .04) * width or
+               bottom < (fy1 - .04) * height or top > (fy3 + .04) * height
+               for fx0, fy1, fx2, fy3 in faces):
+            return dict(status="placed", position=name, x=int(cx * width), y=int(cy * height))
+    return dict(status="insufficient", position=None, x=None, y=None)
+
+
 def avoid_faces(video, asset, info, directory):
     """Use the fitted video's coordinate system. Move both layers for the whole cue."""
     if asset.suffix.lower() != ".ass":

@@ -393,6 +393,7 @@ $("generate").onclick = () => {
     punctuation: $("punctuation").checked,
     speakers: $("speakers").checked,
     music: $("music").checked,
+    ...($("music").checked ? {music_track: $("music-track").value, music_volume: +$("music-volume").value / 100} : {}),
     chapters: $("chapters").value,
     preset: $("preset").value,
     font: $("font").value,
@@ -415,10 +416,12 @@ function reuse(job) {
     target_orientation: o.target_orientation,
     speakers: o.speakers || false,
     music: o.music || false,
+    ...(o.music ? {music_track: o.music_track || "bright", music_volume: o.music_volume ?? 1} : {}),
     chapters: o.chapters || "",
     audio_mode: o.audio_mode,
     punctuation: o.punctuation || false,
     preset: o.preset,
+    subtitle_style: o.subtitle_style || {},
     font: o.font || "",
     subtitle_scale: o.subtitle_scale || 100,
     subtitle_bottom: o.subtitle_bottom,
@@ -1001,34 +1004,112 @@ function fitBox(b) {
   b.style.height = "auto";
   b.style.height = b.scrollHeight + "px";
 }
-function setEditorOptions(o) {
-  $("edit-font").value = o.font || "";
-  select("looks", o.preset || "default");
-  $("size").value = o.subtitle_scale || 100;
-  $("pos").value =
-    o.subtitle_bottom ||
-    Math.round(
-      100 *
-        (state.presets.find((p) => p.id === (o.preset || "default"))?.template
-          .bottom_margin_ratio || 0.15),
-    );
-  checked("normalize", o.audio_mode !== "original");
-  checked("denoise", o.audio_mode === "denoise");
-  checked("bgm", o.music);
-  paint();
-}
-function editorOptions() {
+// Keep only explicit choices in drafts. Resolve the rest against the active template.
+const inks = { text_color: "正文", accent_color: "高亮", outline_color: "描边", box_color: "底板" };
+let choices = {};
+const currentTemplate = () => state.presets.find(p => p.id === pickValue("looks"))?.template;
+function readSubtitlePanel() {
   return {
     preset: pickValue("looks"),
     font: $("edit-font").value,
     subtitle_scale: +$("size").value,
     subtitle_bottom: +$("pos").value,
+    subtitle_style: { ...choices },
+  };
+}
+function writeSubtitlePanel(o) {
+  choices = { ...o.subtitle_style };
+  select("looks", o.preset || "default");
+  if (o.font && !Array.from($("edit-font").options).some(x => x.value === o.font))
+    $("edit-font").add(new Option(o.font, o.font));
+  $("edit-font").value = o.font || "";
+  $("size").value = o.subtitle_scale || 100;
+  $("pos").value = o.subtitle_bottom ?? Math.round(100 * (currentTemplate()?.bottom_margin_ratio ?? .15));
+  syncSubtitlePanel();
+}
+function resolvedTemplate() {
+  return { ...currentTemplate(), ...state.palettes[choices.palette], ...choices };
+}
+function syncSubtitlePanel() {
+  const t = resolvedTemplate();
+  $("palette").value = choices.palette || "";
+  $("weight").value = choices.font_weight || "";
+  $("sub-effects").value = choices.effects == null ? "" : choices.effects ? "on" : "off";
+  for (const key of Object.keys(inks)) {
+    $(key).value = $("hex-" + key).value = t[key];
+  }
+  $("opacity").value = Math.round(t.box_opacity * 100);
+  $("opacity-value").textContent = $("opacity").value + "%";
+  all("[data-reset]").forEach(b => b.disabled = !(b.dataset.reset in choices));
+}
+function changeChoice(key, value) {
+  if (value === "") delete choices[key];
+  else choices[key] = value;
+  syncSubtitlePanel();
+  changed(true);
+}
+function initSubtitlePanel(styles) {
+  state.palettes = styles.palettes;
+  state.fonts = styles.fonts;
+  for (const name of Object.keys(styles.palettes)) $("palette").add(new Option(name, name));
+  for (const [key, label] of Object.entries(inks)) {
+    const row = document.createElement("div");
+    row.className = "ink-row";
+    row.innerHTML = `<label for="${key}">${label}</label>
+      <input type="color" id="${key}">
+      <input type="text" id="hex-${key}" aria-label="${label} HEX" required
+        maxlength="7" pattern="#[0-9A-Fa-f]{6}" title="请输入 # 和六位十六进制颜色">
+      <button data-reset="${key}" aria-label="恢复${label}">恢复</button>`;
+    $("swatches").append(row);
+    const hex = $("hex-" + key);
+    $(key).oninput = e => changeChoice(key, e.target.value.toUpperCase());
+    hex.oninput = () => {
+      if (hex.validity.valid) changeChoice(key, hex.value.toUpperCase());
+    };
+    hex.onblur = () => {
+      if (!hex.validity.valid) {
+        notice("颜色格式应为 # 加六位十六进制数，已保留原色");
+        syncSubtitlePanel();
+      }
+    };
+  }
+  all("[data-reset]").forEach(b => b.onclick = () => changeChoice(b.dataset.reset, ""));
+  $("palette").onchange = e => {
+    for (const key of [...Object.keys(inks), "box_opacity"]) delete choices[key];
+    changeChoice("palette", e.target.value);
+  };
+  $("opacity").oninput = e => changeChoice("box_opacity", +e.target.value / 100);
+  $("weight").onchange = e => changeChoice("font_weight", +e.target.value || "");
+  $("sub-effects").onchange = e => changeChoice("effects", e.target.value === "" ? "" : e.target.value === "on");
+  $("reset-template").onclick = () => {
+    writeSubtitlePanel({ preset: pickValue("looks") });
+    changed(true);
+  };
+  $("reset-size").onclick = () => { $("size").value = 100; changed(true); };
+  $("reset-pos").onclick = () => {
+    $("pos").value = Math.round(currentTemplate().bottom_margin_ratio * 100);
+    changed(true);
+  };
+}
+function setEditorOptions(o) {
+  writeSubtitlePanel(o);
+  checked("normalize", o.audio_mode !== "original");
+  checked("denoise", o.audio_mode === "denoise");
+  checked("bgm", o.music);
+  $("edit-music-track").value = o.music_track === "deep" ? "restrained" : o.music_track || "bright";
+  $("edit-music-volume").value = (o.music_volume ?? 1) * 100;
+  paint();
+}
+function editorOptions() {
+  return {
+    ...readSubtitlePanel(),
     audio_mode: on("denoise")
       ? "denoise"
       : on("normalize")
         ? "normalize"
         : "original",
     music: on("bgm"),
+    ...(on("bgm") ? {music_track: $("edit-music-track").value, music_volume: +$("edit-music-volume").value / 100} : {}),
   };
 }
 function saveDraft() {
@@ -1091,32 +1172,73 @@ function changed(visual) {
   if (visual && !ed.clean && !ed.noClean) showSource(true);
   paint();
 }
+function drawType(node, t, font, px, unit, scale = 100) {
+  const han = font.startsWith("Source Han");
+  const ratio = han ? 1.448 : font === "Microsoft YaHei" ? 1.32 : 1;
+  const stroke = t.outline_ratio * px;
+  const padding = t.box_opacity ? Math.ceil(px * .2) : 0;
+  const length = node.id === "sub" ? "cqw" : "px";
+  Object.assign(node.style, {
+    fontFamily: han ? "Source Han Sans SC" : font,
+    fontWeight: t.font_weight,
+    fontSize: px / ratio * unit + length,
+    lineHeight: px * unit + length,
+    color: t.text_color,
+    backgroundColor: t.box_color + Math.round(255 * t.box_opacity).toString(16).padStart(2, "0"),
+    padding: padding * unit + length,
+    webkitTextStroke: stroke ? 2 * stroke * unit + length + " " + t.outline_color + "C9" : "0 transparent",
+    textShadow: t.box_opacity || !t.shadow_opacity ? "none" :
+      "0 " + px * .05 * unit + length + " " + px * .1 * unit + length + " " +
+      t.shadow_color + Math.round(t.shadow_opacity * 255).toString(16).padStart(2, "0"),
+  });
+  if (node.id === "sub") node.style.transform = "translateX(-50%) scaleX(" + scale / 100 + ")";
+}
+function sample(node, t, font) {
+  node.innerHTML = "实践队走访了 <em>12</em> 个社区";
+  node.querySelector("em").style.color = t.accent_color;
+  drawType(node, t, font, node.classList.contains("preset") ? 13 : 17, 1);
+}
 function paint() {
-  const ed = state.editor,
-    style = editorOptions(),
-    sub = $("sub");
+  const ed = state.editor, style = readSubtitlePanel(), sub = $("sub");
   $("sz").textContent = style.subtitle_scale + "%";
   $("ps").textContent = style.subtitle_bottom + "%";
   sub.textContent = ed.boxes[ed.index]?.value || "";
-  const template = state.presets.find((p) => p.id === style.preset)?.template;
-  if (!template) return;
-  const profile = ed.width >= ed.height ? "landscape" : "portrait";
-  sub.style.fontSize =
-    ((Math.min(1, ed.height / ed.width) *
-      template[profile].font_short_edge_ratio) /
-      ((style.font || template.font_windows).startsWith("Source Han")
-        ? 1.448
-        : 1)) *
-      style.subtitle_scale +
-    "cqw";
-  sub.style.bottom = style.subtitle_bottom + "%";
-  sub.style.color = template.text_color;
-  sub.style.fontFamily = (style.font || template.font_windows).replace(
-    "Source Han Sans SC Medium",
-    "Source Han Sans SC",
-  );
-  sub.style.fontWeight = template.font_weight || 500;
-  sub.style.backgroundColor = "rgba(0,0,0," + (template.box_opacity || 0) + ")";
+  if (!currentTemplate()) return;
+  const template = resolvedTemplate();
+  const profile = template[ed.width >= ed.height ? "landscape" : "portrait"];
+  const han = ["Source Han Sans SC Medium", "Source Han Sans SC"];
+  const requested = style.font || template.font_windows;
+  const preferred = han[Number(template.font_weight === 700)];
+  const alias = { 宋体: "SimSun", 幼圆: "YouYuan", 黑体: "SimHei" };
+  const wanted = han.includes(requested) ? preferred : alias[requested] || requested;
+  const font = state.fonts.includes(wanted) ? wanted :
+    state.fonts.includes(preferred) ? preferred : state.fonts[0];
+  if (han.includes(font)) template.font_weight = font === han[1] ? 700 : 500;
+  $("font-note").dataset.warning = String(font !== wanted);
+  $("font-note").textContent = !font ? "没有可用字体，请恢复内置字体" :
+    (font !== wanted ? "缺少 " + wanted + "，已替换为 " : "使用 ") + font + " · " + template.font_weight;
+  if (!font) return;
+  const sampleNode = $("type-sample");
+  const signature = JSON.stringify(style);
+  if (sampleNode.dataset.signature !== signature) {
+    sample(sampleNode, template, font);
+    sampleNode.dataset.signature = signature;
+  }
+  // Match Python round() for exact half pixels.
+  const raw = Math.min(ed.width, ed.height) * (profile.font_short_edge_ratio * (style.subtitle_scale / 100));
+  const px = raw % 2 === .5 ? Math.floor(raw) : Math.round(raw);
+  const pad = Math.ceil(px * .2), outline = px * template.outline_ratio;
+  const margin = Math.ceil(ed.width * (profile.side_margin_ratio ?? template.side_margin_ratio));
+  const usable = ed.width - 2 * (margin + pad + Math.ceil(outline));
+  let scale = template.scale_x;
+  if (!han.includes(font) || style.subtitle_scale > 100)
+    scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
+  drawType(sub, template, font, px, 100 / ed.width, scale);
+  const bottom = Math.ceil(ed.height * style.subtitle_bottom / 100) +
+    (template.box_opacity ? 0 : pad) + Math.ceil(outline + (template.box_opacity ? 0 : px * .1));
+  sub.style.bottom = 100 * bottom / ed.height + "%";
+  sub.style.maxWidth = "none";
+  sub.style.visibility = sub.textContent ? "visible" : "hidden";
   const word = ed.highlights?.[ed.cues[ed.index]?.index];
   const ix = word ? sub.textContent.indexOf(word) : -1;
   if (ix >= 0 && !ed.retimed) {
@@ -1126,18 +1248,13 @@ function paint() {
     mark.style.color = template.accent_color;
     sub.replaceChildren(text.slice(0, ix), mark, text.slice(ix + word.length));
   }
-  sub.style.maxWidth =
-    100 -
-    2 *
-      (template[profile].side_margin_ratio || template.side_margin_ratio) *
-      100 +
-    "%";
 }
 $("pos").oninput = $("size").oninput = () => changed(true);
 $("looks").onclick = (e) => {
   const b = e.target.closest("button");
   if (b) {
     select("looks", b.value);
+    syncSubtitlePanel();
     changed(true);
     const label = b.querySelector("small")?.textContent || b.value;
     notice("已切换字幕模板：" + label);
@@ -1406,6 +1523,7 @@ async function boot() {
     ]);
     state.features = f;
     state.presets = styles.presets;
+    initSubtitlePanel(styles);
     if (f.installer) {
       $("update-status").hidden = false;
       $("update-status").textContent =
@@ -1425,11 +1543,10 @@ async function boot() {
       b.value = p.id;
       b.title = p.label;
       b.innerHTML =
-        '<span class="preset">这是一段<em>口播</em></span><small>' +
+        '<span class="preset"></span><small>' +
         esc(p.label || p.name) +
         "</small>";
-      b.firstChild.style.color = p.template.text_color;
-      b.querySelector("em").style.color = p.template.accent_color;
+      sample(b.firstChild, p.template, p.template.font_windows);
       looks.append(b);
     }
     state.ready = health.ready;
@@ -1458,9 +1575,9 @@ async function enterRefinement() {
 $("suggest").addEventListener("close", () => $("review-audio").pause());
 $("edit-font").onchange = () => {
   changed(true);
-  const label = $("edit-font").selectedOptions[0]?.textContent || "跟随预设";
-  notice("已切换字幕字体：" + label);
+  notice($("font-note").textContent);
 };
+$("edit-music-track").onchange = $("edit-music-volume").oninput = () => changed(false);
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
   if (!action) return;
