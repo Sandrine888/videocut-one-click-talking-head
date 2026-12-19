@@ -34,6 +34,7 @@ assert.ok(Number.isNaN(CueTime.parseInput("")));
 assert.ok(Number.isNaN(CueTime.parseInput("abc")));
 assert.ok(Number.isNaN(CueTime.parseInput("00:61.0")));
 
+assert.equal(CueTime.MAX_MANUAL_DELTA, 10);
 const base = {
   oldStart: 1,
   oldEnd: 4,
@@ -44,8 +45,28 @@ const base = {
   nextStart: 8,
 };
 assert.equal(CueTime.validateChange(base).ok, true);
-assert.equal(CueTime.validateChange({ ...base, newStart: 2.01 }).ok, false);
-assert.equal(CueTime.validateChange({ ...base, newEnd: 5.01 }).ok, false);
+assert.equal(CueTime.validateChange({ ...base, newStart: 2.01 }).ok, true);
+assert.equal(CueTime.validateChange({ ...base, newEnd: 5.01 }).ok, true);
+assert.equal(CueTime.validateChange({ ...base, newStart: 11.01 }).ok, false);
+assert.equal(
+  CueTime.validateChange({ ...base, newEnd: 14.01, duration: 20, nextStart: 20 }).ok,
+  false,
+);
+assert.equal(
+  CueTime.validateChange({
+    ...base,
+    newStart: 10.99,
+    newEnd: 13.99,
+    duration: 20,
+    nextStart: 20,
+  }).ok,
+  true,
+);
+assert.equal(
+  CueTime.validateChange({ ...base, newStart: 11, newEnd: 14, duration: 20, nextStart: 20 })
+    .ok,
+  true,
+);
 assert.equal(CueTime.validateChange({ ...base, newStart: 1.5, prevEnd: 2 }).ok, false);
 assert.equal(CueTime.validateChange({ ...base, newEnd: 4.1, nextStart: 4 }).ok, false);
 const short = {
@@ -58,7 +79,6 @@ const short = {
   nextStart: 8,
 };
 assert.equal(CueTime.validateChange(short).ok, false);
-assert.equal(CueTime.validateChange({ ...base, newEnd: 10.1 }).ok, false);
 
 const split = CueTime.splitAtCursor("欢迎使用拾言剪辑", 4);
 assert.equal(split.before, "欢迎使用");
