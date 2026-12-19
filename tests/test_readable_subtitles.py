@@ -51,7 +51,8 @@ def test_transcript_json_to_readable_srt(tmp_path):
     for block in _srt_text(out).strip().split("\n\n"):
         lines = block.splitlines()
         assert len(lines[2:]) <= 2
-        assert all(len(line) <= 16 for line in lines[2:])
+        assert all(len(line.replace(" ", "")) <= 16 for line in lines[2:])
+        assert sum(len(line.replace(" ", "")) for line in lines[2:]) <= 30
 
 
 def test_legacy_generate_srt_uses_semantic_reader_by_default(tmp_path):
@@ -87,7 +88,42 @@ def test_landscape_uses_landscape_line_budget(tmp_path):
     for block in _srt_text(out).strip().split("\n\n"):
         lines = block.splitlines()[2:]
         assert len(lines) <= 2
-        assert all(len(line) <= 22 for line in lines)
+        assert all(len(line.replace(" ", "")) <= 24 for line in lines)
+        assert sum(len(line.replace(" ", "")) for line in lines) <= 45
+
+
+def test_english_lines_use_35_to_45_character_budget(tmp_path):
+    text = (
+        "This is a long English subtitle test that should wrap into lines with "
+        "about thirty five to forty five characters and no more than two lines per cue."
+    )
+    source = make_transcript(text, cps=8.0)
+    out = tmp_path / "english.srt"
+    result = render_readable_srt(source, out, width=1280, height=720)
+
+    assert result["validation"]["ok"] is True
+    lengths = []
+    for block in _srt_text(out).strip().split("\n\n"):
+        lines = block.splitlines()[2:]
+        assert len(lines) <= 2
+        assert all(len(line.replace(" ", "")) <= 45 for line in lines)
+        visible = [len(line.replace(" ", "")) for line in lines]
+        assert sum(visible) <= 90
+        lengths.extend(visible)
+    assert max(lengths) >= 35
+
+
+def test_ai_policy_reads_the_new_chinese_and_english_limits():
+    from videocut.subtitle_segmentation import SubtitlePolicy
+
+    portrait = SubtitlePolicy.from_template("portrait")
+    landscape = SubtitlePolicy.from_template("landscape")
+    assert (portrait.max_chars, portrait.min_chars, portrait.max_cue_chars) == (16, 12, 30)
+    assert (landscape.max_chars, landscape.min_chars, landscape.max_cue_chars) == (24, 18, 45)
+    assert (portrait.english_max_chars, portrait.english_min_chars,
+            portrait.max_english_cue_chars) == (45, 35, 90)
+    assert (landscape.english_max_chars, landscape.english_min_chars,
+            landscape.max_english_cue_chars) == (45, 35, 90)
 
 
 def test_invalid_transcript_is_rejected():

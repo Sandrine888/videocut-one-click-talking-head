@@ -3093,9 +3093,6 @@ $("reburn").onclick = async () => {
     ...ed.cues[i],
     text: box.value.replace(/\r\n?/g, "\n"),
   }));
-  const bad = edited.find((c) => c.text.split("\n").length > 2);
-  if (bad)
-    return errorText(Error("第 " + (bad.index || "?") + " 条字幕最多两行；空字幕可保留，重新生成时不会被烧录。"));
   const cuts = mergedClipCuts(ed);
   if (cuts.length && ed.duration - cuts.reduce((sum, c) => sum + c.end - c.start, 0) < .2)
     return notice("请至少保留 0.2 秒视频。");

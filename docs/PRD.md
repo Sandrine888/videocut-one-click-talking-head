@@ -86,8 +86,10 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 ```json
 {
   "orientation": "portrait",
-  "chars_per_line": {"portrait": [12, 16], "landscape": [16, 22]},
+  "chars_per_line": {"portrait": [12, 16], "landscape": [18, 24]},
+  "english_chars_per_line": [35, 45],
   "max_lines": 2,
+  "manual_text": false,
   "safe_area": {"left_pct": 8, "right_pct": 8, "bottom_pct": 15},
   "font": {"name": "Microsoft YaHei", "size_portrait": 48, "size_landscape": 36},
   "colors": {"primary": "&H00FFFFFF", "outline": "&H00000000", "highlight": "&H0000FFFF"},
@@ -100,6 +102,8 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 ```
 
 - `fade_in_ms` 合法区间 **80–150**，越界时钳制到区间内并在日志提示。
+- 上述中文/英文行数是 **AI 生成**限制；人工重烧时流水线写入 `manual_text=true`，D 不折行、
+  不检查 `max_lines`，人工文本按原样输出。
 
 **③ 章节切换点 chapters**（v1 自造样例）：
 

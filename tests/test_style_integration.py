@@ -37,12 +37,12 @@ def test_template_override_is_effective_and_does_not_mutate_default(workflow):
     report = json.loads(Path(first["layout_report"]).read_text(encoding="utf-8"))
     style = report["style"]
     assert style["text_color"] == "#ABCDEF" and style["max_chars"] == 20
-    assert style["target_min_chars"] == 16
+    assert style["target_min_chars"] == 18
     config = json.loads((Path(first["task_dir"]) / "effective_config.json").read_text(encoding="utf-8"))
     assert config["template"]["text_color"] == style["text_color"]
     second = pipeline.generate(workflow)
     default = json.loads(Path(second["layout_report"]).read_text(encoding="utf-8"))["style"]
-    assert default["text_color"] == "#FFF9EE" and default["max_chars"] == 22
+    assert default["text_color"] == "#FFF9EE" and default["max_chars"] == 24
 
 
 def test_layout_failure_keeps_diagnostics_and_blocks_export(workflow):
@@ -103,3 +103,18 @@ def test_interview_manual_label_overrides_cluster(workflow, monkeypatch):
     cue = json.loads(Path(result["layout_report"]).read_text("utf8"))["cues"][0]
     assert cue["layout"]["anchor"] == "right" and cue["layout"]["title"] == "小乔"
     assert "小乔" not in Path(result["srt"]).read_text("utf8")
+
+def test_manual_reburn_keeps_unlimited_text(workflow):
+    first = pipeline.generate(workflow)
+    long_text = "测" * 80 + "\n" + "A" * 120 + "\n第三行\n第四行"
+    options = pipeline.GenerateOptions(
+        workflow.video, workflow.output_dir,
+        reburn_task=first["task_id"],
+        edited_subtitles=({"index": 1, "start": 0.2, "end": 1.6, "text": long_text},),
+    )
+    result = pipeline.generate(options)
+    assert result["status"] == "completed"
+    layout = json.loads(Path(result["layout_report"]).read_text(encoding="utf-8"))
+    assert layout["ok"] and layout["failed_cues"] == 0
+    assert layout["cues"][0]["lines"] == long_text.splitlines()
+    assert json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))[0]["text"] == long_text

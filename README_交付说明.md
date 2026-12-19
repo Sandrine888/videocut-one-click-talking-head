@@ -7,6 +7,7 @@
 > 最新返修（2026-12-19）：见第 9 节和 `docs/C_第四轮返修_2026-12-19.md`。
 > 最新功能（2026-12-19）：参考文稿支持 Word/PDF/图片/常见文档；见第 10 节和 `docs/C_参考文稿对齐.md`。
 > 最新界面调整（2026-12-19）：字幕起止点可手动输入（单次 ≤10 秒），拆分按光标位置，支持自动贴合上下句；底部播放时长按 0.1 秒显示并显示总秒数；见第 11 节和 `docs/C_字幕时间手动调整.md`。
+> 最新字幕长度规则（2026-12-19）：AI 生成中文竖屏每行 12–16 字、横屏 18–24 字，最多 2 行，单条约 ≤30/≤45 字；英文每行 35–45 字符，最多 2 行；人工修改不限字数/行数，重烧按原样输出。见第 12 节。
 
 ## 1. 这次补了什么
 
@@ -15,7 +16,7 @@
 1. **旧 `cut` 入口也走可读断句**
    - `videocut/output/local.py` 的 `generate_srt` 默认调用 C；
    - `videocut/commands/cut_cmd.py` 把成片宽高传进去，竖屏/横屏分别按
-     12–16 / 16–22 字每行处理；
+     12–16 / 18–24 字每行处理；
    - 需要旧「满 15 字 / 3 秒」行为时显式传 `readable=False`。
 
 2. **只有 `transcript.json` 时的独立入口**
@@ -41,8 +42,9 @@
 | 术语 | 188 个规范词条 / 195 个匹配面，最长优先 |
 | 数字 | 数字+单位、百分比、日期、第 N 整体保护 |
 | 英文 | 缩写、型号、英文词组整体保护 |
-| 竖屏 | 每行 12–16 字，最多 2 行 |
-| 横屏 | 每行 16–22 字，最多 2 行 |
+| 竖屏 | 每行 12–16 字，最多 2 行，单条约 ≤30 字 |
+| 横屏 | 每行 18–24 字，最多 2 行，单条约 ≤45 字 |
+| 英文 | 每行 35–45 字符，最多 2 行 |
 | 阅读速度 | ≤9 字/秒 |
 | 同步 | 提前 50 ms、延后 100 ms，总预算 150 ms |
 
@@ -77,9 +79,9 @@ python -m pytest -q
 
 - `transcript.json` → 竖屏可读 SRT；
 - 术语、数字+单位、英文缩写不跨条；
-- 每条句末有标点、每行 ≤16 字、最多 2 行；
+- 每条句末有标点；中文竖屏每行 ≤16 字、横屏 ≤24 字，最多 2 行；英文每行 ≤45 字符；
 - 旧 `generate_srt` 默认 C，`readable=False` 可回退；
-- 横屏 22 字/行；
+- 横屏 24 字/行；
 - 非法 transcript 输入拒绝。
 
 ## 5. 运行环境（不随代码上传）
@@ -170,7 +172,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   `欢迎使用拾言剪辑。` / `这里是香蕉。`。即 `食盐→拾言` 被采用，
   `苹果/香蕉` 按人声保留，`今天测试` 不插入。
 - 自动测试：指定四个 C 验收文件 `75 passed`；`test_reference_text.py` `15 passed`；全量
-  `367 passed, 4 subtests passed`。
+  `375 passed, 4 subtests passed`。
 - 功能说明和差异字段：`docs/C_参考文稿对齐.md`；本地端到端证据在
   `D:\一键口播\口播视频与体验文件等\C验收_2026-12-19\参考文稿端到端\`。
   Word/PDF/扫描 PDF/图片参考文稿同音频端到端实测（`source_format=docx/pdf/pdf-ocr/image-ocr`）
@@ -189,6 +191,20 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   总时长后同时显示总秒数（如 `（总 267.0 秒）`）。
 - 新增 `videocut/webui/cue_time.js` 纯函数；`studio.js` 负责输入框同步和调用。
 - 新增 `tests/test_cue_time_js.py`（Node；无 Node 时跳过）和页面/资源静态检查。
-- 全量：`367 passed, 4 subtests passed`；新增 JS 辅助测试 `1 passed`。
+- 全量：`375 passed, 4 subtests passed`；新增 JS 辅助测试 `1 passed`。
 - 详细说明：`docs/C_字幕时间手动调整.md`。
+
+## 12. 2026-12-19 字幕长度规则
+
+- AI 生成的中文字幕：竖屏每行 12–16 字，横屏 18–24 字，最多 2 行；单条总字数
+  竖屏约 ≤30 字、横屏约 ≤45 字。英文每行 35–45 字符，最多 2 行（单条约 ≤90 字符）。
+- 人工在“字幕精修”中修改的字幕不再受字数/行数限制；A/C 的字数、行数检查只约束
+  AI 生成。人工结果在重烧时保留原文与分行，D 不再重新折行或按 2 行拦截；空字幕仍会
+  提示。
+- 实现位置：`template_defaults.json`、`subtitle_segmentation.py`、`subtitle_style.py`、
+  `output/styled.py`、`render/effects.py`、`team_adapters.py`、`pipeline.py`、
+  `webui/studio.js`。新增/更新的测试覆盖中文竖横屏、英文、单条总字数、人工长文本
+  重烧和人工长文本完整成片路径。
+- 全量：`375 passed, 4 subtests passed`。
+- 详细说明：`docs/C_可读字幕.md`。
 

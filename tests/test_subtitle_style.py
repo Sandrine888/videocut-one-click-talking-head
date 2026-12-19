@@ -16,7 +16,7 @@ class SubtitleStyleTests(unittest.TestCase):
         self.cue = SubtitleCue("7", 1234, 3001, "短句")
 
     def test_profiles_and_short_caption(self):
-        self.assertEqual((self.vertical.max_chars, self.horizontal.max_chars), (16, 22))
+        self.assertEqual((self.vertical.max_chars, self.horizontal.max_chars), (16, 24))
         self.assertEqual((self.vertical.margin_x, self.vertical.margin_y), (44, 192))
         self.assertEqual((self.horizontal.margin_x, self.horizontal.margin_y), (103, 108))
         self.assertEqual((self.vertical.fade_in_ms, self.horizontal.chapter_badge_ms), (120, 1200))
@@ -35,18 +35,26 @@ class SubtitleStyleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     normalize_font_name(bad)
 
-    def test_preserved_rows_use_the_portrait_width_without_hiding_real_overflow(self):
-        cue = SubtitleCue("7", 0, 1200, "比如说嗯，现在最火的 AI 大模型，")
+    def test_manual_text_has_no_character_or_line_limit(self):
+        text = "测" * 80 + "\n" + "A" * 120 + "\n第三行\n第四行"
+        cue = SubtitleCue("7", 0, 1200, text)
+        ass, checks = build_ass([cue], self.vertical, manual_text=True)
+        self.assertTrue(checks[0]["ok"], checks[0]["issues"])
+        self.assertEqual(checks[0]["lines"], text.split("\n"))
+        self.assertIn("测" * 80, ass)
+        self.assertIn("Dialogue:", ass)
+
+    def test_english_line_uses_english_character_budget(self):
+        cue = SubtitleCue("e", 0, 1200, "A" * 45)
         ass, checks = build_ass([cue], self.vertical, preserve_lines=True)
         self.assertTrue(checks[0]["ok"], checks[0]["issues"])
-        self.assertEqual(checks[0]["lines"], [cue.text])
-        self.assertIn(cue.text, ass)
+        self.assertIn("A" * 45, ass)
 
-        narrower = load_style(720, 1280, template={"side_margin_ratio": 0.08})
-        ass, checks = build_ass([cue], narrower, preserve_lines=True)
-        self.assertEqual(checks[0]["lines"], [cue.text])
-        self.assertEqual(checks[0]["issues"][0]["code"], "estimated_width_overflow")
-        self.assertNotIn("Dialogue:", ass)
+        long = SubtitleCue("e", 0, 1200, "A" * 46)
+        _, checks = build_ass([long], self.vertical, preserve_lines=True)
+        self.assertFalse(checks[0]["ok"])
+        self.assertEqual(checks[0]["issues"][0]["code"], "too_many_characters")
+        self.assertEqual(checks[0]["issues"][0]["limit"], 45)
 
     def test_checks_boundaries_with_structured_reason(self):
         for style in (self.vertical, self.horizontal):
@@ -88,7 +96,7 @@ class SubtitleStyleTests(unittest.TestCase):
         self.assertEqual(visible_count(" 课，A\u0301 "), 3)
 
     def test_unbreakable_input_reports_failure_without_truncating(self):
-        cue = SubtitleCue("x", 0, 2000, "A" * 36)
+        cue = SubtitleCue("x", 0, 2000, "A" * 46)
         ass, report = build_ass([cue], self.vertical)
         self.assertNotIn("Dialogue:", ass)
         self.assertEqual(report[0]["lines"], [cue.text])

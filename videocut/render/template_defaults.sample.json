@@ -1,7 +1,9 @@
 {
   "orientation": "portrait",
-  "chars_per_line": {"portrait": [12, 16], "landscape": [16, 22]},
+  "chars_per_line": {"portrait": [12, 16], "landscape": [18, 24]},
+  "english_chars_per_line": [35, 45],
   "max_lines": 2,
+  "manual_text": false,
   "safe_area": {"left_pct": 8, "right_pct": 8, "bottom_pct": 15},
   "font": {"name": "Microsoft YaHei", "size_portrait": 48, "size_landscape": 36},
   "colors": {
