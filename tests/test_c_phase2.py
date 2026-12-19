@@ -255,6 +255,23 @@ def test_display_layer_normalizes_multi_character_quantities_only(monkeypatch):
     assert [row["after"] for row in audit2["number_normalizations"]] == ["30"]
 
 
+def test_display_uses_reference_script_with_voice_fallback():
+    raw = _make_transcript("欢迎使用实验剪辑这里是香蕉")
+    display, audit = build_display_transcript(
+        raw, reference_text="欢迎使用拾言剪辑，这里是苹果，今天测试。",
+        reference_name="参考文稿.txt")
+    assert display.full_text == "欢迎使用拾言剪辑这里是香蕉"
+    assert raw.full_text == "欢迎使用实验剪辑这里是香蕉"
+    report = audit["reference_alignment"]
+    assert report["reference_name"] == "参考文稿.txt"
+    assert [(row["before"], row["after"])
+            for row in report["homophone_corrections"]] == [("实验", "拾言")]
+    kinds = {(row["kind"], row["reference"], row["voice"])
+             for row in report["voice_differences"]}
+    assert ("different", "苹果", "香蕉") in kinds
+    assert ("text_only", "今天测试", "") in kinds
+
+
 def test_user_hotwords_fix_near_homophones_only_in_display():
     raw = _make_transcript("实验和拾验，纯静音渠。")
     display, audit = build_display_transcript(
@@ -287,6 +304,37 @@ def test_pipeline_exports_normalized_display_numbers_and_hotword_corrections(wor
     assert [row["before"] for row in terms["applied_hotword_corrections"]] == ["实验", "拾验"]
     highlights = json.loads(Path(result["highlights"]).read_text(encoding="utf-8"))
     assert any(row.get("highlight_word") == "12" for row in highlights["highlights"])
+
+
+def test_pipeline_uses_reference_text_and_keeps_non_matching_voice(
+        workflow, monkeypatch, tmp_path):
+    text = "我们走访了十二个社区实验和拾验"
+    reference_text = "我们走访了十二个社区拾言和拾言，今天测试。"
+    reference_path = tmp_path / "参考文稿.txt"
+    reference_path.write_text(reference_text, encoding="utf-8")
+    transcript = TranscriptResult(str(workflow.video), text, 2.0, [
+        CharTimestamp(ch, round(.2 + .1 * i, 3), round(.2 + .1 * i + .1, 3))
+        for i, ch in enumerate(text)
+    ])
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", lambda *a, **k: transcript)
+    result = pipeline.generate(replace(
+        workflow, reference_file=str(reference_path), reference_name="我的参考.txt"))
+    raw = json.loads(Path(result["transcript"]).read_text(encoding="utf-8"))
+    display = json.loads(Path(result["display_transcript"]).read_text(encoding="utf-8"))
+    report = json.loads(Path(result["reference_alignment"]).read_text(encoding="utf-8"))
+    assert raw["full_text"] == text
+    assert display["full_text"] == "我们走访了12个社区拾言和拾言"
+    assert Path(result["reference_text"]).read_text(encoding="utf-8") == reference_text
+    assert result["reference_name"] == "我的参考.txt"
+    assert report["reference_name"] == "我的参考.txt"
+    assert [(row["before"], row["after"])
+            for row in report["homophone_corrections"]] == [
+        ("实验", "拾言"), ("验", "言")]
+    assert any(row["kind"] == "text_only" and row["reference"] == "今天测试"
+               for row in report["voice_differences"])
+    srt = Path(result["srt"]).read_text(encoding="utf-8")
+    assert "拾言" in srt and "今天测试" not in srt
+    assert any("参考文稿" in warning for warning in result["warnings"])
 
 
 def test_sensevoice_tied_token_timestamps_keep_rapid_repeats():

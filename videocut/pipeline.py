@@ -68,6 +68,9 @@ class GenerateOptions:
     target_orientation: Optional[str] = None
     fit_mode: str = "off"
     hotword: str = ""
+    reference_file: str = ""
+    reference_name: str = ""
+    reference_id: str = ""
     font: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
@@ -200,6 +203,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
+        for key in ("reference_file", "reference_name", "reference_id"):
+            if not isinstance(getattr(options, key), str):
+                raise ValueError("参考文稿参数无效。")
+        reference_text, reference_name = "", ""
+        if options.reference_file:
+            from .reference_text import read_reference_file
+            loaded_reference = read_reference_file(
+                options.reference_file, name=options.reference_name or None)
+            reference_text = loaded_reference["text"]
+            reference_name = loaded_reference["name"]
+        elif options.reference_name or options.reference_id:
+            raise ValueError("参考文稿文件无效，请重新上传。")
         font = normalize_font_name(options.font)
         if type(options.hide_fillers) is not bool:
             raise ValueError("字幕隐藏语气词必须是开启或关闭。")
@@ -450,10 +465,33 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             transcript, hide_fillers=options.hide_fillers,
             hidden_filler_ids=options.hidden_filler_ids or (),
             visible_filler_ids=options.visible_filler_ids or (),
-            hotword=options.hotword)
+            hotword=options.hotword, reference_text=reference_text,
+            reference_name=reference_name)
         display_audit["timeline"] = "cut"
         write_json(task_dir / "display_transcript.json", display_transcript.to_dict())
         write_json(task_dir / "display_edits.json", display_audit)
+        reference_text_path = reference_alignment_path = None
+        if reference_text:
+            reference_text_path = task_dir / "reference_text.txt"
+            reference_text_path.write_text(reference_text, encoding="utf-8")
+            reference_report = display_audit.get("reference_alignment") or {}
+            reference_alignment_path = task_dir / "reference_alignment.json"
+            write_json(reference_alignment_path, reference_report)
+            reference_counts = reference_report.get("counts") or {}
+            corrected = int(reference_counts.get("homophone_corrections", 0))
+            changed_chars = int(reference_counts.get("homophone_chars", 0))
+            differences = int(reference_counts.get("voice_differences", 0))
+            if corrected or changed_chars:
+                message = f"参考文稿已校正 {corrected} 处同音写法（{changed_chars} 个字）"
+                message += (f"；另有 {differences} 处与语音不同，按人声保留。"
+                            if differences else "；其余内容以人声识别为准。")
+                warnings.append(message)
+            elif differences:
+                warnings.append(
+                    f"参考文稿与语音有 {differences} 处不同，全部按人声保留；未改字幕字词。")
+            if (reference_report.get("matched_asr_chars") == 0
+                    and reference_report.get("reference_chars", 0) > 0):
+                warnings.append("参考文稿与本次语音没有可对齐的连续同音片段，已完全按人声处理。")
         if display_audit["hidden_fillers"]:
             warnings.append(
                 f"字幕已隐藏 {len(display_audit['hidden_fillers'])} 处语气词；"
@@ -665,6 +703,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                                          if (task_dir / "mapped_transcript.json").is_file() else None),
                       display_transcript=str(task_dir / "display_transcript.json"),
                       display_edits=str(task_dir / "display_edits.json"),
+                      reference_name=reference_name or None,
+                      reference_text=str(reference_text_path) if reference_text_path else None,
+                      reference_alignment=(str(reference_alignment_path)
+                                           if reference_alignment_path else None),
                       term_suggestions=str(term_path),
                       content_candidates=str(content_path) if content_path else None,
                       speech_protections=str(protection_path) if protection_path else None,

@@ -395,7 +395,7 @@ def collapse_elongations(chars, *, skip_spans=()):
 def build_display_transcript(transcript, *, hide_fillers=False,
                              hidden_filler_ids=(), visible_filler_ids=(),
                              merge_elongations=True, normalize_numbers=True,
-                             hotword=""):
+                             hotword="", reference_text="", reference_name=""):
     """Build the subtitle-facing characters while preserving raw transcript.
 
     Hiding a filler removes only its display characters; duration, audio and
@@ -450,6 +450,11 @@ def build_display_transcript(transcript, *, hide_fillers=False,
     hotword_records = []
     if hotword:
         display_chars, hotword_records = apply_hotword_corrections(display_chars, hotword)
+    reference_report = None
+    if reference_text:
+        from .reference_text import apply_reference_text
+        display_chars, reference_report = apply_reference_text(
+            display_chars, reference_text, name=reference_name)
     number_records = []
     if normalize_numbers:
         display_chars, number_records = normalize_chinese_numbers(display_chars)
@@ -461,6 +466,7 @@ def build_display_transcript(transcript, *, hide_fillers=False,
                              if item["id"] in visible_ids],
         merged_elongations=merges,
         hotword_corrections=hotword_records,
+        reference_alignment=reference_report,
         number_normalizations=number_records,
         raw_text="".join(c.char for c in raw_chars),
         display_text="".join(c.char for c in display_chars),
