@@ -134,3 +134,19 @@ python -m pytest -q
 - 本轮测试：指定四个 C 验收文件 `72 passed`；全量
   `344 passed, 1 skipped, 4 subtests passed`。
 - 逐项取证、未解决的模型级问题和命令见 `docs/C_第四轮返修_2026-12-19.md`。
+
+## 7. 2026-12-19 参考文稿（上传文本，语音优先）
+
+- 网页“参考文稿”可上传 txt/md/srt/vtt；服务端按 UTF-8/UTF-16/GB18030 解码，
+  剥离 SRT/VTT 时间码、序号和标签；CLI 用 `--reference-text-file`。
+- 识别仍先由人声/ASR 产生逐字时间；参考文稿只在连续两个及以上音节同音的对齐
+  片段上采用文稿写法（`实验/食盐 → 拾言`、助词 `的 → 地`）。发音不同、人声多字、
+  人声少字、文稿独有片段全部保留人声，不增删字、不改时间轴。
+- 产物 `reference_alignment.json` 给出 `homophone_corrections` 与
+  `voice_differences`（`different`/`voice_only`/`text_only`）以及
+  `skipped_single_character_matches`；`reference_text.txt` 保存清洗后文稿。
+- 网页接口 `POST /api/reference`；任务用 `reference_id`；清理时保留被任务引用
+  的参考文稿。报告弹窗可下载参考文稿和差异记录。
+- 自动测试：指定四个 C 验收文件 `74 passed`；全量
+  `355 passed, 1 skipped, 4 subtests passed`。
+- 详细说明和实测：`docs/C_参考文稿对齐.md`。

@@ -146,6 +146,22 @@
                 </div>
                 <button class="link" data-dialog="settings">设置 ›</button>
               </div>
+              <div class="line" data-i="file-text">
+                <div class="grow">
+                  <b>参考文稿</b
+                  ><small id="reference-info"
+                    >可选：同音按文稿校正，其余以人声为准</small
+                  >
+                </div>
+                <button class="link" id="reference-pick" title="选择 txt/md/srt/vtt，最多 2 MB">选择 ›</button>
+                <button class="link" id="reference-clear" hidden>移除</button>
+                <input
+                  id="reference-file"
+                  type="file"
+                  accept=".txt,.md,.srt,.vtt,text/plain"
+                  hidden
+                />
+              </div>
               <div class="line" data-i="audio-lines">
                 <div class="grow">
                   <b>优化人声</b><small id="sound-info">统一响度</small>
@@ -514,6 +530,11 @@
       <p>
         拾言剪辑提供「快剪模式」（纯本机离线、支持批量）与「进阶版 · API」（AI 语义精简与同音错字检查）两种剪辑模式。首次加载本地识别模型可能较慢，建议导出前预览核对字幕与音画同步。
       </p>
+      <p>
+        参考文稿：可在工作台“参考文稿”处上传 txt/md/srt/vtt。系统先按人声识别，
+        再对读音相同的片段按文稿校写；文稿多字、少字、换词或读音不同之处一律保留
+        人声识别结果，不改时间轴。
+      </p>
       <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
       <button id="quit" class="soft">退出工具</button>
     </dialog>
@@ -617,6 +638,11 @@
       <a id="mapped-transcript-download" download hidden>剪后原稿（含隐藏字）</a>
       <a id="display-transcript-download" download hidden>字幕显示文字</a>
       <a id="display-edits-download" download hidden>语气词/拖音处理记录</a>
+      <div id="reference-report" hidden>
+        <h3>参考文稿</h3>
+        <a id="reference-text-download" download hidden>参考文稿文件</a>
+        <a id="reference-alignment-download" download hidden>文稿与语音差异记录</a>
+      </div>
       <h3>本地校对与交接证据</h3>
       <a id="term-suggestions-download" download hidden>本地术语建议</a>
       <a id="content-candidates-download" download hidden>重点与章节原话候选</a>

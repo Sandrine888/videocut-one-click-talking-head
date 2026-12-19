@@ -113,6 +113,70 @@ def test_job_options_carry_hide_fillers_and_single_line(service):
     assert captured["options"].hidden_filler_ids == (2,)
 
 
+def test_reference_upload_is_cleaned_and_passed_to_job_options(service):
+    from urllib.parse import quote
+    server, url, client = service
+    captured = {}
+    server.manager.runner = lambda options, **kwargs: captured.update(options=options) or {}
+    reference_text = "欢迎使用拾言剪辑，这里是香蕉。"
+    uploaded = json.loads(client.open(Request(
+        url + "/api/reference",
+        data=reference_text.encode("gb18030"),
+        headers={"X-Filename": quote("参考文稿.txt")},
+    )).read())
+    assert uploaded["name"] == "参考文稿.txt"
+    assert uploaded["chars"] == len(reference_text)
+    assert len(uploaded["digest"]) == 64
+    reference_dir = Path(server.manager.root) / "imports" / uploaded["reference_id"]
+    assert (reference_dir / "reference.txt").read_text(encoding="utf-8") == reference_text
+    assert json.loads((reference_dir / "reference.json").read_text(encoding="utf-8"))["digest"] == uploaded["digest"]
+
+    imported = json.loads(client.open(Request(
+        url + "/api/import", data=b"video", headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(client.open(Request(url + "/api/jobs", data=json.dumps({
+        "import_id": imported["import_id"],
+        "reference_id": uploaded["reference_id"],
+    }).encode())).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    options = captured["options"]
+    assert options.reference_id == uploaded["reference_id"]
+    assert options.reference_name == "参考文稿.txt"
+    assert Path(options.reference_file).is_file()
+
+    # Cleanup must keep a reference still used by a job.
+    cleaned = json.loads(client.open(Request(
+        url + "/api/storage/cleanup", data=b"{}",
+        headers={"Content-Type": "application/json"})).read())
+    assert cleaned["removed_imports"] == 0
+    assert reference_dir.is_dir()
+
+    client.open(Request(url + "/api/jobs/" + job["task_id"], method="DELETE"))
+    cleaned = json.loads(client.open(Request(
+        url + "/api/storage/cleanup", data=b"{}",
+        headers={"Content-Type": "application/json"})).read())
+    assert not reference_dir.exists()
+
+
+def test_reference_upload_rejects_bad_or_oversize_files(service):
+    _, url, client = service
+    cases = [
+        (b"text", "video.mp4"),
+        (b"", "empty.txt"),
+        ("字" * (50_001), "long.txt"),
+    ]
+    for payload, name in cases:
+        headers = {"X-Filename": name}
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        with pytest.raises(HTTPError) as error:
+            client.open(Request(url + "/api/reference", data=payload, headers=headers))
+        assert error.value.code == 400
+
+
 def test_font_library_api_import_and_face_serving(service, tmp_path, monkeypatch):
     server, url, client = service
     from videocut import fonts
@@ -154,6 +218,8 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
             "mapped_transcript": '{"full_text":"mapped"}',
             "display_transcript": '{"full_text":"display"}',
             "display_edits": '{"hidden_fillers":[],"audio_changed":false}',
+            "reference_text": "参考文稿",
+            "reference_alignment": '{"reference_name":"参考文稿.txt"}',
             "term_suggestions": "[]",
             "content_candidates": '{"highlights":[]}',
             "speech_protections": '{"intervals":[]}',
@@ -191,7 +257,9 @@ def test_result_supports_video_seeking_and_subtitle_download(service):
     with client.open(base + "/fit_report") as response:
         assert json.loads(response.read())["mode"] == "crop"
     for key in ("transcript", "mapped_transcript", "display_transcript", "display_edits",
-                "term_suggestions", "content_candidates", "speech_protections", "speaker_report"):
+                "reference_text", "reference_alignment",
+                "term_suggestions", "content_candidates", "speech_protections",
+                "speaker_report"):
         with client.open(base + "/" + key) as response:
             assert response.status == 200 and response.read()
     with pytest.raises(HTTPError) as unavailable:

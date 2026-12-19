@@ -44,6 +44,7 @@ const state = {
   watch: null,
   fonts: [],
   fontMeta: {},
+  reference: null,
 };
 let toastTimer,
   refreshTimer,
@@ -622,6 +623,24 @@ function updateControls() {
         "</button></div>",
     )
     .join("");
+  updateReference();
+}
+function updateReference() {
+  const reference = state.reference;
+  const pick = $("reference-pick");
+  const clear = $("reference-clear");
+  if (reference) {
+    $("reference-info").textContent =
+      "已选择：" + reference.name + " · " + Number(reference.chars || 0) + " 字；同音按文稿校正，其余以人声为准";
+    pick.textContent = "更换 ›";
+    clear.hidden = false;
+  } else {
+    $("reference-info").textContent = "可选：同音按文稿校正，其余以人声为准";
+    pick.textContent = "选择 ›";
+    clear.hidden = true;
+  }
+  pick.disabled = clear.disabled = state.busy;
+  $("reference-file").disabled = state.busy;
 }
 function busy(v) {
   state.busy = v;
@@ -677,6 +696,44 @@ async function importFiles(files) {
   $("message").textContent = problems.join("　");
   busy(false);
 }
+async function uploadReference(file) {
+  if (!file || state.busy) return;
+  try {
+    if (!/\.(txt|md|srt|vtt)$/i.test(file.name))
+      throw Error("参考文稿仅支持 txt、md、srt 或 vtt。");
+    if (!file.size) throw Error("参考文稿文件为空。");
+    const limit = Number(state.features.reference_text?.max_bytes || 2 * 1024 * 1024);
+    if (file.size > limit) throw Error("参考文稿文件不能超过 2 MB。");
+    busy(true);
+    $("reference-info").textContent = "正在读取 " + file.name + "…";
+    const result = await api("/api/reference", {
+      method: "POST",
+      headers: {
+        "X-Filename": encodeURIComponent(file.name),
+        "Content-Type": "application/octet-stream",
+      },
+      body: file,
+    });
+    state.reference = result;
+    notice("参考文稿已加载；同音按文稿校正，文稿与声音不同处仍以人声为准。");
+  } catch (e) {
+    errorText(e);
+  } finally {
+    busy(false);
+  }
+}
+$("reference-pick").onclick = () => $("reference-file").click();
+$("reference-file").onchange = () => {
+  const file = $("reference-file").files[0];
+  $("reference-file").value = "";
+  if (file) uploadReference(file);
+};
+$("reference-clear").onclick = () => {
+  state.reference = null;
+  $("reference-file").value = "";
+  updateReference();
+  notice("已移除参考文稿；这次生成将只按人声识别。");
+};
 function orientation(value) {
   select("target-orient", value);
   $("fit-mode-wrap").hidden = !value;
@@ -775,6 +832,8 @@ $("reset").onclick = () => {
   $("audio-mode").value = "denoise";
   $("asr").value = state.features.lite ? "sensevoice" : "paraformer-zh";
   $("hotword").value = $("chapters").value = "";
+  state.reference = null;
+  $("reference-file").value = "";
   $("preset").value = "default";
   $("local-review").checked = false;
   $("font").value = "";
@@ -798,6 +857,7 @@ $("generate").onclick = () => {
     fit_mode: orient ? $("fit-mode").value : "off",
     asr: $("asr").value,
     hotword: $("hotword").disabled ? "" : $("hotword").value.trim(),
+    reference_id: state.reference?.reference_id || "",
     audio_mode: $("audio-mode").value,
     punctuation: $("punctuation").checked,
     speakers: $("speakers").checked,
@@ -822,6 +882,7 @@ function reuse(job) {
     mode: "quick",
     asr: o.model_name,
     hotword: o.hotword,
+    reference_id: o.reference_id || "",
     trim_silence: o.trim_silence,
     fit_mode: o.fit_mode,
     target_orientation: o.target_orientation,
@@ -1249,6 +1310,8 @@ function setupEditor(report) {
     "mapped-transcript-download": "mapped_transcript",
     "display-transcript-download": "display_transcript",
     "display-edits-download": "display_edits",
+    "reference-text-download": "reference_text",
+    "reference-alignment-download": "reference_alignment",
     "term-suggestions-download": "term_suggestions",
     "content-candidates-download": "content_candidates",
     "speech-protections-download": "speech_protections",
@@ -1258,6 +1321,7 @@ function setupEditor(report) {
     link.href = base + "/" + key;
     link.hidden = !r[key];
   }
+  $("reference-report").hidden = !(r.reference_text || r.reference_alignment);
   ed.originalCues = structuredClone(cues);
   if (r.layout_report && ["interview", "steps", "quote"].includes(job.options?.preset))
     api(base + "/layout_report").then(data => {
@@ -2386,8 +2450,8 @@ $("timing").onclick = (e) => {
     );
 };
 $("cleanup").onclick = async () => {
-  if (state.busy || state.files.length)
-    return notice("请先处理或移除工作台上待提交的视频。");
+  if (state.busy || state.files.length || state.reference)
+    return notice("请先处理或移除工作台上待提交的视频或参考文稿。");
   if (!confirm("清理无任务引用的导入文件和遗留结果？已记录的任务会保留。"))
     return;
   try {
