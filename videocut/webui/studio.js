@@ -21,6 +21,7 @@ const fmt = (t) =>
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
 const fmtTenth = CueTime.formatTenth;
+const fmtSecondsTenth = CueTime.formatSecondsTenth;
 const pressed = (el, yes) => el.setAttribute("aria-pressed", yes);
 const checked = (id, yes) => $(id).setAttribute("aria-checked", !!yes);
 const on = (id) => $(id).getAttribute("aria-checked") === "true";
@@ -1477,6 +1478,8 @@ function setupEditor(report) {
   ed.height = meta.height;
   $("dimensions").textContent = meta.width + " × " + meta.height;
   $("duration").textContent = fmtTenth(ed.duration);
+  $("duration-seconds").textContent =
+    "（总 " + fmtSecondsTenth(ed.duration) + " 秒）";
   $("scrub").max = ed.duration;
   document.querySelector(".ticks").innerHTML = Array.from(
     { length: 9 },

@@ -21,6 +21,9 @@ assert.equal(CueTime.formatTenth(0), "00:00.0");
 assert.equal(CueTime.formatTenth(4.255), "00:04.3");
 assert.equal(CueTime.formatTenth(59.96), "01:00.0");
 assert.equal(CueTime.formatTenth(61.24), "01:01.2");
+assert.equal(CueTime.formatSecondsTenth(267), "267.0");
+assert.equal(CueTime.formatSecondsTenth(4.255), "4.3");
+assert.equal(CueTime.formatSecondsTenth(59.96), "60.0");
 
 assert.equal(CueTime.parseInput("1.25"), 1.25);
 assert.equal(CueTime.parseInput("00:01.2"), 1.2);
