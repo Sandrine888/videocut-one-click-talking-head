@@ -8,6 +8,7 @@
     <meta name="session" content="__SESSION_TOKEN__" />
     <link rel="stylesheet" href="/studio.css" />
     <script defer src="/icons.js"></script>
+    <script defer src="/cue_time.js"></script>
     <script defer src="/studio.js"></script>
   </head>
   <body class="A">
@@ -309,6 +310,40 @@
             <div id="lines"></div>
             <details id="timing">
               <summary>调整当前字幕时间与分段</summary>
+              <div class="cue-time-panel">
+                <label for="cue-start"
+                  >起点
+                  <input
+                    id="cue-start"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    placeholder="1.25"
+                    aria-label="字幕起点时间"
+                /></label>
+                <label for="cue-end"
+                  >终点
+                  <input
+                    id="cue-end"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    placeholder="3.50"
+                    aria-label="字幕终点时间"
+                /></label>
+                <button
+                  id="cue-apply"
+                  class="primary"
+                  data-edit="apply-time"
+                  type="button"
+                >
+                  应用时间
+                </button>
+              </div>
+              <p class="help" id="cue-time-help">
+                可填秒数或时间码（如 1.25 或 00:01.25）；单次手动修改与原时间相差
+                不超过 1 秒才执行。
+              </p>
               <div class="cue-tools">
                 <button data-edit="start-">起点 −0.1 秒</button
                 ><button data-edit="start+">起点 +0.1 秒</button
@@ -545,7 +580,7 @@
             <button id="manual-cut-open" class="primary" data-i="scissors">手动剪片段</button>
             <button id="clip-review-open" class="soft">剪切建议 <span id="clip-count">待检测</span></button>
             <div class="mono">
-              <b id="now">00:00</b> / <span id="duration"></span>
+              <b id="now">00:00.0</b> / <span id="duration"></span>
             </div>
             <span class="grow"></span
             ><span class="space">空格键　播放 / 暂停</span

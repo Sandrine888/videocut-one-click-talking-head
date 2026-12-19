@@ -149,6 +149,6 @@ python -m pytest -q
   `skipped_single_character_matches`、`source_format`；`reference_text.txt` 保存清洗后文稿。
 - 网页接口 `POST /api/reference`；任务用 `reference_id`；清理时保留被任务引用
   的参考文稿。报告弹窗可下载参考文稿和差异记录。
-- 自动测试：指定四个 C 验收文件 `74 passed`；`test_reference_text.py` `13 passed`；全量
-  `363 passed, 4 subtests passed`。
+- 自动测试：指定四个 C 验收文件 `75 passed`；`test_reference_text.py` `15 passed`；全量
+  `367 passed, 4 subtests passed`。
 - 详细说明和实测：`docs/C_参考文稿对齐.md`。
