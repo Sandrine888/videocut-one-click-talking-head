@@ -249,6 +249,43 @@ def test_d_contract_without_acceptance_is_partial(tmp_path, patched):
     assert item(visual, "D 的契约报告")["status"] == "partial"
 
 
+def test_xfade_plan_overlap_is_allowed(tmp_path, patched):
+    """剪段计划里 xfade 的预期重叠不算错误。"""
+    plan = {"segments": [
+        {"start": 0.0, "end": 2.0, "speed": 1, "cut_before": False,
+         "transition": "hard", "transition_ms": 0, "out_start": 0.0, "out_end": 2.0},
+        {"start": 2.4, "end": 5.0, "speed": 1, "cut_before": True,
+         "transition": "xfade", "transition_ms": 200, "out_start": 1.8, "out_end": 4.4},
+    ]}
+    result = make_task(tmp_path, counts={})
+    result["plan"] = plan
+    result["expected_duration"] = 4.4
+    timeline = by_category(V.verify(result), "同步与时间轴")
+    assert item(timeline, "剪后时间轴一致")["status"] == "passed"
+
+
+def test_chapter_card_times_are_compared_with_cut_plan(tmp_path, patched):
+    """章节卡按原片时间加开场偏移、却未按剪段映射时要报 partial。"""
+    result = make_task(tmp_path, counts={})
+    task = Path(result["task_dir"])
+    (task / "effective_config.json").write_text(
+        json.dumps({"options": {"chapters": "00:00 开场\n00:09 第一部分"}}, ensure_ascii=False),
+        encoding="utf-8")
+    (task / "cards_meta.json").write_text(
+        json.dumps({"cards": [
+            {"label": "开场", "start_ms": 0, "end_ms": 1200},
+            {"label": "第一部分", "start_ms": 10200, "end_ms": 11400},
+        ]}, ensure_ascii=False), encoding="utf-8")
+    result["plan"] = {"segments": [
+        {"start": 0.0, "end": 2.0, "speed": 1, "out_start": 0.0, "out_end": 2.0},
+        {"start": 7.0, "end": 27.0, "speed": 1, "out_start": 5.733, "out_end": 25.733},
+    ]}
+    visual = by_category(V.verify(result), "视觉与动效")
+    card = item(visual, "卡片时间与关联")
+    assert card["status"] == "partial"
+    assert "应在 8.93s" in card["detail"]
+
+
 # --------------------------------------------------------------------------- #
 # 5. 未核验不打勾（P1-4）与 A 缺失不谎报（问题 7）
 # --------------------------------------------------------------------------- #

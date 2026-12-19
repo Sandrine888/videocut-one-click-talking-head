@@ -444,12 +444,12 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     allow_empty = data.get("allow_empty_subtitles", False)
                     if type(allow_empty) is not bool:
                         raise ValueError("允许空字幕必须是开启或关闭。")
-                    from .studio import TRACKS
+                    from .studio import TRACK_IDS
                     music_track = data.get("music_track")
                     music_volume = data.get("music_volume")
                     if (music_track is not None or music_volume is not None) and not music:
                         raise ValueError("未开启配乐时不能设置曲目或音量。")
-                    if music_track is not None and music_track not in TRACKS:
+                    if music_track is not None and music_track not in TRACK_IDS:
                         raise ValueError("配乐曲目不存在。")
                     if music_volume is not None and (
                             type(music_volume) not in (int, float) or not 0 <= music_volume <= 1):

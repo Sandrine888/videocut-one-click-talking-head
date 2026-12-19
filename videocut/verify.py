@@ -412,6 +412,10 @@ def _collect(result):
     card_review = _read_json(result.get("card_review"))
     if not isinstance(card_review, list):
         card_review = None
+    cards_meta = _read_json(task_dir / "cards_meta.json")
+    cards_meta = cards_meta.get("cards") if isinstance(cards_meta, dict) else None
+    if not isinstance(cards_meta, list):
+        cards_meta = None
 
     output_info, output_error = (None, "成片文件缺失")
     if video and video.is_file():
@@ -474,6 +478,7 @@ def _collect(result):
         "c_report": c_report if isinstance(c_report, dict) else None,
         "d_report": d_report if isinstance(d_report, dict) else None,
         "card_review": card_review,
+        "cards_meta": cards_meta,
         "input_info": input_info,
         "input_error": input_error,
         "output_info": output_info,
@@ -862,7 +867,14 @@ def _check_timeline(result, ctx):
                 problems.append(f"第 {number} 段缺少剪后起止时间")
                 continue
             total = max(total, out_end)
-            if previous is not None and out_start < previous - TIME_TOLERANCE:
+            allowed_overlap = 0.0
+            if row.get("cut_before") is True and row.get("transition") == "xfade":
+                transition_ms = _num(row.get("transition_ms"))
+                if transition_ms is None or transition_ms <= 0:
+                    problems.append(f"第 {number} 段 xfade 缺少有效转场时长")
+                else:
+                    allowed_overlap = transition_ms / 1000.0
+            if previous is not None and out_start < previous - allowed_overlap - TIME_TOLERANCE:
                 problems.append(f"第 {number} 段剪后时间与上一段重叠")
             previous = out_end
         if problems:
@@ -924,12 +936,22 @@ def _check_visual(result, ctx):
                        "需要人看一遍成片，本工具未替你看"))
     reviews = ctx.get("card_review")
     chapters = result.get("chapters")
-    if reviews or chapters:
+    cards_meta = ctx.get("cards_meta")
+    if reviews or chapters or cards_meta:
         problems = []
+        warnings = []
         for row in reviews or []:
             if isinstance(row, dict) and row.get("needs_review") and row.get("review_reason"):
                 problems.append(f"卡片 {row.get('id') or row.get('text')}：{row.get('review_reason')}")
         cards = chapters if isinstance(chapters, list) else []
+        if not cards and isinstance(cards_meta, list):
+            cards = [
+                dict(label=row.get("label"),
+                     start=(_num(row.get("start_ms")) or 0.0) / 1000.0,
+                     end=(_num(row.get("end_ms")) or 0.0) / 1000.0)
+                for row in cards_meta
+                if isinstance(row, dict)
+            ]
         output_time = _num((ctx["output_info"] or {}).get("duration"))
         previous = None
         for number, row in enumerate(cards, 1):
@@ -943,12 +965,51 @@ def _check_visual(result, ctx):
             elif output_time is not None and at > output_time + 0.05:
                 problems.append(f"第 {number} 张卡超出成片时长")
             previous = at
+        # 对照原配置里的章节时间和剪后计划，检查 D 是否把章节卡映射到剪后时间。
+        raw_chapters = (ctx.get("options") or {}).get("chapters")
+        plan = result.get("plan") if isinstance(result.get("plan"), dict) else None
+        segments = plan.get("segments") if plan else None
+        if (cards_meta and isinstance(raw_chapters, str) and raw_chapters.strip()
+                and isinstance(segments, list) and segments):
+            chunks = []
+            for line in raw_chapters.strip().splitlines():
+                match = re.fullmatch(r"(\d+):([0-5]\d)(?:\.(\d{1,3}))?\s+(.{1,12})", line.strip())
+                if match:
+                    seconds = int(match[1]) * 60 + int(match[2])
+                    if match[3]:
+                        seconds += int(match[3]) / (10 ** len(match[3]))
+                    chunks.append((seconds, match[4]))
+            intro = 1.2 if ctx.get("visible_manifest") and any(t == 0 for t, _ in chunks) else 0.0
+            if len(chunks) == len(cards):
+                for number, ((original, label), card) in enumerate(zip(chunks, cards), 1):
+                    if original == 0:
+                        expected = 0.0
+                    else:
+                        expected = None
+                        for segment in segments:
+                            start = _num(segment.get("start"))
+                            end = _num(segment.get("end"))
+                            out_start = _num(segment.get("out_start"))
+                            speed = _num(segment.get("speed")) or 1.0
+                            if None in (start, end, out_start):
+                                continue
+                            if start <= original < end:
+                                expected = out_start + (original - start) / speed
+                                break
+                        if expected is not None:
+                            expected += intro
+                    actual = _num(card.get("start"))
+                    if expected is not None and actual is not None and abs(actual - expected) > 0.25:
+                        warnings.append(
+                            f"第 {number} 张卡「{label}」在 {actual:.2f}s，按剪后计划应在 {expected:.2f}s")
         if problems:
             items.append(_item("卡片时间与关联", "partial" if reviews else "failed",
                                "；".join(problems[:4])))
+        elif warnings:
+            items.append(_item("卡片时间与关联", "partial", "；".join(warnings[:4])))
         else:
             items.append(_item("卡片时间与关联", "passed",
-                               f"{len(cards)} 张已接受卡片时间递增且在成片范围内，无待复核卡片"))
+                               f"{len(cards)} 张卡片时间递增、在成片范围内且与剪后计划一致，无待复核卡片"))
     else:
         items.append(_item("卡片时间与关联", "not_tested", "没有章节卡或卡片复核记录"))
     return _category("视觉与动效", items)

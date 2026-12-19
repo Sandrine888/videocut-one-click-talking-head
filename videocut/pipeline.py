@@ -647,8 +647,30 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append("本次没有可见字幕，章节卡未生成。")
         elif options.chapters.strip():
             from .studio import cards, has_opening_chapter, prepend_silent_intro
+            chapter_text = options.chapters
+            if plans:
+                from .editor import map_time
+                mapped_lines = []
+                last_start = None
+                for line in options.chapters.strip().splitlines():
+                    match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
+                    if not match:
+                        raise ValueError("章节格式应为「00:00 标题」，标题最多 12 字。")
+                    original = int(match[1]) * 60 + int(match[2])
+                    at = map_time(plans, original)
+                    if at is None:
+                        warnings.append(f"章节「{match[3]}」的原话已被剪掉，未生成章节卡。")
+                        continue
+                    if last_start is not None and at < last_start + 2:
+                        warnings.append(f"章节「{match[3]}」剪后与其他章节间隔不足两秒，未生成章节卡。")
+                        continue
+                    last_start = at
+                    total_ms = int(round(at * 1000))
+                    mapped_lines.append(
+                        f"{total_ms // 60000:02d}:{(total_ms // 1000) % 60:02d}.{total_ms % 1000:03d} {match[3]}")
+                chapter_text = "\n".join(mapped_lines)
             shift_ms = 0
-            if has_opening_chapter(options.chapters):
+            if has_opening_chapter(chapter_text):
                 from .output.local import SubtitleSegment
                 # 重烧输入若已是上次生成的 intro_padded.mp4，说明 1.2s 开场已存在，
                 # 只平移字幕/章节卡时间，不能再叠加第二次开场。
@@ -663,7 +685,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 ]
                 write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
                 write_srt(segments, task_dir / "subtitles.srt")
-            asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
+            if chapter_text.strip():
+                asset = cards(asset, chapter_text, expected_duration, task_dir, shift_ms=shift_ms)
+            else:
+                warnings.append("所有章节时间都被剪掉，未生成章节卡。")
         rendered = render_video(effective_video, asset, final_path, **audio_options)
         processing = rendered if isinstance(rendered, dict) else {}
         if layout_report:

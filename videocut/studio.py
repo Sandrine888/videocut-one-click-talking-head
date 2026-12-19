@@ -1,4 +1,4 @@
-﻿"""Optional local finishing tools. Do not change the edited timeline."""
+"""Optional local finishing tools. Do not change the edited timeline."""
 from dataclasses import replace
 from pathlib import Path
 import json
@@ -175,7 +175,7 @@ def track_preview(out_path, track=TRACK_IDS[0], seconds=8):
         run_process([tool("ffmpeg"), "-hide_banner", "-y", "-stream_loop", "-1",
                      "-i", loop, "-t", str(seconds),
                      "-af", f"afade=t=in:d=0.4,afade=t=out:st={seconds - fade_out:.3f}:d={fade_out:.3f}",
-                     "-c:a", "aac", "-b:a", "160k", out_path])
+                     "-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k", out_path])
     return out_path
 
 
@@ -200,7 +200,7 @@ def music_preview(video, out_dir, music=True, *, start=0.0, seconds=12.0, audio_
         voice_out = out_dir / "preview_voice.m4a"
         run_process([tool("ffmpeg"), "-hide_banner", "-y", *seek, "-i", video,
                      "-vn", "-af", f"{voice or 'anull'},aresample=48000",
-                     "-c:a", "aac", "-b:a", "192k", voice_out], cwd=work)
+                     "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", voice_out], cwd=work)
         if not settings["enabled"]:
             return dict(mix=None, voice=voice_out, accompaniment=None,
                         report=None, settings=settings)
@@ -212,13 +212,13 @@ def music_preview(video, out_dir, music=True, *, start=0.0, seconds=12.0, audio_
               + f",afade=t=in:d=0.4,afade=t=out:st={max(0, seconds - 1):.3f}:d=1")
         run_process([tool("ffmpeg"), "-hide_banner", "-y",
                      "-stream_loop", "-1", "-i", loop, "-t", f"{seconds:.3f}",
-                     "-vn", "-af", bg, "-c:a", "aac", "-b:a", "192k",
+                     "-vn", "-af", bg, "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                      accompaniment], cwd=work)
         mix_out = out_dir / "preview_mix.m4a"
         run_process([tool("ffmpeg"), "-hide_banner", "-y", *seek, "-i", video,
                      "-stream_loop", "-1", "-i", loop,
                      "-filter_complex", music_graph(seconds, voice, settings),
-                     "-map", "[mixed]", "-c:a", "aac", "-b:a", "192k",
+                     "-map", "[mixed]", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
                      mix_out], cwd=work)
     report = dict(settings=settings, seconds=seconds,
                   voice_lufs=loudness(voice_out), music_lufs=loudness(accompaniment),
@@ -237,8 +237,9 @@ def music_preview(video, out_dir, music=True, *, start=0.0, seconds=12.0, audio_
 
 def has_opening_chapter(raw):
     for line in str(raw or "").strip().splitlines():
-        match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
-        if match and int(match[1]) == 0 and int(match[2]) == 0:
+        match = re.fullmatch(r"(\d+):([0-5]\d)(?:\.(\d{1,3}))?\s+(.{1,12})", line.strip())
+        if (match and int(match[1]) == 0 and int(match[2]) == 0
+                and int(match[3] or 0) == 0):
             return True
     return False
 
@@ -251,7 +252,7 @@ def prepend_silent_intro(video_path, output_path, seconds=1.2):
         "-vf", f"tpad=start_duration={seconds:.3f}:start_mode=add:color=0x181B20",
         "-af", f"adelay={ms}:all=1",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-movflags", "+faststart",
         str(output_path),
     ]
     run_process(cmd)
@@ -275,17 +276,17 @@ def cards(asset, raw, duration, folder, shift_ms=0):
     bar_w, bar_h = max(36, int(min(w,h)*.14)), max(3, int(min(w,h)*.008))
     bar_y = h // 2 - int(font * 0.95)
     for line in raw.strip().splitlines():
-        match = re.fullmatch(r"(\d+):([0-5]\d)\s+(.{1,12})", line.strip())
+        match = re.fullmatch(r"(\d+):([0-5]\d)(?:\.(\d{1,3}))?\s+(.{1,12})", line.strip())
         if not match:
             raise ValueError("章节格式应为「00:00 标题」，标题最多 12 字。")
-        start = int(match[1])*60+int(match[2])
+        start = int(match[1])*60+int(match[2]) + (int(match[3]) / (10 ** len(match[3])) if match[3] else 0)
         if start < last or start >= duration:
             raise ValueError("章节时间必须按顺序排列、至少相隔两秒且不能超过成片时长。")
         last = start+2
-        card_start_ms = 0 if (shift_ms and start == 0) else (start * 1000 + shift_ms)
+        card_start_ms = 0 if (shift_ms and start == 0) else (int(round(start * 1000)) + shift_ms)
         total_ms = int(round((duration * 1000) + shift_ms))
         timing = dict(style="Chapter", start=card_start_ms, end=min(card_start_ms + 1200, total_ms))
-        placed.append(dict(label=match[3], start_ms=int(timing["start"]),
+        placed.append(dict(label=match[4], start_ms=int(timing["start"]),
                            end_ms=int(timing["end"])))
         # High layers cover underlying subtitles cleanly during the full-frame card transition.
         subs.append(pysubs2.SSAEvent(**timing, layer=10, text=(
@@ -295,8 +296,8 @@ def cards(asset, raw, duration, folder, shift_ms=0):
             rf"{{\an5\pos({w//2},{bar_y})\p1\bord0\shad0\1c&H96DAFF&\fad(220,240)}}"
             f"m 0 0 l {bar_w} 0 {bar_w} {bar_h} 0 {bar_h}")))
         subs.append(pysubs2.SSAEvent(**timing, layer=11, text=(
-            rf"{{\an5\pos({w//2},{h//2})\1c&HFFF9EE&\fscx93\fscy93\t(0,240,\fscx100\fscy100)\fad(220,250)}}"
-            + _ass_text(match[3]))))
+                             rf"{{\an5\pos({w//2},{h//2})\1c&HFFF9EE&\fscx93\fscy93\t(0,240,\fscx100\fscy100)\fad(220,250)}}"
+            + _ass_text(match[4]))))
     output = folder/"chapters.ass"
     subs.save(str(output),encoding="utf8")
     # 16：片头偏移 + 每张卡片时间回传给 B（改字重烧、时间轴核对用），与 ASS 同源生成。
