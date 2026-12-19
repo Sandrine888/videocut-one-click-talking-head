@@ -123,6 +123,8 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     jobs = manager.list_jobs()
                     self.json({"jobs": jobs, "paused": manager.paused,
                                "storage_bytes": manager._dir_size(root)})
+                elif path == "/api/queue":
+                    self.json({"paused": manager.paused})
                 elif path == "/api/health":
                     issues = []
                     try:

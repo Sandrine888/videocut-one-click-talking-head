@@ -243,6 +243,22 @@ def test_cards_support_fractional_mapped_chapter_times(tmp_path):
     assert meta["cards"][0]["label"] == "第一部分"
 
 
+def test_cards_can_keep_already_shifted_subtitle_events(tmp_path):
+    import pysubs2
+    from videocut.render import effects as fx
+    from videocut.studio import cards
+    segs = [dict(index=1, start=1.4, end=2.0, text="已含偏移的字幕。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "base.ass")
+    cards(asset, "0:00 开场\n0:06 要点", 10.0, tmp_path, shift_ms=1200,
+          shift_existing=False)
+    subs = pysubs2.load(str(tmp_path / "chapters.ass"), encoding="utf-8")
+    body = [e for e in subs if e.style != "Chapter"]
+    assert len(body) == 1 and body[0].start == 1400 and body[0].end == 2000
+    meta = json.loads((tmp_path / "cards_meta.json").read_text(encoding="utf-8"))
+    assert meta["cards"][0]["start_ms"] == 0
+    assert meta["cards"][1]["start_ms"] == 7200
+
+
 def test_summary_cards_are_static_one_line_and_editable(tmp_path):
     import pysubs2
     from videocut.render import effects as fx

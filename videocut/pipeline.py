@@ -398,22 +398,31 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             deleted = list(prev_result.get("deletions") or [])
             fit_plan = prev_result.get("fit")
             saved_source = prev_result.get("clean_source")
-            if saved_source and Path(saved_source).is_file() and (
-                    Path(saved_source).resolve() == Path(media["path"]).resolve() or
-                    Path(saved_source).resolve().is_relative_to(task_dir.parent)):
-                effective_video = saved_source
+            saved_path = Path(saved_source).resolve() if saved_source else None
+            saved_source_ok = bool(
+                saved_path and saved_path.is_file()
+                and (saved_path == Path(media["path"]).resolve()
+                     or saved_path.is_relative_to(task_dir.parent.resolve())))
+            if saved_source_ok:
+                # 优先沿用上次成片实际使用的 clean_source；它已经包含剪段、画幅适配
+                # 和开场章节（intro_padded.mp4），不能再被 prev_dir/fitted.mp4 覆盖。
+                effective_video = str(saved_path)
                 effective_media = inspect_media(effective_video)
-            elif deleted or (fit_plan and not fit_plan.get("skipped")):
-                if not any((prev_dir / n).is_file() for n in ("trimmed.mp4", "fitted.mp4")):
-                    raise ValueError("上次剪辑素材已清理，请重新生成。")
-            if fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
-                effective_video = str(prev_dir / "fitted.mp4")
-                effective_media = inspect_media(effective_video)
-                fit_report = task_dir / "fit_report.json"
-                write_json(fit_report, fit_plan)
-            elif deleted and (prev_dir / "trimmed.mp4").is_file():
-                effective_video = str(prev_dir / "trimmed.mp4")
-                effective_media = inspect_media(effective_video)
+                if fit_plan and not fit_plan.get("skipped"):
+                    fit_report = task_dir / "fit_report.json"
+                    write_json(fit_report, fit_plan)
+            else:
+                if deleted or (fit_plan and not fit_plan.get("skipped")):
+                    if not any((prev_dir / n).is_file() for n in ("trimmed.mp4", "fitted.mp4")):
+                        raise ValueError("上次剪辑素材已清理，请重新生成。")
+                if fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
+                    effective_video = str(prev_dir / "fitted.mp4")
+                    effective_media = inspect_media(effective_video)
+                    fit_report = task_dir / "fit_report.json"
+                    write_json(fit_report, fit_plan)
+                elif deleted and (prev_dir / "trimmed.mp4").is_file():
+                    effective_video = str(prev_dir / "trimmed.mp4")
+                    effective_media = inspect_media(effective_video)
             cache_hit = True
             write_json(task_dir / "deletions.json", deleted)
             transcript.save(str(task_dir / "mapped_transcript.json"))
@@ -674,7 +683,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             if not c_report["validation"]["ok"]:
                 warnings.append("C 字幕规则检查有待复核项，详情见 subtitle_report.json；未计为质量验收通过。")
         allow_empty = bool(options.allow_empty_subtitles or options.edited_subtitles)
-        segments = canonical_segments(segments, transcript.duration, allow_empty=allow_empty)
+        # 校对文字重烧时，字幕清单来自上一次成片时间轴；若上一次带开场章节，
+        # effective_media 已包含 1.2s 开场，不能再用原转写时长校验而误判越界。
+        subtitle_duration = effective_media["duration"] if options.edited_subtitles else transcript.duration
+        segments = canonical_segments(segments, subtitle_duration, allow_empty=allow_empty)
         applied_corrections, skipped_corrections = candidate_contract.apply_corrections(
             segments, candidate_items, plans)
         for row in skipped_corrections:
@@ -802,23 +814,26 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                         f"{total_ms // 60000:02d}:{(total_ms // 1000) % 60:02d}.{total_ms % 1000:03d} {match[3]}")
                 chapter_text = "\n".join(mapped_lines)
             shift_ms = 0
+            intro_already_present = Path(effective_video).name == "intro_padded.mp4"
             if has_opening_chapter(chapter_text):
                 from .output.local import SubtitleSegment
                 # 重烧输入若已是上次生成的 intro_padded.mp4，说明 1.2s 开场已存在，
-                # 只平移字幕/章节卡时间，不能再叠加第二次开场。
-                if Path(effective_video).name != "intro_padded.mp4":
+                # 字幕时间轴也已在旧任务里平移过，不能再叠加第二次开场或第二次平移；
+                # 章节卡仍按 1.2s 偏移放置，但不应再次平移已含偏移的字幕事件。
+                if not intro_already_present:
                     intro_video = task_dir / "intro_padded.mp4"
                     prepend_silent_intro(effective_video, intro_video, seconds=1.2)
                     effective_video = str(intro_video)
+                    segments = [
+                        SubtitleSegment(s.index, round(float(s.start) + 1.2, 3), round(float(s.end) + 1.2, 3), s.text)
+                        for s in segments
+                    ]
+                    write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
+                    write_srt(segments, task_dir / "subtitles.srt")
                 shift_ms = 1200
-                segments = [
-                    SubtitleSegment(s.index, round(float(s.start) + 1.2, 3), round(float(s.end) + 1.2, 3), s.text)
-                    for s in segments
-                ]
-                write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
-                write_srt(segments, task_dir / "subtitles.srt")
             if chapter_text.strip():
-                asset = cards(asset, chapter_text, expected_duration, task_dir, shift_ms=shift_ms)
+                asset = cards(asset, chapter_text, expected_duration, task_dir, shift_ms=shift_ms,
+                              shift_existing=not intro_already_present)
             else:
                 warnings.append("所有章节时间都被剪掉，未生成章节卡。")
         rendered = render_video(effective_video, asset, final_path, **audio_options)

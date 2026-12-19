@@ -310,11 +310,11 @@ def prepend_silent_intro(video_path, output_path, seconds=1.2):
     return output_path
 
 
-def cards(asset, raw, duration, folder, shift_ms=0):
+def cards(asset, raw, duration, folder, shift_ms=0, shift_existing=True):
     import pysubs2
     from .subtitle_style import _ass_text
     subs = pysubs2.load(str(asset), encoding="utf8")
-    if shift_ms:
+    if shift_ms and shift_existing:
         for ev in subs.events:
             ev.start += shift_ms
             ev.end += shift_ms

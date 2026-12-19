@@ -336,6 +336,61 @@ def test_cleared_cue_is_skipped_and_numbering_stays_continuous(workflow):
     assert result["visible_subtitles"] == 1
 
 
+def test_reburn_with_intro_keeps_shifted_subtitles_and_allows_cleared(workflow, monkeypatch):
+    from dataclasses import replace
+    from videocut import studio
+    from videocut.render import effects as fx
+
+    prepends = []
+
+    def fake_intro(video, output, seconds=1.2):
+        prepends.append((str(video), str(output)))
+        Path(output).write_bytes(b"intro")
+        return output
+
+    def inspect(path):
+        name = Path(path).name
+        return dict(path=str(Path(path).resolve()),
+                    duration=3.2 if name in {"intro_padded.mp4", "final.mp4"} else 2.0,
+                    width=640, height=360, rotation=0, direction="横屏", fps=25,
+                    video_codec="h264", audio_codec="aac")
+
+    monkeypatch.setattr(studio, "prepend_silent_intro", fake_intro)
+    monkeypatch.setattr(pipeline, "inspect_media", inspect)
+
+    def fake_fit(video, dest, orientation, mode):
+        Path(dest).write_bytes(b"fit")
+        return dict(mode="scale", video=str(Path(dest).resolve()), skipped=False,
+                    subject_kept=True, subject_box_px=[1, 1, 2, 2],
+                    src_res=[640, 360], dst_res=[1920, 1080])
+
+    monkeypatch.setattr(fx, "fit_video", fake_fit)
+    base = pipeline.generate(replace(workflow, chapters="00:00 开场",
+                                     target_orientation="landscape", fit_mode="auto"))
+    assert len(prepends) == 1
+    assert not base["fit"].get("skipped") and Path(base["clean_source"]).name == "intro_padded.mp4"
+    manifest = json.loads(Path(base["subtitles"]).read_text(encoding="utf-8"))
+    assert manifest and max(float(s["end"]) for s in manifest) > 2.05
+
+    reburned = pipeline.generate(replace(
+        workflow, reburn_task=base["task_id"], chapters="00:00 开场",
+        target_orientation="landscape", fit_mode="auto",
+        edited_subtitles=tuple(dict(s) for s in manifest)))
+    after = json.loads(Path(reburned["subtitles"]).read_text(encoding="utf-8"))
+    assert [s["start"] for s in after] == [s["start"] for s in manifest]
+    assert [s["end"] for s in after] == [s["end"] for s in manifest]
+    assert len(prepends) == 1
+
+    cleared = pipeline.generate(replace(
+        workflow, reburn_task=base["task_id"], chapters="00:00 开场",
+        target_orientation="landscape", fit_mode="auto",
+        edited_subtitles=tuple(dict(s, text="") for s in manifest),
+        allow_empty_subtitles=True))
+    assert cleared["visible_subtitles"] == 0
+    assert Path(cleared["srt"]).read_text(encoding="utf-8") == ""
+    assert len(prepends) == 1
+
+
 def test_manual_cuts_merge_and_never_duplicate_a_character(workflow, monkeypatch):
     state = fake_cut(monkeypatch)
     options = replace(workflow, manual_cuts=({"start": 0.3, "end": 0.6},
