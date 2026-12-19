@@ -272,6 +272,17 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     else:
                         rows = json.loads(Path(result["subtitles"]).read_text(encoding="utf8"))
                         self.json(dict(suggestions=corrections(rows)))
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/cut-suggestions", path):
+                    if length > 1024:
+                        raise ValueError("请求过大。")
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(payload, dict):
+                        raise ValueError("请求必须是一个对象。")
+                    job = manager.snapshot(match[1])
+                    if job["status"] != "completed":
+                        raise ValueError("请先完成出片。")
+                    from .clip_review import suggestions
+                    self.json(suggestions(job["result"], refresh=payload.get("refresh") is True))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/edit-draft", path):
                     if length > 1048576:
                         raise ValueError("草稿过大。")
@@ -379,12 +390,17 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if reburn_task is not None or edited_subtitles is not None:
                         if not isinstance(reburn_task, str) or not re.fullmatch(r"[a-f0-9]{32}", reburn_task):
                             raise ValueError('重新烧录来源任务无效。')
-                        if not isinstance(edited_subtitles, list) or not edited_subtitles:
+                        if not isinstance(edited_subtitles, list) or (not edited_subtitles and data.get("allow_empty_subtitles") is not True):
                             raise ValueError('修改后的字幕列表不能为空。')
                         edited_subtitles = tuple(edited_subtitles)
                     if mode == 'quick' and auto:
                         raise ValueError('快剪不支持自动应用精简，请先审阅后勾选。')
                     duration = metadata["media"]["duration"]
+                    if reburn_task:
+                        prior = manager.snapshot(reburn_task)
+                        if prior["status"] != "completed" or Path(prior["options"]["video"]).resolve() != Path(metadata["media"]["path"]).resolve():
+                            raise ValueError("剪辑来源与当前视频不一致。")
+                        duration = prior["result"]["output_media"]["duration"]
 
                     def rows(name, limit=200):
                         value = data.get(name, [])

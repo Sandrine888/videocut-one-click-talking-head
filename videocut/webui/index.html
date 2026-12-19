@@ -474,6 +474,8 @@
         <section class="timeline">
           <div class="row">
             <h2 data-i="audio-lines">时间轴</h2>
+            <button id="manual-cut-open" class="primary" data-i="scissors">手动剪片段</button>
+            <button id="clip-review-open" class="soft">剪切建议 <span id="clip-count">待检测</span></button>
             <div class="mono">
               <b id="now">00:00</b> / <span id="duration"></span>
             </div>
@@ -502,6 +504,7 @@
               />
             </div>
           </div>
+          <div id="clip-overview" role="status">剪切建议待检测；可随时使用“手动剪片段”。</div>
         </section>
       </section>
     </main>
@@ -619,6 +622,26 @@
       <a id="content-candidates-download" download hidden>重点与章节原话候选</a>
       <a id="speech-protections-download" download hidden>轻声/拖尾/下一字保护区间</a>
       <a id="speaker-report-download" download hidden>说话人归属与待校对标记</a>
+    </dialog>
+    <dialog id="clip-editor">
+      <h2>手动剪片段 · 剪切建议</h2>
+      <p class="help">以下时间均对应当前视频。可删除有声片段；勾选建议后才会删除。生成新版本，原成片保留。</p>
+      <video id="clip-player" controls playsinline preload="metadata"></video>
+      <div class="clip-range">
+        <label>起点（秒）<input id="clip-start" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-start" class="soft">当前位置设为起点</button>
+        <label>终点（秒）<input id="clip-end" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-end" class="soft">当前位置设为终点</button>
+        <button id="clip-add" class="primary">加入删除列表</button>
+      </div>
+      <p id="clip-feedback" role="status"></p>
+      <div class="row clip-heading"><h3>待删除片段</h3><button id="clip-undo" class="soft">撤销上一步</button></div>
+      <div id="clip-ranges"></div>
+      <p id="clip-impact" role="status"></p>
+      <div class="row clip-heading"><h3>剪切建议</h3><button id="clip-detect" class="soft">检测剪切建议</button></div>
+      <p id="clip-review-status" role="status">正在准备本地检测…</p>
+      <div id="clip-suggestions"></div>
+      <button id="clip-submit" class="primary full" disabled>请选择要删除的片段</button>
     </dialog>
     <dialog id="suggest">
       <h2>精简建议</h2>

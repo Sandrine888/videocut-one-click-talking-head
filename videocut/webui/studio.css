@@ -2052,3 +2052,28 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 .preset[data-layout]::before { display: block; font-size: 10px; content: attr(data-title); }
 .preset[data-layout="quote"]::before { content: ""; width: 26px; height: 3px; margin: 2px auto; background: currentColor; }
 .preset[data-layout="steps"], .preset[data-layout="interview"] { text-align: left; }
+/* Current-video editing: shared studio palette, explicit controls on all sizes. */
+#clip-editor { width: min(940px, 94vw); }
+#clip-player { width: 100%; max-height: 36svh; background: #101114; border-radius: 10px; }
+.clip-range { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.clip-range label { display: grid; gap: 6px; flex: 1 1 130px; }
+.clip-range input { width: 100%; }
+.clip-heading { margin-top: 18px; justify-content: space-between; }
+.clip-item { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.clip-item > span, .clip-item > label { flex: 1; }
+.clip-item label { display: grid; grid-template-columns: auto 1fr; gap: 7px; }
+.clip-item input { align-self: start; accent-color: var(--accent, #b8f46a); }
+.clip-item small { grid-column: 2; color: var(--muted); }
+#clip-feedback, #clip-impact, #clip-review-status { line-height: 1.6; }
+#clip-submit { margin-top: 18px; }
+#clip-editor button:disabled { opacity: .45; cursor: not-allowed; }
+#clip-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 8px; color: var(--muted); font-size: 12px; }
+#clip-overview button { font-size: 12px; padding: 6px 10px; }
+#editor > .timeline > .row { flex-wrap: wrap; }
+#editor > .timeline { height: auto; min-height: 235px; }
+@media (max-width: 600px) {
+  .clip-item { flex-wrap: wrap; }
+  .clip-item > label, .clip-item > span { flex-basis: 100%; }
+  .clip-range button { flex: 1 1 40%; }
+  #clip-overview { align-items: start; }
+}

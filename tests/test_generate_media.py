@@ -181,6 +181,44 @@ def test_export_without_visible_subtitles_keeps_audio_and_video(real_video, tmp_
     run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
 
 
+def test_recut_current_video_keeps_text_and_does_not_repeat_previous_cut(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    folder = str(tmp_path / "recut")
+    original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder))
+    original_bytes = Path(original["video"]).read_bytes()
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", lambda *a, **kw: pytest.fail("Do not re-run ASR for manual edits"))
+    edited = ({"index": 1, "start": .2, "end": .9, "text": "香蕉"},)
+    cut = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder,
+        reburn_task=original["task_id"], edited_subtitles=edited,
+        manual_cuts=({"start": 1, "end": 2},), allow_empty_subtitles=True))
+    assert abs(cut["output_media"]["duration"] - 2) <= .1
+    assert "香蕉" in Path(cut["srt"]).read_text(encoding="utf8")
+    second = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder,
+        reburn_task=cut["task_id"], edited_subtitles=edited,
+        manual_cuts=({"start": 1, "end": 1.5},), allow_empty_subtitles=True))
+    assert abs(second["output_media"]["duration"] - 1.5) <= .1
+    assert Path(original["video"]).read_bytes() == original_bytes
+    run_process([tool("ffmpeg"), "-v", "error", "-i", second["video"], "-f", "null", "-"])
+
+
+def test_recut_intro_tail_uses_current_not_original_duration(real_video, tmp_path, monkeypatch):
+    from videocut import media
+    process = media.run_process
+    monkeypatch.setattr(media, "run_process", lambda args, **kw: process(args, **{**kw, "timeout": 20}))
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    folder = str(tmp_path / "intro-recut")
+    original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder, chapters="00:00 开场"))
+    assert original["output_media"]["duration"] > 4
+    assert original["output_media"]["audio_channels"] == 1
+    edited = tuple(json.loads(Path(original["subtitles"]).read_text(encoding="utf8")))
+    cut = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder,
+        reburn_task=original["task_id"], edited_subtitles=edited,
+        manual_cuts=({"start": 3.5, "end": 4.0},), allow_empty_subtitles=True))
+    assert abs(cut["output_media"]["duration"] - 3.7) <= .1
+    subs = json.loads(Path(cut["subtitles"]).read_text(encoding="utf8"))
+    assert subs[0]["start"] >= 1.2
+
+
 def test_speed_and_crossfade_render_matches_the_planned_duration(real_video, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
     fast = pipeline.generate(pipeline.GenerateOptions(

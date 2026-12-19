@@ -30,6 +30,25 @@ def service(tmp_path, monkeypatch):
         server.shutdown(); server.server_close(); server.manager.close(); thread.join(3)
 
 
+def test_cut_suggestions_endpoint_uses_completed_job_and_current_timeline(service, monkeypatch):
+    from videocut import clip_review
+    server, url, client = service
+    task_id = "c" * 32
+    server.manager._jobs[task_id] = dict(task_id=task_id, status="completed", result={"marker": "current"})
+    seen = []
+    def detect(result, **kwargs):
+        seen.append((result, kwargs))
+        return {"timeline": "current", "suggestions": [{"id": "one", "start": .1, "end": .5, "deletable": True}]}
+    monkeypatch.setattr(clip_review, "suggestions", detect)
+    data = json.load(client.open(Request(url + f"/api/jobs/{task_id}/cut-suggestions", data=b'{"refresh":true}')))
+    assert data["timeline"] == "current" and data["suggestions"][0]["id"] == "one"
+    assert seen == [({"marker": "current"}, {"refresh": True})]
+    server.manager._jobs[task_id]["status"] = "running"
+    with pytest.raises(HTTPError) as error:
+        client.open(Request(url + f"/api/jobs/{task_id}/cut-suggestions", data=b'{}'))
+    assert error.value.code == 400 and len(seen) == 1
+
+
 def test_api_rejects_missing_session(service):
     _, url, _ = service
     with pytest.raises(HTTPError) as error:

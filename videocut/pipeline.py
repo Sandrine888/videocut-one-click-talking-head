@@ -303,7 +303,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             except (KeyError, TypeError, ValueError):
                 raise ValueError(f"第 {number} 段手动剪段缺少起止时间。") from None
             if not (math.isfinite(start) and math.isfinite(end)) or start < 0 \
-                    or end <= start or end > media["duration"] + 0.05:
+                    or end <= start or (not options.reburn_task and end > media["duration"] + 0.05):
                 raise ValueError(f"第 {number} 段手动剪段超出原片范围。")
             manual_cuts.append(dict(start=round(start, 3), end=round(end, 3)))
         candidate_items = candidate_contract.normalize(options.candidates, media["duration"])
@@ -378,6 +378,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         plans, expected_duration = None, media["duration"]
         effective_media = dict(media)
         punctuation_report = None
+        reburn_segments = None
         from .quality import video_plan, prepare_for_edit
         source_plan = video_plan(media)
         fit_plan, fit_report = None, None
@@ -405,14 +406,49 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             elif deleted or (fit_plan and not fit_plan.get("skipped")):
                 if not any((prev_dir / n).is_file() for n in ("trimmed.mp4", "fitted.mp4")):
                     raise ValueError("上次剪辑素材已清理，请重新生成。")
-            if fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
+            if effective_video != saved_source and fit_plan and not fit_plan.get("skipped") and (prev_dir / "fitted.mp4").is_file():
                 effective_video = str(prev_dir / "fitted.mp4")
                 effective_media = inspect_media(effective_video)
                 fit_report = task_dir / "fit_report.json"
                 write_json(fit_report, fit_plan)
-            elif deleted and (prev_dir / "trimmed.mp4").is_file():
+            elif effective_video != saved_source and deleted and (prev_dir / "trimmed.mp4").is_file():
                 effective_video = str(prev_dir / "trimmed.mp4")
                 effective_media = inspect_media(effective_video)
+            # Current-video edits must run on the clean output timeline, never
+            # on the original input. Preserve text edits and avoid a new ASR pass.
+            if manual_cuts:
+                from .clip_review import current_transcript, remap_edited_cues
+                from .editor import build_plan, plan_duration, cut_video
+                from .commands.cut_cmd import remap_transcript_for_cut
+                if not saved_source or effective_video != saved_source:
+                    raise ValueError("当前无字幕素材不可用，不能安全剪辑，请重新生成。")
+                transcript = current_transcript(prev_result, effective_video)
+                duration = effective_media["duration"]
+                if any(r["end"] > duration + .05 for r in manual_cuts):
+                    raise ValueError("手动剪段超出当前视频范围。")
+                # Use actual current media duration including an optional intro.
+                transcript.duration = duration
+                plans = build_plan(manual_cuts, duration)
+                expected_duration = plan_duration(plans)
+                if expected_duration < .2:
+                    raise ValueError("剪辑将删除全部内容，请至少保留 0.2 秒。")
+                source_cues = list(options.edited_subtitles or json.loads(Path(prev_result["subtitles"]).read_text(encoding="utf8")))
+                source_cues = [asdict(s) for s in canonical_segments(source_cues, duration, allow_empty=True)]
+                reburn_segments, origins = remap_edited_cues(source_cues, plans, transcript)
+                layout_rows = template.get("layout_rows", {})
+                template["layout_rows"] = {new: layout_rows[old] for new, old in origins.items() if old in layout_rows}
+                template["subtitle_style"] = {**(template.get("subtitle_style") or {}), "layout_rows": template["layout_rows"]}
+                edited_video = task_dir / "trimmed.mp4"
+                if not cut_video(effective_video, str(edited_video), manual_cuts, duration):
+                    raise RuntimeError("手动剪辑失败，请查看详细日志。")
+                effective_video = str(edited_video)
+                effective_media = inspect_media(effective_video)
+                if abs(effective_media["duration"] - expected_duration) > max(.1, expected_duration * .02):
+                    raise ValueError("剪辑结果时长与计划不一致。")
+                transcript = remap_transcript_for_cut(transcript, manual_cuts)
+                deleted = [dict(row, manual=True) for row in manual_cuts]
+                fit_plan = None
+                warnings.append("已按当前视频时间轴剪辑，保留原任务可随时返回；跨切点的自改文字需预览复核。")
             cache_hit = True
             write_json(task_dir / "deletions.json", deleted)
             transcript.save(str(task_dir / "mapped_transcript.json"))
@@ -640,7 +676,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append("重点/章节原话候选未生成：" + str(exc))
 
         emit("字幕", "running", "正在整理字幕与时间轴。")
-        if options.edited_subtitles:
+        if reburn_segments is not None:
+            segments = reburn_segments
+            subtitle_report = None
+        elif options.edited_subtitles is not None:
             segments = list(options.edited_subtitles)
             subtitle_report = None
         elif adapters.subtitle_builder:
@@ -786,7 +825,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                                  music_volume=options.music_volume)
         if extra_fonts:
             audio_options["extra_fonts"] = tuple(str(path) for path in extra_fonts)
-        if options.chapters.strip() and asset is None:
+        if options.reburn_task and manual_cuts and options.chapters.strip():
+            warnings.append("手动剪辑后的章节卡需重新定位，本次未叠加旧章节卡。")
+        elif options.chapters.strip() and asset is None:
             warnings.append("本次没有可见字幕，章节卡未生成。")
         elif options.chapters.strip():
             from .studio import cards, has_opening_chapter, prepend_silent_intro

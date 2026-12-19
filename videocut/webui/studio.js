@@ -1411,7 +1411,155 @@ function setupEditor(report) {
     notice("已恢复本机草稿，可用右上角重置按钮还原。");
   }
   if ((r.action === "review" && r.suggestions?.length) || noiseRows.length) openModal("suggest");
+  ed.clipCuts = draft?.clipCuts || [];
+  ed.clipSelected = new Set(draft?.clipSelected || []);
+  ed.clipSuggestions = draft?.clipSuggestions || [];
+  ed.clipUndo = [];
+  ed.clipReady = false;
+  renderClipReview();
+  loadClipReview(ed);
 }
+// Manual deletion and review use the current clean video's time axis.
+function mergedClipCuts(ed) {
+  const rows = [...(ed.clipCuts || []), ...(ed.clipSuggestions || [])
+    .filter(s => s.deletable && ed.clipSelected?.has(s.id))]
+    .map(s => ({start: +s.start, end: +s.end})).sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const row of rows) {
+    const last = merged.at(-1);
+    if (last && row.start <= last.end) last.end = Math.max(last.end, row.end);
+    else merged.push({...row});
+  }
+  return merged;
+}
+const clipTime = t => fmt(t) + "." + String(Math.round((t % 1) * 100)).padStart(2, "0");
+function clipCheckpoint(ed) {
+  ed.clipUndo.push({cuts: structuredClone(ed.clipCuts), selected: [...ed.clipSelected]});
+  if (ed.clipUndo.length > 100) ed.clipUndo.shift();
+}
+function clipChanged() {
+  state.editor.dirty = state.editor.unsaved = true;
+  $("saved").textContent = "剪切待生成";
+  renderClipReview();
+}
+function clipListen(start, end) {
+  const video = $("clip-player");
+  video.currentTime = Math.max(0, start - .6);
+  video.ontimeupdate = () => { if (video.currentTime >= end + .6) video.pause(); };
+  video.play().catch(() => notice("视频正在加载，请点击播放器播放。"));
+}
+function renderClipReview() {
+  const ed = state.editor;
+  if (!ed) return;
+  $("clip-ranges").replaceChildren();
+  for (const [i, cut] of (ed.clipCuts || []).entries()) {
+    const row = document.createElement("div");
+    row.className = "clip-item";
+    const text = document.createElement("span");
+    text.textContent = `${clipTime(cut.start)}–${clipTime(cut.end)} · ${(cut.end - cut.start).toFixed(2)} 秒`;
+    const listen = document.createElement("button"), restore = document.createElement("button");
+    listen.textContent = "试听"; listen.className = restore.className = "soft";
+    listen.onclick = () => clipListen(cut.start, cut.end);
+    restore.textContent = "恢复保留";
+    restore.onclick = () => { clipCheckpoint(ed); ed.clipCuts.splice(i, 1); clipChanged(); };
+    row.append(text, listen, restore);
+    $("clip-ranges").append(row);
+  }
+  if (!ed.clipCuts?.length) $("clip-ranges").textContent = "尚未手动选段。播放到起点和终点分别标记，然后加入删除列表。";
+  $("clip-suggestions").replaceChildren();
+  for (const suggestion of ed.clipSuggestions || []) {
+    const row = document.createElement("div"), label = document.createElement("label");
+    row.className = "clip-item";
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.checked = ed.clipSelected.has(suggestion.id);
+    box.disabled = !suggestion.deletable;
+    box.onchange = () => {
+      clipCheckpoint(ed);
+      if (box.checked) ed.clipSelected.add(suggestion.id); else ed.clipSelected.delete(suggestion.id);
+      clipChanged();
+    };
+    const text = document.createElement("span"), why = document.createElement("small");
+    text.textContent = `${clipTime(suggestion.start)}–${clipTime(suggestion.end)} · ${suggestion.kind || "待确认"} ${suggestion.text || ""}`;
+    why.textContent = suggestion.reason + (suggestion.deletable ? " · 待你确认" : " · 已保护，不删除");
+    label.append(box, text, why);
+    const listen = document.createElement("button");
+    listen.className = "soft"; listen.textContent = "试听前后文";
+    listen.onclick = () => clipListen(suggestion.start, suggestion.end);
+    row.append(label, listen);
+    $("clip-suggestions").append(row);
+  }
+  const cuts = mergedClipCuts(ed), removed = cuts.reduce((sum, c) => sum + c.end - c.start, 0);
+  $("clip-impact").textContent = `待删除 ${cuts.length} 段（重叠已合并），预计缩短 ${removed.toFixed(2)} 秒；生成后约 ${Math.max(0, ed.duration - removed).toFixed(2)} 秒。`;
+  $("clip-submit").disabled = !cuts.length || ed.duration - removed < .2;
+  $("clip-submit").textContent = cuts.length ? `应用剪切并生成 · 缩短 ${removed.toFixed(2)} 秒` : "请选择要删除的片段";
+  $("clip-undo").disabled = !ed.clipUndo?.length;
+  const count = (ed.clipSuggestions || []).filter(s => s.deletable).length;
+  $("clip-count").textContent = ed.clipReady ? `${count} 条` : ed.clipLoading ? "检测中…" : "待检测";
+  $("clip-overview").replaceChildren();
+  const summary = document.createElement("b");
+  summary.textContent = ed.clipReady ? `剪切建议 ${count} 条 · 已选 ${ed.clipSelected.size} 条` : ed.clipLoading ? "正在检测语气词、重复与疑似无人声…" : "剪切建议未完成检测 · 点击查看或重试";
+  $("clip-overview").append(summary);
+  for (const item of (ed.clipSuggestions || []).filter(s => s.deletable).slice(0, 3)) {
+    const button = document.createElement("button");
+    button.className = "soft";
+    button.textContent = `${clipTime(item.start)} ${item.kind || "待确认"} · 查看建议`;
+    button.onclick = () => openClipEditor(true);
+    $("clip-overview").append(button);
+  }
+}
+async function loadClipReview(ed, refresh = false) {
+  if (ed.clipLoading) return;
+  ed.clipLoading = true;
+  $("clip-detect").disabled = true;
+  $("clip-review-status").textContent = "正在本机检测语气词、重说和疑似无人声，原片不会被自动修改…";
+  renderClipReview();
+  try {
+    const report = await post(`/api/jobs/${ed.job.task_id}/cut-suggestions`, {refresh});
+    if (state.editor !== ed) return;
+    ed.clipSuggestions = report.suggestions;
+    ed.clipReady = true;
+    const ids = new Set(report.suggestions.filter(s => s.deletable).map(s => s.id));
+    ed.clipSelected = new Set([...ed.clipSelected].filter(id => ids.has(id)));
+    $("clip-review-status").textContent = report.suggestions.length ? report.note : "本地检测未发现可靠候选。仍可手动剪段；语义废话建议需配置进阶 API。";
+  } catch (error) {
+    if (state.editor === ed) $("clip-review-status").textContent = "建议检测未完成：" + error.message + "。可重试，也可以手动选段。";
+  } finally {
+    ed.clipLoading = false;
+    if (state.editor === ed) { $("clip-detect").disabled = false; renderClipReview(); }
+  }
+}
+function openClipEditor(review = false) {
+  const ed = state.editor, video = $("clip-player");
+  player.pause();
+  const url = ed.base + "/clean_source";
+  if (video.getAttribute("src") !== url) {
+    video.src = url;
+    video.onloadedmetadata = () => { video.currentTime = Math.min(player.currentTime, video.duration); };
+  } else video.currentTime = player.currentTime;
+  $("clip-feedback").textContent = "可手动输入秒数，或用播放器定位后标记。字幕清空只隐藏文字；此处会剪掉音画。";
+  $("clip-start").max = $("clip-end").max = ed.duration;
+  openModal("clip-editor");
+  if (review) $("clip-review-status").scrollIntoView({block: "nearest"});
+}
+$("manual-cut-open").onclick = () => openClipEditor();
+$("clip-review-open").onclick = () => openClipEditor(true);
+$("clip-mark-start").onclick = () => { $("clip-start").value = $("clip-player").currentTime.toFixed(2); };
+$("clip-mark-end").onclick = () => { $("clip-end").value = $("clip-player").currentTime.toFixed(2); };
+$("clip-add").onclick = () => {
+  const ed = state.editor, start = +$("clip-start").value, end = +$("clip-end").value;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < .02 || end > ed.duration)
+    return $("clip-feedback").textContent = "起点必须早于终点，至少选择 0.02 秒，并且不能超出片长。";
+  clipCheckpoint(ed); ed.clipCuts.push({start, end}); clipChanged();
+  $("clip-feedback").textContent = "已加入删除列表；点击下方“应用剪切并生成”才会生效。";
+};
+$("clip-undo").onclick = () => {
+  const ed = state.editor, previous = ed.clipUndo.pop();
+  if (previous) { ed.clipCuts = previous.cuts; ed.clipSelected = new Set(previous.selected); clipChanged(); }
+};
+$("clip-detect").onclick = () => loadClipReview(state.editor, true);
+$("clip-submit").onclick = () => $("reburn").click();
+$("clip-editor").addEventListener("close", () => { $("clip-player").pause(); });
+
 function renderCueRows(ed) {
   const cues = ed.cues;
   ed.boxes = [];
@@ -1590,7 +1738,7 @@ function editorOptions() {
         ? "normalize"
         : "original",
     music: on("bgm"),
-    ...(on("bgm") ? {music_track: $("edit-music-track").value, music_volume: +$("edit-music-volume").value / 100} : {}),
+    ...(on("bgm") ? {music_track: $("edit-music-track").value, music_volume: +$("edit-music-volume").value / 100} : {music_track: null, music_volume: null}),
   };
 }
 function saveDraft() {
@@ -1603,6 +1751,9 @@ function saveDraft() {
         fillerHidden: Array.isArray(ed.fillers) ? [...ed.fillerHidden] : undefined,
         text: ed.boxes.map((b) => b.value),
         cues: ed.retimed ? ed.cues : undefined,
+        clipCuts: ed.clipCuts || [],
+        clipSelected: [...(ed.clipSelected || [])],
+        clipSuggestions: ed.clipSuggestions || [],
       }),
     );
     $("saved").textContent = "已存本机草稿";
@@ -1641,6 +1792,10 @@ $("revert").onclick = () => {
     fitBox(b);
   });
   ed.dirty = ed.unsaved = false;
+  ed.clipCuts = [];
+  ed.clipSelected = new Set();
+  ed.clipUndo = [];
+  renderClipReview();
   setEditorOptions(ed.job.options);
   $("saved").textContent = "已生成";
   showSource(false);
@@ -1995,22 +2150,29 @@ function drawReel(src, duration) {
 }
 $("reburn").onclick = () => {
   const ed = state.editor;
-  if (!ed.boxes.length)
-    return errorText(Error("没有可用的字幕轨，无法重新烧录。"));
   const edited = ed.boxes.map((box, i) => ({
     ...ed.cues[i],
     text: box.value.trim(),
   }));
-  const bad = edited.find((c) => !c.text || c.text.split("\n").length > 2);
+  const bad = edited.find((c) => c.text.split("\n").length > 2);
   if (bad)
-    return errorText(Error("第 " + bad.index + " 条字幕请保留一至两行文字。"));
-  saveDraft();
+    return errorText(Error("第 " + bad.index + " 条字幕最多保留两行文字，也可清空。"));
+  const cuts = mergedClipCuts(ed);
+  if (cuts.length && ed.duration - cuts.reduce((sum, c) => sum + c.end - c.start, 0) < .2)
+    return notice("请至少保留 0.2 秒视频。");
+  if (!saveDraft()) return;
+  $("clip-editor").close();
+  $("export").close();
   submit([
     {
       ...reuse(ed.job),
       ...editorOptions(),
       reburn_task: ed.job.task_id,
       edited_subtitles: edited,
+      allow_empty_subtitles: true,
+      manual_cuts: cuts,
+      base_task: ed.job.task_id,
+      ...(cuts.length ? {chapters: ""} : {}),
     },
   ]);
 };

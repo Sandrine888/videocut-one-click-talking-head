@@ -120,7 +120,8 @@ def inspect_media(path, *, require_audio=True):
                 fps=fps, nominal_rate=video.get("r_frame_rate"), transfer=video.get("color_transfer"),
                 primaries=video.get("color_primaries"), matrix=video.get("color_space"),
                 pixel_format=video.get("pix_fmt"), video_codec=video.get("codec_name"),
-                audio_codec=audio.get("codec_name") if audio else None)
+                audio_codec=audio.get("codec_name") if audio else None,
+                audio_channels=int(audio.get("channels", 0)) if audio else 0)
 
 
 def _link_or_copy(source, target):
@@ -186,14 +187,17 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
         if suffix == ".ass":
             filter_arg = with_bundled_fonts(filter_arg, extra_fonts=extra_fonts, workdir=workdir)
         filter_arg = ",".join([*video["filters"], filter_arg])
+    # High-bitrate mono AAC can stall the native encoder on a leading silent
+    # intro. 128k is sufficient for one channel; keep 192k for stereo tracks.
+    audio_bitrate = "128k" if input_media.get("audio_channels") == 1 else "192k"
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
-                     ["-c:a", "aac", "-b:a", "192k", "-t", str(input_media["duration"])])
+                     ["-c:a", "aac", "-b:a", audio_bitrate, "-t", str(input_media["duration"])])
     if audio["filters"]:
         # Dynamic loudnorm can pad its last block to 100 ms. Bound audio only,
         # leaving video frames and the existing duration check untouched.
         audio["filters"].append(f"atrim=end={input_media['duration']:.9f}")
         audio_options = ["-af", ",".join(audio["filters"]), "-ar", "48000",
-                         "-c:a", "aac", "-b:a", "192k"]
+                         "-c:a", "aac", "-b:a", audio_bitrate]
     music_input = []
     audio_map = ["-map", "0:a:0"]
     if music is not None and music is not False:
