@@ -1537,6 +1537,7 @@ function setupEditor(report) {
 function renderCueRows(ed) {
   const cues = ed.cues;
   ed.boxes = [];
+  ed.caret = null;
   $("count").textContent = cues.length;
   $("lines").replaceChildren();
   $("lines").scrollTop = 0;
@@ -1553,12 +1554,22 @@ function renderCueRows(ed) {
     box.rows = c.text.split("\n").length;
     box.spellcheck = false;
     box.setAttribute("aria-label", "字幕 " + (i + 1));
+    const rememberCaret = () => {
+      if (state.editor !== ed) return;
+      ed.caret = { index: i, position: box.selectionStart };
+    };
+    box.addEventListener("focus", rememberCaret);
+    box.addEventListener("click", rememberCaret);
+    box.addEventListener("keyup", rememberCaret);
+    box.addEventListener("select", rememberCaret);
+    box.addEventListener("blur", rememberCaret);
     box.onfocus = () => {
       player.pause();
       if (ed.index !== i) seek(c.start + 0.01, false);
     };
     box.oninput = () => {
       fitBox(box);
+      rememberCaret();
       changed(true);
     };
     ed.boxes.push(box);
@@ -2111,29 +2122,59 @@ $("timing").onclick = (e) => {
     i = ed.index,
     c = ed.cues[i];
   if (!c) return notice("请先点击一条字幕的时间码。");
+  const rawText = action === "split" ? ed.boxes[i].value : "",
+    rawCaret =
+      action === "split"
+        ? ed.caret?.index === i
+          ? ed.caret.position
+          : ed.boxes[i].selectionStart
+        : null;
   ed.cues.forEach((cue, n) => (cue.text = ed.boxes[n].value.trim()));
-  const next = ed.cues[i + 1],
+  const prev = ed.cues[i - 1],
+    next = ed.cues[i + 1],
     round = (t) => Math.round(t * 1000) / 1000;
   if (action === "apply-time") {
     if (!applyCueTimes(ed, i, c, next)) return;
   } else if (action === "split") {
-    const chars = Array.from(c.text),
-      cut = Math.ceil(chars.length / 2);
-    if (chars.length < 2 || c.end - c.start < 0.4)
-      return notice("至少需要两个字和 0.4 秒才能拆分。");
-    const mid = round((c.start + c.end) / 2);
+    const parts = CueTime.splitAtCursor(rawText, rawCaret),
+      span = c.end - c.start;
+    if (!parts)
+      return notice("请先在当前字幕文字中放置光标，且光标两侧都要有文字。");
+    if (span < 0.4) return notice("至少需要 0.4 秒才能拆分。");
+    const mid = round(
+      Math.min(
+        c.end - 0.2,
+        Math.max(c.start + 0.2, c.start + span * parts.ratio),
+      ),
+    );
     ed.cues.splice(i + 1, 0, {
       ...c,
-      text: chars.slice(cut).join("").trim(),
+      text: parts.after,
       start: mid,
     });
-    c.text = chars.slice(0, cut).join("").trim();
+    c.text = parts.before;
     c.end = mid;
   } else if (action === "merge") {
     if (!next) return notice("已是最后一句。");
     c.text = (c.text + next.text).replace(/\n/g, "");
     c.end = next.end;
     ed.cues.splice(i + 1, 1);
+  } else if (action === "snap-start") {
+    const target = prev ? prev.end : 0;
+    if (target > c.end - 0.2 + 0.0001)
+      return notice(
+        prev ? "上句终点太靠近本句终点，无法贴合。" : "本句时长不足 0.2 秒，无法贴合视频开头。",
+      );
+    if (Math.abs(target - c.start) < 0.0001) return notice("起点已经贴齐。");
+    c.start = round(target);
+  } else if (action === "snap-end") {
+    const target = next ? next.start : ed.duration;
+    if (target < c.start + 0.2 - 0.0001)
+      return notice(
+        next ? "下句起点太靠近本句起点，无法贴合。" : "本句时长不足 0.2 秒，无法贴合视频结尾。",
+      );
+    if (Math.abs(target - c.end) < 0.0001) return notice("终点已经贴齐。");
+    c.end = round(target);
   } else {
     const field = action.slice(0, -1),
       t = round(c[field] + (action.endsWith("+") ? 0.1 : -0.1));
@@ -2150,8 +2191,21 @@ $("timing").onclick = (e) => {
   changed(true, c.start + 0.01);
   seek(c.start + 0.01);
   $("query").oninput();
-  if (action === "split") notice("已将第 " + (i + 1) + " 句拆分为两条字幕");
+  if (action === "split")
+    notice("已将第 " + (i + 1) + " 句按光标位置拆分为两条字幕");
   else if (action === "merge") notice("已将第 " + (i + 1) + " 句与下一句合并");
+  else if (action === "snap-start")
+    notice(
+      prev
+        ? "已将第 " + (i + 1) + " 句起点贴齐上句终点"
+        : "已将第 " + (i + 1) + " 句起点对齐视频开头",
+    );
+  else if (action === "snap-end")
+    notice(
+      next
+        ? "已将第 " + (i + 1) + " 句终点贴齐下句起点"
+        : "已将第 " + (i + 1) + " 句终点对齐视频结尾",
+    );
   else
     notice(
       "第 " +

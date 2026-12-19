@@ -82,11 +82,26 @@
     return { ok: true, start: round(newStart), end: round(newEnd) };
   }
 
+  function splitAtCursor(raw, cursor) {
+    const text = String(raw == null ? "" : raw);
+    const index = Number(cursor);
+    if (!Number.isInteger(index) || index <= 0 || index >= text.length) return null;
+    const before = text.slice(0, index).trim();
+    const after = text.slice(index).trim();
+    if (!before || !after) return null;
+    return {
+      before,
+      after,
+      ratio: before.length / (before.length + after.length),
+    };
+  }
+
   return {
     formatTenth,
     formatSecondsTenth,
     parseInput,
     validateChange,
+    splitAtCursor,
     MAX_MANUAL_DELTA,
   };
 });

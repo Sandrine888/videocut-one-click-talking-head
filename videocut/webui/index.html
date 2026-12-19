@@ -349,9 +349,28 @@
                 ><button data-edit="start+">起点 +0.1 秒</button
                 ><button data-edit="end-">终点 −0.1 秒</button
                 ><button data-edit="end+">终点 +0.1 秒</button
-                ><button data-edit="split">拆分本句</button
-                ><button data-edit="merge">合并下一句</button>
+                ><button
+                  data-edit="split"
+                  title="按当前字幕文字中最后的光标位置拆分，前后时长按文字长度比例分配"
+                >
+                  拆分本句</button
+                ><button data-edit="merge">合并下一句</button
+                ><button
+                  data-edit="snap-start"
+                  title="起点对齐上句终点；首句对齐视频开头"
+                >
+                  起点贴上句</button
+                ><button
+                  data-edit="snap-end"
+                  title="终点对齐下句起点；末句对齐视频结尾"
+                >
+                  终点接下句</button>
               </div>
+              <p class="help" id="cue-split-help">
+                拆分本句从当前字幕中最后的光标位置切分文字，前后两段时长按文字长度比例分配；
+                起点贴上句/终点接下句会自动对齐相邻字幕的终点/起点（首句对齐视频开头、末句
+                对齐视频结尾），可能一次延长或缩短多秒，不受手动输入 1 秒限制。
+              </p>
             </details>
             <div class="proof">
               <button id="local-review-open" data-i="text-search">

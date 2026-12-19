@@ -2028,7 +2028,7 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 .cue-time-panel input{width:100%;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);font:13px Consolas,monospace}
 .cue-time-panel input:disabled{opacity:.45;cursor:not-allowed}
 .cue-time-panel button{padding:0 12px}
-#cue-time-help{padding:4px 0 8px;margin:0;font-size:12px;line-height:1.45}
+#timing .help{padding:4px 0 8px;margin:0;font-size:12px;line-height:1.45}
 @media(max-width:700px){
 .timeline .mono{font-size:16px}
 .timeline .mono b{font-size:18px}
