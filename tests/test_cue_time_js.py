@@ -59,6 +59,15 @@ const short = {
 };
 assert.equal(CueTime.validateChange(short).ok, false);
 assert.equal(CueTime.validateChange({ ...base, newEnd: 10.1 }).ok, false);
+
+const split = CueTime.splitAtCursor("欢迎使用拾言剪辑", 4);
+assert.equal(split.before, "欢迎使用");
+assert.equal(split.after, "拾言剪辑");
+assert.equal(split.ratio, 0.5);
+assert.equal(CueTime.splitAtCursor("欢迎使用拾言剪辑", 0), null);
+assert.equal(CueTime.splitAtCursor("欢迎使用拾言剪辑", 8), null);
+assert.equal(CueTime.splitAtCursor("ab", 1).ratio, 0.5);
+assert.equal(CueTime.splitAtCursor(" a ", 1), null);
 console.log("ok");
 """
     env = dict(os.environ, CUE_TIME_JS=str(HELPER))
