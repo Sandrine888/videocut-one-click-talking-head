@@ -284,6 +284,8 @@ def _probe_span(video, start, end, window=800):
     # A steady low zero-crossing rate means a sustained pitch, i.e. music under the voice.
     tonal = mid <= 60 and max(crossings) - min(crossings) <= 12
     return dict(peak_db=_db(max(levels)), floor_db=_db(median),
+                typical_peak_db=_db(ordered[min(len(ordered)-1, int(len(ordered)*.9))]),
+                typical_spread_db=round(_db(ordered[min(len(ordered)-1, int(len(ordered)*.9))]) - _db(ordered[int(len(ordered)*.1)]), 1),
                 spread_db=round(_db(max(levels)) - _db(min(levels)), 1),
                 crossing_rate=int(mid), tonal=bool(tonal))
 
@@ -312,6 +314,18 @@ def silence_candidates(video, duration, *, threshold=1.8, padding=0.25, protecte
     if start is not None and duration - start >= threshold:
         spans.append((start, duration))
 
+    # ASR gaps are candidates only. Never equate a missing transcript with silence.
+    protected = sorted((max(0.0, float(a)), min(duration, float(b)))
+                       for a, b in protected if b > a)
+    adaptive = set()
+    if protected:
+        cursor = 0.0
+        for a, b in [*protected, (duration, duration)]:
+            if a - cursor >= threshold and not any(s < a and e > cursor for s, e in spans):
+                spans.append((cursor, a))
+                adaptive.add((cursor, a))
+            cursor = max(cursor, b)
+    spans.sort()
     items = []
     for detected_start, detected_end in spans:
         if detected_end - detected_start < threshold:
@@ -329,18 +343,31 @@ def silence_candidates(video, duration, *, threshold=1.8, padding=0.25, protecte
         )
         overlap = next(((a, b) for a, b in protected if a < end and b > start), None)
         stats = _probe_span(video, detected_start, detected_end)
+        from_gap = (detected_start, detected_end) in adaptive
+        item["detection"] = "speech_gap_audio_review" if from_gap else "energy_threshold"
         if stats is None:
             item["evidence"] = {"probed": False}
             item["protect_reason"] = "音频探测失败，已回退到保守边界，需要人工确认。"
             if overlap is not None:
                 item.update(kind="轻声人声", deletable=False,
                             protect_reason="与已识别原话重叠，探测失败时仍保护正常字词。")
+            elif from_gap:
+                item.update(deletable=False, protect_reason="语音间隙音频探测失败，暂不允许剪切。")
             items.append(item)
             continue
         item["evidence"] = dict(stats, probed=True)
         if overlap is not None:
             item.update(kind="轻声人声", deletable=False,
                         protect_reason="与已识别的字幕原话重叠，删除会丢掉正常字词。")
+        elif from_gap:
+            # Loud steady noise can exceed -30 dBFS. It remains a manual decision.
+            steady = (stats.get("typical_spread_db", stats["spread_db"]) <= 10
+                      and stats.get("typical_peak_db", stats["peak_db"]) < -24
+                      and stats["peak_db"] < -16)
+            item.update(kind="底噪候选" if steady else "待试听语音间隙",
+                        needs_review=True, deletable=steady,
+                        protect_reason="此处可能有漏识别的轻声或原片音乐，请试听前后文再勾选。"
+                        if steady else "音量变化明显或过响，可能有未识别讲话，已保护。")
         elif stats["peak_db"] > -30:
             item.update(kind="轻声人声", deletable=False,
                         protect_reason="停顿内有明显的人声能量，可能是轻声口播或气口。")

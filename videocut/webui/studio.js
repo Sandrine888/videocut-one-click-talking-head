@@ -650,7 +650,7 @@ function updateControls() {
     icon("wand-sparkles") +
     (busy
       ? "正在处理…"
-      : pro && !$("auto").checked
+      : (pro && !$("auto").checked) || (!pro && $("local-review").checked)
         ? "生成精简建议"
         : files.length > 1
           ? "生成 " + files.length + " 条成片"
@@ -659,6 +659,18 @@ function updateControls() {
   // SenseVoice has no hotword prompt, but C still uses the entered terms for
   // offline, context-checked suggestions; never discard the user's term list.
   $("hotword").disabled = false;
+  if ($("asr-hint")) {
+    $("asr-hint").textContent = state.features.lite
+      ? "当前为轻量版，仅内置 SenseVoice；如需 Paraformer 热词识别，请使用完整版。"
+      : sense
+        ? "SenseVoice 速度较快；如需热词直接增强识别，请切换到 Paraformer。"
+        : "Paraformer 支持直接热词增强，专名与易错词识别更准。";
+  }
+  if ($("hotword-hint")) {
+    $("hotword-hint").textContent = sense
+      ? "SenseVoice 不直接支持识别热词，此处词汇仅用于出片后的本地术语建议。"
+      : "空格分隔专名或易错词（如：拾言），Paraformer 识别时会直接优先匹配。";
+  }
   $("model-info").textContent =
     (sense ? "SenseVoice · 热词转为本地术语建议" : "Paraformer") +
     ($("punctuation").checked ? " · 模型补标点" : " · 自动分行");
@@ -846,7 +858,7 @@ $("save-settings").onclick = async () => {
   }
 };
 $("reset").onclick = () => {
-  $("audio-mode").value = "normalize";
+  $("audio-mode").value = "denoise";
   $("asr").value = state.features.lite ? "sensevoice" : "paraformer-zh";
   $("hotword").value = $("chapters").value = "";
   $("preset").value = "default";
@@ -1365,25 +1377,33 @@ function setupEditor(report) {
   $("query").hidden = true;
   $("query").value = "";
   renderCueRows(ed);
-  $("review").hidden = r.mode !== "advanced" && r.action !== "review";
+  const noiseRows = (r.silence_candidates || []).map(s => ({...s, silence: true, text: s.kind, reason: s.protect_reason || "请试听前后文，确认无人声后勾选"}));
+  const reviewRows = [...(r.suggestions || []), ...noiseRows];
+  $("review").hidden = r.mode !== "advanced" && r.action !== "review" && !noiseRows.length;
   $("review").textContent =
     r.action === "review" ? "审阅精简建议" : "查看精简记录";
   $("suggestions").replaceChildren();
-  $("apply").disabled = true;
-  $("apply").hidden = r.action !== "review" || !r.suggestions?.length;
-  if (!r.suggestions?.length)
+  const syncApply = () => {
+    const n = document.querySelectorAll("#suggestions input:checked").length;
+    $("apply").disabled = !n;
+    $("apply").textContent = n
+      ? "应用所选建议并生成（已选 " + n + " 项）"
+      : "请先勾选上方建议后再生成";
+  };
+  syncApply();
+  $("apply").hidden = !reviewRows.length || (r.action !== "review" && !noiseRows.length);
+  if (!reviewRows.length)
     $("suggestions").textContent = "没有可精简的原话。";
-  for (const s of r.suggestions || []) {
+  for (const s of reviewRows) {
     const label = document.createElement("label"),
-      review = r.action === "review";
+      review = s.silence || r.action === "review";
     if (review) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.value = s.id;
-      box.onchange = () =>
-        ($("apply").disabled = !document.querySelector(
-          "#suggestions input:checked",
-        ));
+      box.dataset.silence = s.silence ? "true" : "false";
+      box.disabled = s.silence && !s.deletable;
+      box.onchange = syncApply;
       label.append(box);
     }
     label.append(
@@ -1484,7 +1504,7 @@ function setupEditor(report) {
   } else {
     ed.saveState = "ready";
   }
-  if (r.action === "review" && r.suggestions?.length) openModal("suggest");
+  if ((r.action === "review" && r.suggestions?.length) || noiseRows.length) openModal("suggest");
 }
 
 function restoreDraft(ed, draft) {
@@ -2757,14 +2777,20 @@ $("apply").onclick = () => {
     return errorText(
       Error("请先保存草稿并还原成片。精简会基于原始转写重新分行。"),
     );
+  const boxes = all("#suggestions input:checked");
+  const selected = boxes.filter(x => x.dataset.silence !== "true").map(x => Number(x.value));
+  const silence = boxes.filter(x => x.dataset.silence === "true").map(x => x.value);
+  if (!selected.length && !silence.length) return;
+  $("suggest").close();
   submit([
     {
       ...reuse(ed.job),
       mode: ed.job.options.mode,
-      review_task: ed.job.task_id,
-      selected_ids: all("#suggestions input:checked").map((x) =>
-        Number(x.value),
-      ),
+      auto_apply: false,
+      local_review: false,
+      ...(silence.length ? {trim_silence: true, silence_ids: silence} : {}),
+      review_task: selected.length ? ed.job.task_id : undefined,
+      selected_ids: selected,
     },
   ]);
 };
