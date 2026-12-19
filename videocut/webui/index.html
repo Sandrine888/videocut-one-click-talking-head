@@ -150,17 +150,12 @@
                 <div class="grow">
                   <b>参考文稿</b
                   ><small id="reference-info"
-                    >可选：同音按文稿校正，其余以人声为准</small
+                    >可选：支持 Word、PDF、图片和常见文档；同音按文稿校正，其余以人声为准</small
                   >
                 </div>
-                <button class="link" id="reference-pick" title="选择 txt/md/srt/vtt，最多 2 MB">选择 ›</button>
+                <button class="link" id="reference-pick" title="支持 Word、PDF、图片、RTF、ODT、PPTX、XLSX、HTML 和文本，最大 20 MB">选择 ›</button>
                 <button class="link" id="reference-clear" hidden>移除</button>
-                <input
-                  id="reference-file"
-                  type="file"
-                  accept=".txt,.md,.srt,.vtt,text/plain"
-                  hidden
-                />
+                <input id="reference-file" type="file" hidden />
               </div>
               <div class="line" data-i="audio-lines">
                 <div class="grow">
@@ -490,9 +485,10 @@
         拾言剪辑提供「快剪模式」（纯本机离线、支持批量）与「进阶版 · API」（AI 语义精简与同音错字检查）两种剪辑模式。首次加载本地识别模型可能较慢，建议导出前预览核对字幕与音画同步。
       </p>
       <p>
-        参考文稿：可在工作台“参考文稿”处上传 txt/md/srt/vtt。系统先按人声识别，
-        再对读音相同的片段按文稿校写；文稿多字、少字、换词或读音不同之处一律保留
-        人声识别结果，不改时间轴。
+        参考文稿：可在工作台“参考文稿”处上传 Word（docx/doc）、PDF、图片（png/jpg等）、
+        RTF、ODT、PPTX、XLSX、HTML 和常见文本，最大 20 MB。扫描版 PDF 和图片使用本地
+        RapidOCR 识别。系统先按人声识别，再对读音相同的片段按文稿校写；文稿多字、少字、
+        换词或读音不同之处一律保留人声识别结果，不改时间轴。
       </p>
       <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
       <button id="quit" class="soft">退出工具</button>

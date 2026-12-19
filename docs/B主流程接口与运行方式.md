@@ -30,7 +30,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 `POST /api/jobs` 支持 `mode`（默认 `quick`）、`auto_apply`（默认 false）和 `font`（字幕字体名称，留空使用模板默认）。`advanced` 默认返回一份保留发言的成片和 `suggestions`。用户确认后用同一 `import_id`、`mode=advanced`、来源 `review_task` 和勾选的 `selected_ids` 创建新成片，复用转写和原建议。各建议的 start、end 按原片秒数记录。`applied_ids` 表明实际执行的建议。字体名称只接受字体族名，不能包含逗号、花括号或换行；重烧录时也会沿用或更新该字体。
 
-参考文稿：`POST /api/reference` 上传原始字节（头 `X-Filename`）返回 `reference_id`；`POST /api/jobs` 传 `reference_id` 后，系统读取已保存的文稿并在识别后做同音校写。文稿不会覆盖发音不同或人声多/少的片段；详见 `docs/C_参考文稿对齐.md`。
+参考文稿：`POST /api/reference` 上传原始字节（头 `X-Filename`，支持 Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本等）返回 `reference_id` 和识别格式；`POST /api/jobs` 传 `reference_id` 后，系统读取已保存的文稿并在识别后做同音校写。文稿不会覆盖发音不同或人声多/少的片段；详见 `docs/C_参考文稿对齐.md`。
 
 ## 文件交付
 
@@ -104,7 +104,7 @@ E 报告约定：checks 为列表，每项含 category、status，可附 message
 | DELETE /api/jobs/{task_id} | 会话、非运行中任务 | 删除任务目录与记录，返回释放字节 |
 | POST /api/storage/cleanup | 会话、当前无运行任务 | 清理无关联 `imports/` 与孤立结果目录，返回释放字节 |
 | POST /api/import | 视频原始字节；URL 编码的 X-Filename；Content-Length 必填 | import_id、name、media |
-| POST /api/reference | 参考文稿原始字节；URL 编码的 X-Filename；≤2 MB | reference_id、name、chars、digest、bytes |
+| POST /api/reference | 参考文稿原始字节；URL 编码的 X-Filename；≤20 MB；Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本等 | reference_id、name、chars、digest、bytes、format |
 | POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/local_review/preset/hotword/reference_id/target_orientation/fit_mode/reburn_task/edited_subtitles | task_id、status、message |
 | GET /api/jobs/{task_id} | 任务标识 | 持久化状态、事件、成功结果 |
 | GET /files/{task_id}/video | 完成任务 | MP4，支持单区间 Range |

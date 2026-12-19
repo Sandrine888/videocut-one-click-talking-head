@@ -206,13 +206,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         for key in ("reference_file", "reference_name", "reference_id"):
             if not isinstance(getattr(options, key), str):
                 raise ValueError("参考文稿参数无效。")
-        reference_text, reference_name = "", ""
+        reference_text, reference_name, reference_format = "", "", ""
         if options.reference_file:
             from .reference_text import read_reference_file
             loaded_reference = read_reference_file(
                 options.reference_file, name=options.reference_name or None)
             reference_text = loaded_reference["text"]
             reference_name = loaded_reference["name"]
+            reference_format = loaded_reference.get("format", "")
         elif options.reference_name or options.reference_id:
             raise ValueError("参考文稿文件无效，请重新上传。")
         font = normalize_font_name(options.font)
@@ -468,6 +469,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             hotword=options.hotword, reference_text=reference_text,
             reference_name=reference_name)
         display_audit["timeline"] = "cut"
+        if reference_text and isinstance(display_audit.get("reference_alignment"), dict):
+            display_audit["reference_alignment"]["source_format"] = reference_format
         write_json(task_dir / "display_transcript.json", display_transcript.to_dict())
         write_json(task_dir / "display_edits.json", display_audit)
         reference_text_path = reference_alignment_path = None
@@ -707,6 +710,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       reference_text=str(reference_text_path) if reference_text_path else None,
                       reference_alignment=(str(reference_alignment_path)
                                            if reference_alignment_path else None),
+                      reference_format=reference_format or None,
                       term_suggestions=str(term_path),
                       content_candidates=str(content_path) if content_path else None,
                       speech_protections=str(protection_path) if protection_path else None,

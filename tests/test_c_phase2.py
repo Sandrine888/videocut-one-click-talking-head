@@ -326,7 +326,9 @@ def test_pipeline_uses_reference_text_and_keeps_non_matching_voice(
     assert display["full_text"] == "我们走访了12个社区拾言和拾言"
     assert Path(result["reference_text"]).read_text(encoding="utf-8") == reference_text
     assert result["reference_name"] == "我的参考.txt"
+    assert result["reference_format"] == "text"
     assert report["reference_name"] == "我的参考.txt"
+    assert report["source_format"] == "text"
     assert [(row["before"], row["after"])
             for row in report["homophone_corrections"]] == [
         ("实验", "拾言"), ("验", "言")]
