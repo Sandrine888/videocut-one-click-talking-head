@@ -349,7 +349,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if not isinstance(hotword, str) or len(hotword) > 1000:
                         raise ValueError('识别热词必须是 1000 字以内的文本。')
                     reference_id = data.get('reference_id', '')
-                    reference_file = reference_name = reference_digest = ''
+                    reference_file = reference_name = reference_digest = reference_format = ''
                     if not isinstance(reference_id, str):
                         raise ValueError('参考文稿参数无效。')
                     if reference_id:
@@ -364,6 +364,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         reference_file = str(text_path)
                         reference_name = reference_meta.get('name') or '参考文稿.txt'
                         reference_digest = reference_meta.get('digest') or ''
+                        reference_format = reference_meta.get('format') or 'text'
                     if preset is not None and (not isinstance(preset, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", preset)):
                         raise ValueError('无效的字幕预设名称。')
                     if reburn_task is not None or edited_subtitles is not None:
@@ -388,6 +389,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               reference_file=reference_file,
                                               reference_name=reference_name,
                                               reference_id=reference_id,
+                                              reference_format=reference_format,
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,

@@ -123,15 +123,23 @@ def clean_reference_text(text):
     )
     if subtitle_like:
         lines = []
-        for line in text.splitlines():
+        source_lines = text.splitlines()
+        skip_block = False
+        for index, line in enumerate(source_lines):
             stripped = _TAG.sub("", line).strip()
             if not stripped:
+                skip_block = False
                 continue
-            if stripped.upper().startswith(("WEBVTT", "NOTE", "STYLE")):
+            if skip_block:
+                continue
+            if re.match(r"^(NOTE|STYLE|REGION)(?:\s|$)", stripped, flags=re.I):
+                skip_block = True
+                continue
+            if stripped.upper().startswith("WEBVTT"):
                 continue
             if _SRT_TIME.match(stripped):
                 continue
-            if stripped.isdigit():
+            if stripped.isdigit() and index + 1 < len(source_lines) and _SRT_TIME.match(source_lines[index + 1].strip()):
                 continue
             lines.append(stripped)
         text = "\n".join(lines)
@@ -859,6 +867,8 @@ def read_reference_file(path, name=None):
     path = Path(path)
     if not path.is_file():
         raise ValueError("找不到参考文稿文件。")
+    if path.stat().st_size > MAX_REFERENCE_BYTES:
+        raise ValueError("参考文稿文件不能超过 20 MB。")
     data = path.read_bytes()
     extracted, used_format = extract_reference_text(data, name or path.name)
     text = clean_reference_text(extracted)
@@ -1025,6 +1035,10 @@ def apply_reference_text(chars, reference_text, *, max_differences=400, name="")
     report["matched_ratio"] = round(matched / max(1, len(asr_units)), 4)
 
     output = list(chars)
+    tone_differences = []
+    def tones(text):
+        from pypinyin import Style, lazy_pinyin
+        return tuple(lazy_pinyin(text, style=Style.TONE3, errors=lambda value: list(value)))
     corrections = []
     skipped = []
     skipped_total = 0
@@ -1068,6 +1082,20 @@ def apply_reference_text(chars, reference_text, *, max_differences=400, name="")
             asr_group = asr_units[asr_start + group_start:asr_start + group_end]
             before = "".join(unit.char for unit in asr_group)
             after = "".join(unit.char for unit in ref_group)
+            # Toneless matching is useful for ASR names, but 买/卖 and other
+            # ordinary tone contrasts can reverse meaning. Do not let a script
+            # silently overrule them without direct name/product context.
+            voice_text = "".join(char.char for char in chars)
+            left = voice_text[max(0, asr_group[0].index - 12):asr_group[0].index]
+            right = voice_text[asr_group[-1].index + 1:asr_group[-1].index + 13]
+            naming = len(before) >= 2 and (left.endswith(("使用", "打开", "下载", "启动", "安装", "叫做", "名为")) or right.startswith(("剪辑", "软件", "工具", "平台", "客户端", "版本")))
+            particles = all(a.char in "的地得" and b.char in "的地得" for a, b in zip(asr_group, ref_group))
+            if all(_HAN.fullmatch(ch) for ch in before + after) and not particles and not naming and tones(before) != tones(after):
+                tone_differences.append(dict(kind="different", reference=after, voice=before,
+                    start=round(float(chars[asr_group[0].index].start), 3),
+                    end=round(float(chars[asr_group[-1].index].end), 3),
+                    reason="声调不同，保留原声识别文字供复核", requires_review=True))
+                continue
             corrections.append(dict(
                 before=before,
                 after=after,
@@ -1081,7 +1109,7 @@ def apply_reference_text(chars, reference_text, *, max_differences=400, name="")
                 output[asr_unit.index] = replace(output[asr_unit.index], char=ref_unit.char)
                 changed_chars += 1
 
-    differences = []
+    differences = list(tone_differences)
     for code, ref_start, ref_end, asr_start, asr_end in operations:
         if code == "equal":
             continue

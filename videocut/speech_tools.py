@@ -231,6 +231,21 @@ def apply_hotword_corrections(chars, hotwords):
                 continue
             if _syllables(window) != reading:
                 continue
+            # A hotword is a recognition hint, not an instruction to replace
+            # every real homophone (时间/实践, 科学实验/拾言). Common words
+            # require a direct naming/product context before automatic edits.
+            if window in _GENERIC_WINDOW_WORDS:
+                continue
+            before, after = text[max(0, start - 12):start], text[stop:stop + 12]
+            naming = before.endswith(("使用", "打开", "下载", "启动", "安装", "叫做", "名为")) or after.startswith(("剪辑", "软件", "工具", "平台", "客户端", "版本"))
+            try:
+                import jieba
+                jieba.setLogLevel(60)
+                common = bool(jieba.get_FREQ(window))
+            except ImportError:
+                common = True
+            if common and not naming:
+                continue
             replacements.append((start, stop, window, target))
             occupied.update(range(start, stop))
     if not replacements:

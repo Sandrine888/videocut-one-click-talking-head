@@ -163,6 +163,9 @@ def test_reference_upload_accepts_word_pdf_and_image_documents(service):
     from urllib.parse import quote
 
     server, url, client = service
+    captured = []
+    server.manager.runner = lambda options, **kw: captured.append(options) or {}
+    imported = json.load(client.open(Request(url + "/api/import", data=b"video", headers={"X-Filename": "source.mp4"})))
     fixtures = Path(__file__).parent / "fixtures"
     cases = [
         ("reference_textbox.docx", "口播稿.docx", "docx", "文本框里的文稿。"),
@@ -181,6 +184,13 @@ def test_reference_upload_accepts_word_pdf_and_image_documents(service):
         assert expected_text in saved
         meta = json.loads((reference_dir / "reference.json").read_text(encoding="utf-8"))
         assert meta["format"] == expected_format
+        job = json.load(client.open(Request(url + "/api/jobs", data=json.dumps({
+            "import_id": imported["import_id"], "reference_id": uploaded["reference_id"]}).encode())))
+        for _ in range(100):
+            if json.load(client.open(url + "/api/jobs/" + job["task_id"]))["status"] == "completed":
+                break
+            time.sleep(.01)
+        assert captured[-1].reference_format == expected_format
 
 
 def test_font_library_api_import_and_face_serving(service, tmp_path, monkeypatch):

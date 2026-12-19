@@ -71,6 +71,7 @@ class GenerateOptions:
     reference_file: str = ""
     reference_name: str = ""
     reference_id: str = ""
+    reference_format: str = ""
     font: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
@@ -203,7 +204,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
-        for key in ("reference_file", "reference_name", "reference_id"):
+        for key in ("reference_file", "reference_name", "reference_id", "reference_format"):
             if not isinstance(getattr(options, key), str):
                 raise ValueError("参考文稿参数无效。")
         reference_text, reference_name, reference_format = "", "", ""
@@ -213,7 +214,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 options.reference_file, name=options.reference_name or None)
             reference_text = loaded_reference["text"]
             reference_name = loaded_reference["name"]
-            reference_format = loaded_reference.get("format", "")
+            reference_format = options.reference_format or loaded_reference.get("format", "")
         elif options.reference_name or options.reference_id:
             raise ValueError("参考文稿文件无效，请重新上传。")
         font = normalize_font_name(options.font)

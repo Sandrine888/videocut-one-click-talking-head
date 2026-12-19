@@ -432,9 +432,10 @@ async function loadLocalReview() {
   $("local-grammar").textContent = "正在读取本地校对建议…";
   $("local-fillers").textContent = "正在读取语气词记录…";
   try {
-    const [review, edits] = await Promise.all([
+    const [review, edits, terms] = await Promise.all([
       api(ed.base + "/text_review").catch(() => ({ grammar: [] })),
       ed.fillers ? Promise.resolve(null) : api(ed.base + "/display_edits").catch(() => null),
+      api(ed.base + "/term_suggestions").catch(() => ({suggestions: []})),
     ]);
     if (ed !== state.editor) return;
     if (edits) {
@@ -447,8 +448,61 @@ async function loadLocalReview() {
       if (!(item.id in ed.grammarStatus)) ed.grammarStatus[item.id] = "pending";
     renderGrammarItems();
     renderFillerItems();
+    ed.termItems = terms.suggestions || [];
+    ed.termStatus = ed.termStatus || {};
+    renderTermItems();
   } catch (error) {
     failure.textContent = error.message;
+  }
+}
+function termLocation(ed, item, expected) {
+  const candidates = [];
+  for (const [index, cue] of ed.cues.entries()) {
+    if (item.start < cue.start - .1 || item.end > cue.end + .1) continue;
+    const box = ed.boxes[index], position = box.value.indexOf(expected);
+    if (position >= 0 && box.value.indexOf(expected, position + 1) < 0)
+      candidates.push({box, index, position});
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+function setTermStatus(item, action) {
+  const ed = state.editor, status = ed.termStatus[item.id] || "pending";
+  const undo = action === "undo" || (action === "reject" && status === "accepted");
+  const before = undo ? item.after : item.before, after = undo ? item.before : item.after;
+  if (action !== "reject" || status === "accepted") {
+    const match = termLocation(ed, item, before);
+    if (!match) {
+      $("local-review-dialog").querySelector(".failure").textContent = "该术语已被修改、重复出现或跨字幕条，无法唯一定位，请手动核对。";
+      return;
+    }
+    match.box.value = match.box.value.slice(0, match.position) + after + match.box.value.slice(match.position + before.length);
+    ed.cues[match.index].text = match.box.value;
+    fitBox(match.box); changed(true);
+  }
+  ed.termStatus[item.id] = action === "accept" ? "accepted" : action === "reject" ? "rejected" : "pending";
+  $("local-review-dialog").querySelector(".failure").textContent = "";
+  renderTermItems();
+}
+function renderTermItems() {
+  const ed = state.editor, host = $("local-terms");
+  host.replaceChildren();
+  if (!ed.termItems.length) host.textContent = "没有待确认的术语建议。";
+  for (const item of ed.termItems) {
+    const row = document.createElement("div"), info = document.createElement("div"), actions = document.createElement("div");
+    row.className = "grammar-row"; info.className = "grammar-info"; actions.className = "grammar-actions";
+    const title = document.createElement("b"), reason = document.createElement("small");
+    title.textContent = `${fmt(item.start)} · ${item.before} → ${item.after} · ${{accepted: "已采用", rejected: "已保留", pending: "待确认"}[ed.termStatus[item.id] || "pending"]}`;
+    reason.textContent = item.reason || "同音术语候选，需核对原声";
+    info.append(title, reason);
+    for (const [action, label] of [["accept", "采用"], ["reject", "保留原文"], ["undo", "撤销"]]) {
+      const button = document.createElement("button"); button.className = "soft"; button.textContent = label;
+      button.disabled = action === "accept" && ed.termStatus[item.id] === "accepted";
+      if (action === "undo") button.disabled = ed.termStatus[item.id] !== "accepted";
+      button.onclick = () => setTermStatus(item, action); actions.append(button);
+    }
+    const jump = document.createElement("button"); jump.className = "soft"; jump.textContent = "定位原句";
+    jump.onclick = () => { closeModal(); seek(item.start); };
+    actions.append(jump); row.append(info, actions); host.append(row);
   }
 }
 function closeModal() {
@@ -571,6 +625,18 @@ function updateControls() {
   // SenseVoice has no hotword prompt, but C still uses the entered terms for
   // offline, context-checked suggestions; never discard the user's term list.
   $("hotword").disabled = false;
+  if ($("asr-hint")) {
+    $("asr-hint").textContent = state.features.lite
+      ? "当前为轻量版，仅内置 SenseVoice；如需 Paraformer 热词识别，请使用完整版。"
+      : sense
+        ? "SenseVoice 速度较快；如需热词直接增强识别，请切换到 Paraformer。"
+        : "Paraformer 支持直接热词增强，专名与易错词识别更准。";
+  }
+  if ($("hotword-hint")) {
+    $("hotword-hint").textContent = sense
+      ? "SenseVoice 不直接支持模型热词；显示层仅纠正有依据的近音字，常用词保留原文，可在本地校对中确认。"
+      : "空格分隔专名或易错词（如：拾言），Paraformer 识别时会直接优先匹配。";
+  }
   $("model-info").textContent =
     (sense ? "SenseVoice · 热词用于本地近音纠写" : "Paraformer") +
     ($("punctuation").checked ? " · 模型补标点" : " · 自动分行");
