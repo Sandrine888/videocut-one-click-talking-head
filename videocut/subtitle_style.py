@@ -37,6 +37,7 @@ class SubtitleStyle:
     box_opacity: float = 0
     requested_font: str = ""
     font_warning: str = ""
+    layout_rows: dict | None = None
 
     @property
     def bottom_px(self) -> int:
@@ -59,6 +60,8 @@ class SubtitleCue:
 PRESET_NAMES = ("default", "bold_short", "clean_box", "minimal")
 
 
+ADVANCED = ("quote", "steps", "interview")
+STUDIO_PRESETS = (*PRESET_NAMES, "mint", "white", "gold", *ADVANCED)
 COLOR_KEYS = ("text_color", "accent_color", "outline_color", "box_color")
 PALETTES = {
     name: dict(zip((*COLOR_KEYS, "box_opacity"), values))
@@ -72,6 +75,22 @@ PALETTES = {
 }
 
 
+def validate_rows(rows):
+    if not isinstance(rows, dict):
+        raise ValueError("逐条排版配置必须是对象。")
+    for index, row in rows.items():
+        if not isinstance(index, str) or not re.fullmatch(r"[1-9][0-9]{0,6}", index) or not isinstance(row, dict):
+            raise ValueError("字幕序号无效。")
+        for key, value in row.items():
+            if (key not in ("title", "speaker", "side", "number", "zone") or not isinstance(value, str)
+                    or len(value) > 64 or not value.isprintable() or any(c in value for c in "{}\\")
+                    or (key == "zone" and value not in ("upper", "lower"))
+                    or (key == "side" and value not in ("left", "right"))
+                    or (key == "number" and not re.fullmatch("[0-9]{1,4}", value))):
+                raise ValueError("步骤或人物标签格式无效。")
+    return rows
+
+
 def validate_style(data):
     """Only explicit choices travel with a job. Never accept arbitrary ASS fields."""
     if data is None:
@@ -80,7 +99,9 @@ def validate_style(data):
         raise ValueError("字幕样式必须是对象。")
     result = {}
     for key, value in data.items():
-        if key in COLOR_KEYS and isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value):
+        if key == "layout_rows":
+            value = validate_rows(value)
+        elif key in COLOR_KEYS and isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value):
             value = value.upper()
         elif not (
             (key == "palette" and isinstance(value, str) and value in PALETTES)
@@ -100,7 +121,7 @@ def load_template(overrides: dict | None = None, *, preset: str | None = None) -
         raise ValueError("模板配置必须是一个对象。")
     overrides = overrides or {}
     name = overrides.get("preset", "default") if preset is None else preset
-    if name not in (*PRESET_NAMES, "white", "mint", "gold") or overrides.get("preset", name) != name:
+    if name not in STUDIO_PRESETS or overrides.get("preset", name) != name:
         raise ValueError(f"字幕预设无效或冲突：{name!r}")
     path = files("videocut").joinpath("presets", f"{name}.json")
     for layer in (json.loads(path.read_text(encoding="utf-8")), overrides):
@@ -137,11 +158,16 @@ def normalize_font_name(value: str | None) -> str:
         raise ValueError("字幕字体名称不能包含逗号、花括号或换行。")
     if "/" in value or "\\" in value:
         raise ValueError("字幕字体请填写字体名称，不要填写文件路径。")
-    return {"宋体": "SimSun", "幼圆": "YouYuan", "黑体": "SimHei"}.get(value, value)
+    return FONT_ALIASES.get(value, value)
 
 
 HAN = ("Source Han Sans SC Medium", "Source Han Sans SC")
-SYSTEM_FONTS = {"SimSun": "simsun.ttc", "YouYuan": "simyou.ttf", "SimHei": "simhei.ttf",
+FONT_ALIASES = {"宋体": "SimSun", "幼圆": "YouYuan", "黑体": "SimHei", "微软雅黑": "Microsoft YaHei",
+                "楷体": "KaiTi", "仿宋": "FangSong", "隶书": "LiSu", "华文行楷": "STXingkai", "华文新魏": "STXinwei"}
+FONT_RATIOS = {"Microsoft YaHei": 1.32, "STXingkai": 1.05, "STXinwei": 1.017}
+SYSTEM_FONTS = {"LiSu": "simli.ttf", "FangSong": "simfang.ttf",
+                "STXingkai": "STXINGKA.TTF", "STXinwei": "STXINWEI.TTF",
+                "SimSun": "simsun.ttc", "YouYuan": "simyou.ttf", "SimHei": "simhei.ttf",
                 "Microsoft YaHei": "msyh.ttc", "KaiTi": "simkai.ttf"}
 
 
@@ -219,7 +245,7 @@ def load_style(width: int, height: int, *, font: str | None = None,
         margin_y=math.ceil(height * template["bottom_margin_ratio"]),
         padding_px=padding,
         outline_px=outline,
-        preset=template["preset"],
+        preset=template["preset"], layout_rows=template.get("layout_rows"),
         font_weight=weight,
         scale_x=scale,
         box_color=template["box_color"],
@@ -241,7 +267,7 @@ def preview_style(style: SubtitleStyle) -> dict:
     """Return JSON values in output pixels and ratios of the displayed video."""
     # Source Han's 1000-unit em spans 1448 units in libass's line-height coordinates.
     bundled = style.font in HAN
-    line_ratio = 1.448 if bundled else (1.32 if style.font == "Microsoft YaHei" else 1)
+    line_ratio = 1.448 if bundled else FONT_RATIOS.get(style.font, 1)
     font_file = "SourceHanSansSC-Bold.otf" if style.font_weight == 700 else "SourceHanSansSC-Medium.otf"
     return {
         "schema_version": 1, "preset": style.preset, "orientation": style.orientation,
@@ -267,9 +293,9 @@ def preview_style(style: SubtitleStyle) -> dict:
     }
 
 
-def list_presets(width: int = 1280, height: int = 720) -> list[dict]:
+def list_presets(width: int = 1280, height: int = 720, *, studio=False) -> list[dict]:
     result = []
-    for name in PRESET_NAMES:
+    for name in (STUDIO_PRESETS if studio else PRESET_NAMES):
         template = load_template(preset=name)
         style = load_style(width, height, template=template)
         result.append({"name": name, "label": template["label"], "preview": preview_style(style)})
@@ -303,19 +329,59 @@ def estimated_width(text: str, style: SubtitleStyle) -> int:
     return math.ceil(sum(widths) * style.font_px * style.scale_x / 100)
 
 
+def layout_plan(cue, lines, style):
+    """All geometry uses output pixels. Metadata never becomes part of the SRT."""
+    row = (style.layout_rows or {}).get(str(cue.cue_id), {})
+    px, pad = style.font_px, style.padding_px
+    side = "center"
+    title = number = ""
+    scale = style.scale_x
+    if style.preset == "quote":
+        width = max(1, estimated_width(lines[0], style))
+        if style.font not in HAN:
+            width = math.ceil(width * 1.14)
+        scale = min(scale, int(scale * style.text_width_px / width))
+    elif style.preset == "steps":
+        side = "left"
+        number = row.get("number", str(cue.cue_id)).zfill(2)
+        title = row.get("title") or "操作步骤"
+    elif style.preset == "interview":
+        side = row.get("side", "left")
+        title = row.get("speaker") or "说话人"
+    limit = min(12, max(4, int(style.text_width_px / px) - 5))
+    if len(title) > limit:
+        title = title[:limit - 1] + "…"
+    bottom = style.height - style.bottom_px
+    tag_height = math.ceil(px * (.14 if style.preset == "quote" else .86))
+    gap = len(lines) * px + 2 * pad
+    if style.preset == "steps" and row.get("zone") == "upper":
+        bottom = math.ceil(style.height * .08) + tag_height + pad + gap
+    tag_bottom = bottom - gap
+    return dict(anchor=side, title=title, number=number, scale_x=scale,
+                tag_bottom=tag_bottom, tag_height=tag_height, bottom=bottom,
+                bounds=[style.margin_x, tag_bottom - tag_height - pad,
+                        style.width - style.margin_x, bottom + pad])
+
+
 def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle) -> dict:
     """Structured, JSON-compatible diagnostics for E. Rows are indexed from 1."""
     issues = []
+    plan = layout_plan(cue, lines, style) if style.preset in ADVANCED and lines else None
+    if plan and (plan["bounds"][1] < 0 or plan["scale_x"] < 30):
+        issues.append({"code": "layout_too_dense", "hint": "请拆分长句或减小字号"})
     if len(lines) > style.max_lines:
         issues.append({"code": "too_many_lines", "actual": len(lines), "limit": style.max_lines})
     for number, line in enumerate(lines, 1):
         count = visible_count(line)
         width = estimated_width(line, style)
+        if style.preset == "quote":
+            continue
         if count > style.max_chars:
             issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": style.max_chars})
         if width > style.text_width_px:
             issues.append({"code": "estimated_width_overflow", "line": number, "actual": width, "limit": style.text_width_px})
     return {
+        **({"layout": plan} if plan else {}),
         "cue_id": cue.cue_id,
         "start_ms": cue.start_ms,
         "end_ms": cue.end_ms,
@@ -338,6 +404,8 @@ def _fits(line: str, style: SubtitleStyle) -> bool:
 def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=(),
                preserve_lines: bool = False) -> tuple[str, ...]:
     """Keep authoritative rows verbatim or wrap an unformatted cue at a token boundary."""
+    if style.preset == "quote":
+        return (" ".join(cue.text.splitlines()),)
     if preserve_lines:
         return tuple(cue.text.split("\n"))
     original = tuple(line.strip() for line in cue.text.splitlines() if line.strip())
@@ -422,6 +490,25 @@ def _styled_text(lines: tuple[str, ...], span: tuple[int, int, int] | None, styl
     return r"\N".join(rows)
 
 
+def layout_tags(plan):
+    align = {"left": 1, "center": 2, "right": 3}[plan["anchor"]]
+    return rf"{{\an{align}\fscx{plan['scale_x']}}}"
+
+
+def decoration(plan, style):
+    accent = _ass_color(style.accent_color)[4:]
+    primary = _ass_color(style.text_color)[4:]
+    h = plan["tag_height"]
+    if style.preset == "quote":
+        w = round(style.font_px * 1.8)
+        return rf"{{\an2\p1\bord0\1c&H{accent}&}}m 0 0 l {w} 0 {w} {h} 0 {h}"
+    align = 3 if plan["anchor"] == "right" else 1
+    prefix = rf"{{\an{align}\fs{h}\1c&H{accent}&}}"
+    if plan["number"]:
+        prefix += _ass_text(plan["number"]) + rf"  {{\fs{round(h * .84)}\1c&H{primary}&}}"
+    return prefix + _ass_text(plan["title"])
+
+
 def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=(), accent_terms=(),
               source_han: bool = False, opening_title: str | None = None,
               preserve_lines: bool = False) -> tuple[str, list[dict]]:
@@ -450,6 +537,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: RoleA,{style.font},{style.font_px},{_ass_color(style.text_color)},{_ass_color(style.accent_color)},{outline},{shadow},{bold},0,0,0,{style.scale_x},100,0,0,1,{style.outline_px},0,2,{side},{side},{bottom},1
 Style: RoleAShadow,{style.font},{style.font_px},{fill},{fill},{backing},{shadow},{bold},0,0,0,{style.scale_x},100,0,0,{border},{thickness},0,2,{side},{side},{backing_bottom},1
+Style: RoleATag,{style.font},{style.font_px},{_ass_color(style.accent_color)},{_ass_color(style.accent_color)},{_ass_color(style.outline_color,.8)},{shadow},{bold},0,0,0,100,100,0,0,1,{round(style.font_px*.045,2)},0,2,{side},{side},{bottom},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -470,8 +558,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             plain = _styled_text(lines, span, style, source_han=source_han, shadow=True)
             shadow_text = plain if style.box_opacity else rf"{{\blur{shadow_blur}}}" + plain
             face = _styled_text(lines, span, style, source_han=source_han)
-            events.append(f"Dialogue: 0,{start},{end},RoleAShadow,,0,0,0,,{shadow_text}\n")
-            events.append(f"Dialogue: 1,{start},{end},RoleA,,0,0,0,,{face}\n")
+            offset = 0
+            if plan := check.get("layout"):
+                offset = style.height - plan["bottom"] - bottom
+                tag = layout_tags(plan)
+                shadow_text, face = tag + shadow_text, tag + face
+                margin = style.height - plan["tag_bottom"]
+                events.append(f"Dialogue: 2,{start},{end},RoleATag,,0,0,{margin},,{decoration(plan, style)}\n")
+            events.append(f"Dialogue: 0,{start},{end},RoleAShadow,,0,0,{backing_bottom + offset if offset else 0},,{shadow_text}\n")
+            events.append(f"Dialogue: 1,{start},{end},RoleA,,0,0,{bottom + offset if offset else 0},,{face}\n")
     if opening_title is not None:
         title = opening_title.strip()
         title_size = max(1, round(min(style.width, style.height) * 0.086))

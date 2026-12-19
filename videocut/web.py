@@ -15,7 +15,7 @@ import webbrowser
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
 from .pipeline import GenerateOptions, load_adapters, write_json
-from .subtitle_style import PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
+from .subtitle_style import FONT_ALIASES, FONT_RATIOS, PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -96,14 +96,14 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     query = parse_qs(urlsplit(self.path).query)
                     width = int(query.get("width", ["1280"])[0])
                     height = int(query.get("height", ["720"])[0])
-                    items = list_presets(width, height)
-                    if query.get("studio") == ["1"]:
+                    studio = query.get("studio") == ["1"]
+                    items = list_presets(width, height, studio=studio)
+                    if studio:
                         from .subtitle_style import load_template
-                        items.extend({"name": name, "label": load_template(preset=name)["label"]}
-                                     for name in ("mint", "white", "gold"))
                         for item in items:
                             item.update(id=item["name"], template=load_template(preset=item["name"]))
-                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts()})
+                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts(),
+                                   "font_aliases": FONT_ALIASES, "font_ratios": FONT_RATIOS})
                     else:
                         self.json({"presets": items})
                 elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
