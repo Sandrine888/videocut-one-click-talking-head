@@ -535,14 +535,14 @@
           <option value="sensevoice" id="sense" disabled>
             SenseVoice · 轻量识别
           </option>
-        </select></label
+        </select><small id="asr-hint" class="help"></small></label
       >
       <label
         >识别热词<input
           id="hotword"
           maxlength="1000"
           placeholder="空格分隔专名或易错词"
-      /></label>
+      /><small id="hotword-hint" class="help"></small></label>
       <label class="switch"
         ><input
           type="checkbox"
@@ -560,8 +560,8 @@
       <label>字幕样式<select id="preset"></select></label>
       <label
         >音频处理<select id="audio-mode">
-          <option value="normalize">统一响度（−16 LUFS）</option>
-          <option value="denoise">轻度降噪并统一响度</option>
+          <option value="normalize">仅统一响度（可能放大底噪）</option>
+          <option value="denoise" selected>轻度降噪并统一响度（推荐）</option>
           <option value="original">保留原响度</option>
         </select></label
       >

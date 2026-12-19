@@ -1969,6 +1969,11 @@ span.thumb {
 #suggestions button {
   justify-self: start;
 }
+#suggest button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
 @media (max-width: 700px) {
   .C .top {
     flex-wrap: wrap;
