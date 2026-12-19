@@ -94,8 +94,11 @@ def test_interview_manual_label_overrides_cluster(workflow, monkeypatch):
     workflow.speakers = True
     workflow.preset = "interview"
     workflow.subtitle_style = {"layout_rows": {"1": {"speaker": "小乔"}}}
-    monkeypatch.setattr(studio, "speaker_cues", lambda _, cues: [
-        replace(cue, text="【说话人2】" + cue.text) for cue in cues])
+    def mock_speaker_cues(_, cues, *, return_report=False):
+        labelled = [replace(cue, text="【说话人2】" + cue.text) for cue in cues]
+        return (labelled, {}) if return_report else labelled
+
+    monkeypatch.setattr(studio, "speaker_cues", mock_speaker_cues)
     result = pipeline.generate(workflow)
     cue = json.loads(Path(result["layout_report"]).read_text("utf8"))["cues"][0]
     assert cue["layout"]["anchor"] == "right" and cue["layout"]["title"] == "小乔"
