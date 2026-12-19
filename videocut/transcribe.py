@@ -119,25 +119,40 @@ def boundary_guard(segment_length: float) -> float:
     return round(min(1.0, max(0.20, min(length * 0.25, length * 0.08))), 3)
 
 
-def _merge_boundary_duplicates(chars):
-    """Drop only same-character duplicates whose spoken intervals coincide."""
-    ordered = sorted(chars, key=lambda c: (float(c.start), float(c.end)))
+def _merge_chunk_duplicates(groups, boundaries=()):
+    """Combine nominal chunk groups without erasing genuine rapid repeats."""
+    entries = [
+        (char, chunk)
+        for chunk, group in enumerate(groups)
+        for char in group
+    ]
+    entries.sort(key=lambda item: (float(item[0].start), float(item[0].end)))
+    boundaries = [float(value) for value in boundaries]
+    if not boundaries:
+        return [char for char, _chunk in entries]
     merged = []
-    for char in ordered:
+    for char, chunk in entries:
         if merged:
-            prev = merged[-1]
+            prev, prev_chunk = merged[-1]
             overlap = min(float(prev.end), float(char.end)) - max(float(prev.start), float(char.start))
             shorter = max(1e-6, min(float(prev.end) - float(prev.start),
                                     float(char.end) - float(char.start)))
-            near_center = abs((float(prev.start) + float(prev.end)) / 2
-                              - (float(char.start) + float(char.end)) / 2)
-            if (char.char == prev.char and (overlap / shorter >= 0.5 or near_center <= 0.06)):
+            prev_center = (float(prev.start) + float(prev.end)) / 2
+            char_center = (float(char.start) + float(char.end)) / 2
+            near_center = abs(prev_center - char_center)
+            near_boundary = any(
+                abs(prev_center - boundary) <= 0.20
+                or abs(char_center - boundary) <= 0.20
+                for boundary in boundaries
+            )
+            if (prev_chunk != chunk and char.char == prev.char and near_boundary
+                    and (overlap / shorter >= 0.60 or near_center <= 0.03)):
                 # Keep the copy that reaches farther into the trailing audio.
                 if float(char.end) > float(prev.end):
-                    merged[-1] = char
+                    merged[-1] = (char, chunk)
                 continue
-        merged.append(char)
-    return merged
+        merged.append((char, chunk))
+    return [char for char, _chunk in merged]
 
 
 @lru_cache(maxsize=1)
@@ -192,7 +207,7 @@ def transcribe_video(video_path: str, segment_length: int = 30,
     if guard < 0 or guard * 2 >= segment_length + 1e-6:
         raise ValueError("分段上下文长度无效。")
     num_segments = max(1, math.ceil(duration / segment_length))
-    all_chars: List[CharTimestamp] = []
+    chunk_groups: List[List[CharTimestamp]] = [[] for _ in range(num_segments)]
 
     with Progress(
         SpinnerColumn(),
@@ -227,7 +242,7 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                             or saved.get("audio_range") != [audio_start, audio_duration]
                             or any(not start - 0.002 <= c.start < stop - 1e-6 for c in chars)):
                         raise ValueError()
-                    all_chars.extend(chars)
+                    chunk_groups[i] = list(chars)
                     progress.update(task, advance=1)
                     continue
                 except (ValueError, KeyError, TypeError, OSError):
@@ -276,11 +291,9 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                 # belong to the adjacent segment and are intentionally dropped
                 # here; the other decoder pass has them far from its edge.
                 chunk_chars = [c for c in recognized
-                               if start - 0.002 <= c.start < stop - 1e-6]
-                for c in chunk_chars:
-                    if c.end <= c.start:
-                        continue
-                    all_chars.append(c)
+                               if start - 0.002 <= c.start < stop - 1e-6
+                               and c.end > c.start]
+                chunk_groups[i] = list(chunk_chars)
 
             finally:
                 # 清理临时文件
@@ -303,7 +316,8 @@ def transcribe_video(video_path: str, segment_length: int = 30,
     # A timestamp jitter at a segment boundary can place the same character in
     # both passes.  Remove only coincident same-character duplicates; true
     # consecutive repetitions have distinct intervals and stay intact.
-    all_chars = _merge_boundary_duplicates(all_chars)
+    all_chars = _merge_chunk_duplicates(
+        chunk_groups, [index * segment_length for index in range(1, num_segments)])
     # 构建完整文本
     full_text = "".join(c.char for c in all_chars)
 

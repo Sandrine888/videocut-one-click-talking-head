@@ -623,7 +623,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         display_transcript, display_audit = build_display_transcript(
             transcript, hide_fillers=options.hide_fillers,
             hidden_filler_ids=options.hidden_filler_ids or (),
-            visible_filler_ids=options.visible_filler_ids or ())
+            visible_filler_ids=options.visible_filler_ids or (),
+            hotword=options.hotword)
         display_audit["timeline"] = "cut"
         write_json(task_dir / "display_transcript.json", display_transcript.to_dict())
         write_json(task_dir / "display_edits.json", display_audit)
@@ -635,6 +636,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append(
                 f"已合并 {len(display_audit['merged_elongations'])} 处拖音重复用于显示；"
                 "合并后的字覆盖完整发音时间，原声和原始转写未改。")
+        if display_audit.get("hotword_corrections"):
+            warnings.append(
+                f"已按用户热词纠正显示层 {len(display_audit['hotword_corrections'])} 处近音字；"
+                "原始转写保留，处理见 display_edits.json。")
+        if display_audit.get("number_normalizations"):
+            warnings.append(
+                f"已将显示层 {len(display_audit['number_normalizations'])} 处中文数量词规范为阿拉伯数字；"
+                "原始转写保留。")
         if (font_entry is not None and not font_entry.get("has_cjk")
                 and re.search(r"[\u3400-\u9fff]", display_transcript.full_text)):
             warnings.append(
@@ -658,9 +667,11 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             schema_version=1, owner="C", backend=options.model_name,
             hotwords_supported=options.model_name != "sensevoice",
             hotword=options.hotword, suggestions=term_suggestions,
+            applied_hotword_corrections=display_audit.get("hotword_corrections", []),
             error=term_error,
-            note=("热词由 Paraformer 直接送入识别器。" if options.model_name != "sensevoice"
-                  else "SenseVoice 不支持热词；以下是离线、整词、带语境的候选，须人工接受。"),
+            note=("热词由 Paraformer 送入识别器，并在显示层按同音近写校正；原始转写保留。"
+                  if options.model_name != "sensevoice"
+                  else "SenseVoice 不支持模型热词；显示层按热词校正同音近写，原始转写保留；其余候选须人工接受。"),
         )
         term_path = task_dir / "term_suggestions.json"
         write_json(term_path, term_report)
