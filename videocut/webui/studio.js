@@ -571,7 +571,7 @@ function updateControls() {
   // offline, context-checked suggestions; never discard the user's term list.
   $("hotword").disabled = false;
   $("model-info").textContent =
-    (sense ? "SenseVoice · 热词转为本地术语建议" : "Paraformer") +
+    (sense ? "SenseVoice · 热词用于本地近音纠写" : "Paraformer") +
     ($("punctuation").checked ? " · 模型补标点" : " · 自动分行");
   $("sound-info").textContent = {
     normalize: "统一响度",

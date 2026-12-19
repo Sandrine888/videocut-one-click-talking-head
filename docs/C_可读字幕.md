@@ -116,3 +116,21 @@ python -m pytest -q
   `team_adapters.build_subtitles` 的集成测试，分句不拆专名。
   08 的正常字级时间回归确认：真真切切、宣传部部长不进入删减建议，
   “就是就是”仍作为真实卡顿给出建议。
+
+## 6. 2026-12-19 第四轮补充
+
+- 显示层现在还会做两件事，均只改 `display_transcript`，原始 `transcript` /
+  `mapped_transcript` 和音频不变：
+  - 多字中文数量词后接量词时规范成阿拉伯数字（`十二个 → 12个`），在
+    `display_edits.json` 的 `number_normalizations` 记录；
+  - 用户显式填写的热词做整窗同音纠写（如 `实验/食盐/拾验 → 拾言`），在
+    `hotword_corrections` 和 `term_suggestions.json` 中可查。未填热词时不做这类替换。
+- 本地删除建议：连续拖音 `呃/额` 逐条建议；跨标点/语气词的重说生成 `重说`；
+  `elongation_runs` 不再把语气词重复保护成拖音。
+- 本地校对：状语“的”+动词增加 `的→地`（`认认真真的开展工作`、`认真的解释`），
+  名词性/歧义用法继续保守。
+- 可读字幕：ct-punc 造成的短碎片会合并，字词边界由 jieba 保护，独立字幕条
+  不再以逗号收尾；SenseVoice 分块同时间戳 token 增加最短时间片，分块重复按来源去重。
+- 本轮测试：指定四个 C 验收文件 `72 passed`；全量
+  `344 passed, 1 skipped, 4 subtests passed`。
+- 逐项取证、未解决的模型级问题和命令见 `docs/C_第四轮返修_2026-12-19.md`。

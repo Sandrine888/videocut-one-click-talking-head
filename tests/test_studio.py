@@ -154,6 +154,19 @@ def test_unwrappable_short_cue_stays_separate(monkeypatch):
     assert len(c._merge_short_cues(cues,policy)) == 2
 
 
+def test_chunk_dedupe_keeps_same_chunk_rapid_repetition():
+    from videocut.transcribe import CharTimestamp, _merge_chunk_duplicates
+
+    # Both 好 come from the same decoder chunk: they are a real rapid reply,
+    # not the same syllable seen twice at a chunk seam.
+    same_chunk = [CharTimestamp("好", 29.90, 30.10), CharTimestamp("好", 29.92, 30.12)]
+    assert len(_merge_chunk_duplicates([same_chunk, []], [30.0])) == 2
+    # The same pair across two nominal chunks is the seam-duplicate case.
+    assert len(_merge_chunk_duplicates(
+        [[CharTimestamp("好", 29.90, 30.10)], [CharTimestamp("好", 29.91, 30.11)]],
+        [30.0])) == 1
+
+
 def test_chunk_guard_recovers_boundary_characters_once(tmp_path, monkeypatch):
     calls, ranges = [], []
 

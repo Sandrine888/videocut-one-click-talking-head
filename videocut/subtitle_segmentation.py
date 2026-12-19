@@ -61,6 +61,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -89,7 +90,7 @@ DISCOURSE = (
     "首先", "其次", "最后", "另外", "此外", "不过", "但是", "所以", "因为",
     "因此", "然后", "接着", "其实", "比如", "例如", "总之", "同时", "而且",
     "并且", "如果", "只要", "只有", "无论", "虽然", "尽管", "即使", "于是",
-    "接下来", "这里", "这件事", "这时候",
+    "接下来", "这件事", "这时候",
 )
 # 这些词组之后不应断条/断行（它们必须带出后面的内容）
 BIND_RIGHT_PHRASES = (
@@ -118,10 +119,33 @@ _COMMON_WORDS = set(
     这件 件事 这件事 这种 这次 这个时代 背后 面前 之后 之前 其中 同时
     就会 就能 就要 才会 才能 将会 正是 而是 不会 不能 不要 而是 就是
     它背后 他背后 她背后
+    废话 草稿 这句 前稿 原文 苹果 保存 改成 香蕉 草面 草莓 社区
+    到这里 说的是 调查 材料 模块 项目 分成 保留 测试
     """.split()
 )
 # 说完这些「框架词」后通常要停顿/换条
 _FRAME_ENDS = ("很多人以为", "大家以为", "很多人觉得", "很多人认为", "我们都知道", "你会发现")
+
+
+@lru_cache(maxsize=8192)
+def _jieba_splits_boundary(left_tail: str, right_head: str) -> bool:
+    """Return True when jieba's lexical token spans the candidate break."""
+    if not left_tail or not right_head:
+        return False
+    joined = left_tail + right_head
+    cut = len(left_tail)
+    try:
+        import jieba
+        jieba.setLogLevel(60)
+        position = 0
+        for token in jieba.cut(joined, HMM=True):
+            stop = position + len(token)
+            if position < cut < stop:
+                return True
+            position = stop
+    except Exception:
+        return False
+    return False
 
 
 def _splits_word(left: str, right: str) -> bool:
@@ -138,7 +162,7 @@ def _splits_word(left: str, right: str) -> bool:
                 continue
             if start < cut < start + length and joined[start:start + length] in _COMMON_WORDS:
                 return True
-    return False
+    return _jieba_splits_boundary(tail, head)
 
 
 # 疑问句特征
@@ -854,7 +878,10 @@ def _can_break_before(atoms: list[_Atom], i: int) -> bool:
     if nxt.text in {"和", "与", "或", "及"}:
         return False
     left_tail = "".join(atom.text for atom in atoms[max(0, i - 8):i])
+    right_head = "".join(atom.text for atom in atoms[i:i + 4])
     if left_tail.endswith(BIND_RIGHT_PHRASES):
+        return False
+    if _splits_word(left_tail, right_head):
         return False
     return True
 
@@ -998,6 +1025,17 @@ def _ends_punct(text: str) -> bool:
     return bool(text) and text[-1] in PUNCT_ALL
 
 
+_TERMINAL_CLOSERS = "”’」』）》】〕］｝)]}\"'"
+
+
+def _terminal_parts(text: str) -> tuple[str, str]:
+    """Split trailing closing quotes/brackets so punctuation lands inside them."""
+    end = len(text)
+    while end and text[end - 1] in _TERMINAL_CLOSERS:
+        end -= 1
+    return text[:end], text[end:]
+
+
 # 在长句内部补标点：句号用于明显的另起话题，逗号用于转折/举例
 _DISCOURSE_PUNCT = (
     ("。", ("这里有个", "这件事", "这时候", "接下来", "很多人以为", "大家以为", "很多人觉得")),
@@ -1093,15 +1131,16 @@ def _restore_punctuation(
         strong_next = next_text.startswith(
             ("但", "所以", "因为", "如果", "不过", "其实", "然后", "另外", "因此", "于是", "这里")
         )
-        if not _ends_punct(text):
-            mark = _choose_terminal(text, gap_after, is_last)
+        core, tail = _terminal_parts(text)
+        if core and not _ends_punct(core):
+            mark = _choose_terminal(core, gap_after, is_last)
             if mark in PUNCT_WEAK and strong_next:
                 mark = "。"
-            text += mark
-        elif text[-1] in PUNCT_WEAK and (
+            text = core + mark + tail
+        elif core and core[-1] in PUNCT_WEAK and (
             is_last or gap_after >= 0.60 or strong_next
         ):
-            text = text[:-1] + "。"
+            text = core[:-1] + "。" + tail
         result.append((i, j, _normalize_display(text)))
     return result
 
@@ -1497,7 +1536,7 @@ def _refine_cues(
                         cue.flags.append("single_line_fallback")
                         finished.append(cue)
                         continue
-                lines = _hard_wrap(cue.text, policy)
+                lines = _hard_wrap(cue.text, policy, glossary)
                 cue.flags.append("layout_fallback")
             cue.lines = lines or [cue.text]
             if too_fast:
@@ -1532,13 +1571,41 @@ def _best_atom_split(
     return best
 
 
-def _hard_wrap(text: str, policy: SubtitlePolicy) -> list[str]:
+def _hard_wrap(text: str, policy: SubtitlePolicy, glossary: Glossary | None = None) -> list[str]:
     if policy.max_lines <= 1:
         # Never truncate recognized text: a layout report may flag this row,
         # but C must not silently lose trailing characters.
         return [text]
+    if len(text) <= 1:
+        return [text]
+    tokens = _display_tokens(text, glossary)
+    if len(tokens) > 1:
+        prefix, prefix_text = [0.0], [""]
+        for token in tokens:
+            prefix.append(prefix[-1] + width_units(token))
+            prefix_text.append(prefix_text[-1] + token)
+        total = prefix[-1]
+        candidates: list[tuple[float, int]] = []
+        for k in range(1, len(tokens)):
+            left, right = prefix_text[k].strip(), text[len(prefix_text[k]):].strip()
+            if not left or not right:
+                continue
+            if left[-1] in PUNCT_OPEN or right[0] in PUNCT_CLOSE:
+                continue
+            if left[-1] in BIND_RIGHT or right[0] in BIND_LEFT:
+                continue
+            if right[0] in "和与或及" or left.endswith(BIND_RIGHT_PHRASES):
+                continue
+            if _splits_word(left, right):
+                continue
+            candidates.append((abs(prefix[k] - (total - prefix[k])), k))
+        if candidates:
+            _, k = min(candidates)
+            left, right = prefix_text[k].strip(), text[len(prefix_text[k]):].strip()
+            if left and right:
+                return [left, right]
     half = math.ceil(len(text) / 2)
-    half = min(max(half, 1), len(text) - 1) if len(text) > 1 else 1
+    half = min(max(half, 1), len(text) - 1)
     return [text[:half], text[half:]]
 
 
@@ -1555,12 +1622,26 @@ def _merge_short_cues(
             gap = cue.start - prev.end
             prev_weak_end = (not _ends_punct(prev.text)) or prev.text[-1] in PUNCT_WEAK
             starts_new_thought = cue.text.startswith(DISCOURSE)
+            prev_body = visible_len(prev.text.rstrip(PUNCT_ALL))
+            next_body = visible_len(cue.text.rstrip(PUNCT_ALL))
+            combined = prev.text + cue.text
+            combined_duration = cue.end - prev.start
+            # Merge across a weak comma whenever the combined cue can fit.
+            # Also rescue short sentence fragments whose "sentence" gap is
+            # only an artifact of the ASR/ct-punc mark, not an acoustic pause.
+            continuation = prev_weak_end and gap < 0.55
+            short_pair = (
+                (prev_body <= 4 or next_body <= 4)
+                and gap < 0.30
+                and not (starts_new_thought and not prev_weak_end)
+            )
             can_merge = (
-                visible_len(cue.text) <= 5
-                and visible_len(prev.text) + visible_len(cue.text) <= policy.max_cue_chars
-                and gap < 0.55
-                and prev_weak_end
-                and not starts_new_thought
+                (continuation or short_pair)
+                and 0 <= gap
+                and visible_len(combined) <= policy.max_cue_chars
+                and combined_duration <= policy.max_duration
+                and visible_len(combined) / max(combined_duration, 0.05)
+                    <= policy.max_cps * 1.03
             )
         if can_merge and wrap_text(merged[-1].text + cue.text, policy, glossary):
             prev = merged[-1]
@@ -1621,6 +1702,23 @@ def _merge_for_speed(
         cues = out
         for idx, cue in enumerate(cues, 1):
             cue.index = idx
+    return cues
+
+
+def _ensure_terminal_punctuation(
+    cues: list[SubtitleCue], policy: SubtitlePolicy, glossary: Glossary | None = None
+) -> list[SubtitleCue]:
+    """A standalone cue may end with 。！？…, never a bare comma/semicolon."""
+    for cue in cues:
+        if not cue.text:
+            continue
+        core, tail = _terminal_parts(cue.text)
+        if not core or core[-1] in PUNCT_STRONG:
+            continue
+        base = core[:-1] if core[-1] in PUNCT_WEAK else core
+        cue.text = base + _choose_terminal(base, 0.0, True) + tail
+        cue.lines = wrap_text(cue.text, policy, glossary) or [cue.text]
+        cue.chars = visible_len(cue.text)
     return cues
 
 
@@ -1694,6 +1792,7 @@ def create_subtitle_segments(
     cues = _refine_cues(atoms, texts, policy, glossary)
     cues = _merge_short_cues(cues, policy, glossary)
     cues = _merge_for_speed(cues, policy, glossary)
+    cues = _ensure_terminal_punctuation(cues, policy, glossary)
     duration = max(chars[-1].end, 0.1)
     _apply_timing(cues, duration, policy)
     for cue in cues:
