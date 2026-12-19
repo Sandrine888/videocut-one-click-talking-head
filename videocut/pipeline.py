@@ -99,6 +99,11 @@ class GenerateOptions:
     candidates: tuple = ()
     decisions: tuple = ()
     base_task: Optional[str] = None
+    subtitle_style: Optional[dict] = None
+    hide_fillers: bool = False
+    line_mode: str = "double"
+    hidden_filler_ids: tuple = ()
+    visible_filler_ids: tuple = ()
 
 
 @dataclass
@@ -250,6 +255,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
         font = normalize_font_name(options.font)
+        if type(options.hide_fillers) is not bool:
+            raise ValueError("字幕隐藏语气词必须是开启或关闭。")
+        if options.line_mode not in ("double", "single"):
+            raise ValueError("字幕行模式只能是 double 或 single。")
+        for key in ("hidden_filler_ids", "visible_filler_ids"):
+            values = getattr(options, key)
+            if not isinstance(values, (tuple, list)) or any(type(item) is not int for item in values):
+                raise ValueError("语气词逐条隐藏/恢复标识无效。")
         if bool(options.reburn_task) != bool(options.edited_subtitles):
             raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
         if type(options.allow_empty_subtitles) is not bool:
@@ -264,7 +277,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("关联的原任务标识无效。")
         if options.music_track is not None:
             from .studio import TRACK_IDS
-            if options.music_track not in TRACK_IDS:
+            if options.music_track not in (*TRACK_IDS, "deep"):
                 raise ValueError(f"配乐曲目不存在：{options.music_track}")
         if options.music_volume is not None:
             if type(options.music_volume) not in (int, float) or not 0 <= options.music_volume <= 1:
@@ -310,6 +323,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if options.subtitle_style is not None:
             raw_template = {**raw_template, "subtitle_style": options.subtitle_style}
         template = load_template(raw_template, preset=preset_arg)
+        template["line_mode"] = options.line_mode
         if font:
             # A owns typography; apply the user's choice to both platform slots
             # so the same task stays portable and preserves one subtitle style.
@@ -324,6 +338,34 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             if type(options.subtitle_bottom) is not int or not 8 <= options.subtitle_bottom <= 35:
                 raise ValueError("字幕底边距应在 8% 至 35% 之间。")
             template["bottom_margin_ratio"] = options.subtitle_bottom / 100
+        protected_terms = template.setdefault("protected_terms", [])
+        if not isinstance(protected_terms, list):
+            raise ValueError("模板保护词必须是列表。")
+        for term in re.split(r"\s+", options.hotword.strip()):
+            if term and term not in protected_terms:
+                protected_terms.append(term)
+        selected_font = normalize_font_name(
+            font or template["font_windows" if os.name == "nt" else "font_other"])
+        extra_fonts, font_entry = [], None
+        try:
+            from .fonts import resolve_font_choice
+            # Only a font explicitly chosen by the user (the settings value)
+            # participates in pack resolution, so the bundled default keeps
+            # working identically on machines without the font archive.
+            if font:
+                resolution = resolve_font_choice(font, template.get("font_weight", 500))
+                if resolution is not None:
+                    selected_font = resolution["ass_font"]
+                    extra_fonts = resolution["files"]
+                    font_entry = resolution["entry"]
+                    template["font_windows"] = template["font_other"] = selected_font
+                    template["resolved_library_font"] = selected_font
+                elif str(font).lower().startswith("pack:"):
+                    raise ValueError("所选字体包字体不可用，请重新导入字体素材包或改选系统字体。")
+        except ValueError:
+            raise
+        except Exception as exc:
+            warnings.append("商用字体库读取失败，将使用系统/内置字体：" + str(exc))
         write_json(task_dir / "effective_config.json",
                    dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "input_media.json", media)
@@ -340,6 +382,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         from .quality import video_plan, prepare_for_edit
         source_plan = video_plan(media)
         fit_plan, fit_report = None, None
+        protection_path = None
         if options.reburn_task:
             previous = options.reburn_task
             if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
@@ -433,6 +476,23 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                     suggestions = list(adapters.local_analyzer(transcript, media) or [])
                 else:
                     suggestions = []
+            if (options.mode == "advanced" or options.local_review) and not options.review_task:
+                # B merges local and model suggestions; 08 protection must be
+                # re-applied to the merged list, not only inside each producer.
+                from .slip_detect import filter_protected_suggestions
+                suggestions, _protected = filter_protected_suggestions(suggestions, transcript.chars)
+                suggestions.sort(key=lambda item: float(item["start"]))
+                chosen = []
+                for index, item in enumerate(suggestions, 1):
+                    item["id"] = index
+                if options.mode == "advanced" and options.auto_apply:
+                    chosen = list(suggestions)
+            protection_path = None
+            if suggestions or options.trim_silence:
+                from .slip_detect import speech_protection_report
+                protection_path = task_dir / "speech_protections.json"
+                write_json(protection_path, speech_protection_report(
+                    transcript, suggestions, media_path=media["path"]))
             if options.trim_silence:
                 emit("识别", "running", "正在逐处检测无人声片段。")
                 silence_items = silence_candidates(
@@ -522,23 +582,89 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             emit("识别", "completed", "语音识别完成。" +
                  (f"已剪去 {len(deleted)} 处。" if deleted else "保留全部原片内容。"))
 
+        # C 的“原文 -> 显示文字”独立成层。隐藏语气词和拖音合并只影响
+        # 字幕字符，不删音视频；原始转写和映射后的原稿仍分别保存。
+        from .speech_tools import build_display_transcript, local_term_suggestions
+        display_transcript, display_audit = build_display_transcript(
+            transcript, hide_fillers=options.hide_fillers,
+            hidden_filler_ids=options.hidden_filler_ids or (),
+            visible_filler_ids=options.visible_filler_ids or ())
+        display_audit["timeline"] = "cut"
+        write_json(task_dir / "display_transcript.json", display_transcript.to_dict())
+        write_json(task_dir / "display_edits.json", display_audit)
+        if display_audit["hidden_fillers"]:
+            warnings.append(
+                f"字幕已隐藏 {len(display_audit['hidden_fillers'])} 处语气词；"
+                "原声、时长和原始转写均未改动，可在 display_edits.json 逐条恢复。")
+        if display_audit["merged_elongations"]:
+            warnings.append(
+                f"已合并 {len(display_audit['merged_elongations'])} 处拖音重复用于显示；"
+                "合并后的字覆盖完整发音时间，原声和原始转写未改。")
+        if (font_entry is not None and not font_entry.get("has_cjk")
+                and re.search(r"[\u3400-\u9fff]", display_transcript.full_text)):
+            warnings.append(
+                f"所选商用字体「{font_entry.get('label') or font_entry.get('family')}」"
+                "缺少部分中文字形，缺失字会回退到内置字体；请预览确认实际字形。")
+        # 术语建议只做整词、同音、带语境的候选；不全局替换“时间/对”。
+        term_suggestions, term_error = [], ""
+        try:
+            from .subtitle_segmentation import Glossary, Term
+            extra_terms = [term for source in (
+                template.get("protected_terms", ()), template.get("accent_terms", ()))
+                for term in source if isinstance(term, str) and term.strip()]
+            term_suggestions = local_term_suggestions(
+                display_transcript,
+                Glossary.default().merged(Glossary(Term(term, "custom") for term in extra_terms)),
+                hotwords=options.hotword)
+        except Exception as exc:
+            term_error = str(exc)
+            warnings.append("本地术语建议暂不可用：" + term_error)
+        term_report = dict(
+            schema_version=1, owner="C", backend=options.model_name,
+            hotwords_supported=options.model_name != "sensevoice",
+            hotword=options.hotword, suggestions=term_suggestions,
+            error=term_error,
+            note=("热词由 Paraformer 直接送入识别器。" if options.model_name != "sensevoice"
+                  else "SenseVoice 不支持热词；以下是离线、整词、带语境的候选，须人工接受。"),
+        )
+        term_path = task_dir / "term_suggestions.json"
+        write_json(term_path, term_report)
+        # 16: original-quote and chapter boundaries for D/E, after B's cut
+        # timeline is known. No candidate is shown before its valid end.
+        content_path = None
+        try:
+            from .advanced import content_candidates
+            content_report = content_candidates(display_transcript)
+            content_path = task_dir / "content_candidates.json"
+            write_json(content_path, content_report)
+        except Exception as exc:
+            warnings.append("重点/章节原话候选未生成：" + str(exc))
+
         emit("字幕", "running", "正在整理字幕与时间轴。")
         if options.edited_subtitles:
             segments = list(options.edited_subtitles)
             subtitle_report = None
         elif adapters.subtitle_builder:
-            segments = adapters.subtitle_builder(transcript, template)
+            segments = adapters.subtitle_builder(display_transcript, template)
             subtitle_report = None
         else:
             from .team_adapters import build_subtitles
-            caption_input = transcript
+            caption_input = display_transcript
             if options.punctuation:
                 try:
                     from .speech_tools import punctuate
-                    caption_input, punctuation_report = punctuate(transcript)
+                    caption_input, punctuation_report = punctuate(display_transcript)
                 except Exception as exc:
                     warnings.append(f"标点模型不可用，已使用规则标点。{exc}")
             segments, c_report = build_subtitles(caption_input, template, effective_media)
+            c_report["display"] = dict(
+                raw_char_count=display_audit["raw_char_count"],
+                display_char_count=display_audit["display_char_count"],
+                hidden_filler_ids=display_audit["hidden_filler_ids"],
+                merged_elongations=len(display_audit["merged_elongations"]),
+                raw_text="".join(c.char for c in transcript.chars),
+                display_text=display_transcript.full_text,
+            )
             subtitle_report = task_dir / "subtitle_report.json"
             write_json(subtitle_report, c_report)
             hard_failures = ("protected_term_split", "number_unit_split", "abbreviation_split",
@@ -555,7 +681,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append(f"纠字候选 {row['id']} 未生效：{row['reason']}")
         visible_segments = [s for s in segments if str(s.text).strip()]
         from .text_review import review_subtitle_text, attach_text_review
-        text_review = review_subtitle_text(visible_segments)
+        text_review = review_subtitle_text(visible_segments, timeline=display_transcript)
         text_review_path = task_dir / "text_review.json"
         write_json(text_review_path, text_review)
         if subtitle_report:
@@ -576,11 +702,15 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                         "详情见 text_review.json；未自动改字或删音频。")
         srt_path = task_dir / "subtitles.srt"
         write_srt(segments, srt_path)
-        speaker_file = None
+        speaker_file, speaker_report_path = None, None
         if options.speakers:
             from .studio import speaker_cues
             speaker_file = task_dir / "speakers.srt"
-            write_srt(speaker_cues(effective_video, segments), speaker_file)
+            labelled, speaker_report = speaker_cues(
+                effective_video, segments, return_report=True)
+            write_srt(labelled, speaker_file)
+            speaker_report_path = task_dir / "speaker_report.json"
+            write_json(speaker_report_path, speaker_report)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
         emit("字幕", "completed", f"字幕已生成，共 {len(visible_segments)} 条。")
 
@@ -643,6 +773,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if options.music:
             audio_options.update(music=True, music_track=options.music_track or DEFAULT_TRACK,
                                  music_volume=options.music_volume)
+        if extra_fonts:
+            audio_options["extra_fonts"] = tuple(str(path) for path in extra_fonts)
         if options.chapters.strip() and asset is None:
             warnings.append("本次没有可见字幕，章节卡未生成。")
         elif options.chapters.strip():
@@ -726,7 +858,17 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                       subtitle_asset=str(asset), layout_report=str(layout_report) if layout_report else None,
                       subtitle_report=str(subtitle_report) if subtitle_report else None,
                       text_review=str(text_review_path),
+                      transcript=(str(task_dir / "transcript.json")
+                                  if (task_dir / "transcript.json").is_file() else None),
+                      mapped_transcript=(str(task_dir / "mapped_transcript.json")
+                                         if (task_dir / "mapped_transcript.json").is_file() else None),
+                      display_transcript=str(task_dir / "display_transcript.json"),
+                      display_edits=str(task_dir / "display_edits.json"),
+                      term_suggestions=str(term_path),
+                      content_candidates=str(content_path) if content_path else None,
+                      speech_protections=str(protection_path) if protection_path else None,
                       speakers=str(speaker_file) if speaker_file else None,
+                      speaker_report=str(speaker_report_path) if speaker_report_path else None,
                       clean_source=str(effective_video if Path(effective_video).name != "prepared.mkv" else media["path"]),
                       fit=fit_plan,
                       fit_report=str(fit_report) if fit_report else None,

@@ -199,7 +199,9 @@ def load_style(width: int, height: int, *, font: str | None = None,
         template["font_windows" if os.name == "nt" else "font_other"])
     if not font_name:
         raise ValueError("字幕字体名称不能为空。")
-    actual, weight, warning = resolve_font(font_name, template["font_weight"])
+    actual, weight, warning = ((font_name, template["font_weight"], "")
+                              if template.get("resolved_library_font") == font_name
+                              else resolve_font(font_name, template["font_weight"]))
     margin = math.ceil(width * preset.get("side_margin_ratio", template["side_margin_ratio"]))
     padding = max(1, math.ceil(font_px * .20))
     outline = round(font_px * template["outline_ratio"], 2)

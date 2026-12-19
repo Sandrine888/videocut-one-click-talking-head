@@ -1,4 +1,4 @@
-﻿"""Actual FFmpeg export checks; ASR is isolated in separate real smoke runs."""
+"""Actual FFmpeg export checks; ASR is isolated in separate real smoke runs."""
 import json
 from pathlib import Path
 import shutil
@@ -262,5 +262,3 @@ def test_music_preview_reports_match_export(tmp_path, talk_video):
     off = music_preview(talk_video, tmp_path / "prev-off", False,
                         seconds=5, audio_mode="original")
     assert off["mix"] is None and off["report"] is None and off["voice"].is_file()
-
-

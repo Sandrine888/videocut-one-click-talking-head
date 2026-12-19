@@ -113,7 +113,7 @@ def test_model_timeout_or_empty_reply_keeps_the_original_untouched(real_video, t
     with pytest.raises(pipeline.GenerationError):
         pipeline.generate(opts)
     monkeypatch.setattr(advanced, 'ask', lambda *a: '')
-    with pytest.raises(pipeline.GenerationError, match='格式无效'):
+    with pytest.raises(pipeline.GenerationError, match='没有返回正文'):
         pipeline.generate(opts)
     # 原片可恢复：没有任何成片、删除或字幕被写入。
     assert Path(real_video).is_file()
@@ -143,3 +143,39 @@ def test_accepting_one_cut_and_one_card_survives_retry_and_rollback(real_video, 
     rollback = pipeline.generate(replace(opts, candidates=(), decisions=()))
     assert rollback['deletions'] == []
     assert abs(rollback['output_media']['duration'] - 3.0) < .051
+
+def test_advanced_analyze_adds_evidence_and_rejects_protected_repetitions(monkeypatch):
+    def transcript_for(text):
+        return TranscriptResult("x.mp4", text, len(text) * .2,
+                                [CharTimestamp(ch, i * .2, (i + 1) * .2)
+                                 for i, ch in enumerate(text)])
+
+    monkeypatch.setattr(advanced, "configured_client", lambda: object())
+    monkeypatch.setattr(advanced, "ask", lambda *a: json.dumps([
+        {"id": 1, "quote": "就是", "occurrence": 1, "kind": "重说", "reason": "旧起句"},
+    ]))
+    result = advanced.analyze(transcript_for("就是就是"))
+    assert result[0]["evidence"]["sentence"] == "就是就是"
+    assert result[0]["retell"]["old_text"] == "就是"
+    assert result[0]["start"] == 0.0 and result[0]["end"] == 0.4
+
+    monkeypatch.setattr(advanced, "ask", lambda *a: json.dumps([
+        {"id": 1, "quote": "真真", "occurrence": 1, "kind": "重复", "reason": "误判"},
+    ]))
+    assert advanced.analyze(transcript_for("真真切切")) == []
+
+
+def test_content_candidates_are_quoted_and_never_displayed_before_their_end():
+    transcript = TranscriptResult(
+        "x.mp4", "我认为核心是把事情做好。然后我们继续走访。", 7.0,
+        [CharTimestamp(ch, i * .4, (i + 1) * .4)
+         for i, ch in enumerate("我认为核心是把事情做好。然后我们继续走访。")])
+    report = advanced.content_candidates(transcript)
+    assert report["highlights"] and report["chapters"]
+    for item in report["highlights"]:
+        assert item["text"] in transcript.full_text
+        assert item["earliest_display_time"] == item["end_time"] == item["end"]
+        assert item["evidence"] and item["requires_review"]
+    for chapter in report["chapters"]:
+        assert chapter["evidence"]["start_quote"]
+        assert chapter["end_time"] == chapter["end"]

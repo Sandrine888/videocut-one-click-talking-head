@@ -72,15 +72,16 @@ def test_studio_editor_exposes_draft_timeline_and_review_controls():
     script = (root / "studio.js").read_text(encoding="utf-8")
     for element in ("edit-plan", "cut-start", "cut-end", "cut-add", "cuts", "edit-speed",
                     "edit-transition", "silences", "candidates", "plans", "save-plan",
-                    "plan-restore", "listen-source", "bgm-track", "bgm-volume",
+                    "plan-restore", "listen-source", "edit-music-track", "edit-music-volume",
                     "bgm-preview", "bgm-mix-preview", "selection", "music-preview",
                     "compare", "compare-dialog", "compare-source", "compare-final",
-                    "range-speed", "speed-range-add", "speed-ranges"):
+                    "range-speed", "speed-range-add", "speed-ranges", "local-terms"):
         assert f'id="{element}"' in page, element
     for token in ("persistServerDraft", "/edit-draft", "/plans", "/candidates",
                   "allow_empty_subtitles", "playSourceRange",
                   'localStorage.getItem("studio-"', "/music-preview?",
                   "resetMusicButtons", "pauseOtherAudio(audio)",
                   "compare-dialog", "/source_video", "renderSpeedRanges",
-                  "speed_ranges", "上次成片实际缩短", "与预计差"):
+                  "speed_ranges", "上次成片实际缩短", "与预计差",
+                  "term_suggestions", "renderTermItems", "setTermStatus"):
         assert token in script, token
