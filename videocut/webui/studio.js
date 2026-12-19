@@ -419,7 +419,6 @@ function reuse(job) {
     audio_mode: o.audio_mode,
     punctuation: o.punctuation || false,
     preset: o.preset,
-    subtitle_style: o.subtitle_style || {},
     font: o.font || "",
     subtitle_scale: o.subtitle_scale || 100,
     subtitle_bottom: o.subtitle_bottom,
@@ -830,13 +829,6 @@ function setupEditor(report) {
     $(id).hidden = !r[key];
   }
   ed.originalCues = structuredClone(cues);
-  if (r.layout_report && ["interview", "steps", "quote"].includes(job.options?.preset))
-    api(base + "/layout_report").then(data => {
-      if (ed !== state.editor || ed.retimed) return;
-      ed.autoRows = job.options.preset === "interview" ? data.style?.layout_rows || {} : {};
-      ed.layoutShifts = Object.fromEntries(data.cues.map(c => [c.cue_id, c.layout?.shift_up || 0]));
-      paint();
-    }).catch(() => {});
   if (r.highlights)
     api(base + "/highlights")
       .then((data) => {
@@ -1009,123 +1001,17 @@ function fitBox(b) {
   b.style.height = "auto";
   b.style.height = b.scrollHeight + "px";
 }
-// Keep only explicit choices in drafts. Resolve the rest against the active template.
-const inks = { text_color: "正文", accent_color: "高亮", outline_color: "描边", box_color: "底板" };
-let choices = {};
-const currentTemplate = () => state.presets.find(p => p.id === pickValue("looks"))?.template;
-function readSubtitlePanel() {
-  return {
-    preset: pickValue("looks"),
-    font: $("edit-font").value,
-    subtitle_scale: +$("size").value,
-    subtitle_bottom: +$("pos").value,
-    subtitle_style: { ...choices },
-  };
-}
-function writeSubtitlePanel(o) {
-  choices = { ...o.subtitle_style };
-  select("looks", o.preset || "default");
-  if (o.font && !Array.from($("edit-font").options).some(x => x.value === o.font))
-    $("edit-font").add(new Option(o.font, o.font));
-  $("edit-font").value = o.font || "";
-  $("size").value = o.subtitle_scale || 100;
-  $("pos").value = o.subtitle_bottom ?? Math.round(100 * (currentTemplate()?.bottom_margin_ratio ?? .15));
-  syncSubtitlePanel();
-}
-function resolvedTemplate() {
-  return { ...currentTemplate(), ...state.palettes[choices.palette], ...choices };
-}
-function syncSubtitlePanel() {
-  const t = resolvedTemplate();
-  $("palette").value = choices.palette || "";
-  $("weight").value = choices.font_weight || "";
-  $("sub-effects").value = choices.effects == null ? "" : choices.effects ? "on" : "off";
-  for (const key of Object.keys(inks)) {
-    $(key).value = $("hex-" + key).value = t[key];
-  }
-  $("opacity").value = Math.round(t.box_opacity * 100);
-  $("opacity-value").textContent = $("opacity").value + "%";
-  all("[data-reset]").forEach(b => b.disabled = !(b.dataset.reset in choices));
-}
-function changeChoice(key, value) {
-  if (value === "") delete choices[key];
-  else choices[key] = value;
-  syncSubtitlePanel();
-  changed(true);
-}
-function initSubtitlePanel(styles) {
-  state.palettes = styles.palettes;
-  state.fonts = styles.fonts;
-  state.fontAliases = styles.font_aliases;
-  state.fontRatios = styles.font_ratios;
-  for (const id of ["font", "edit-font"]) {
-    const menu = $(id);
-    for (const [label, family] of Object.entries(state.fontAliases)) {
-      const existing = Array.from(menu.options).find(o => o.value === family);
-      const option = existing || new Option(label, family);
-      option.textContent = label + (state.fonts.includes(family) ? "" : "（未安装）");
-      if (!existing) menu.add(option);
-    }
-  }
-  for (const [id, field] of Object.entries({
-    "person-name": "speaker", "person-side": "side", "step-number": "number", "step-title": "title", "step-zone": "zone",
-  })) {
-    $(id).oninput = e => {
-      const ed = state.editor, index = ed.cues[ed.index]?.index;
-      if (!index) return;
-      let value = e.target.value.replace(/[{}\\]/g, "");
-      if (field === "number") value = value.replace(/[^0-9]/g, "");
-      e.target.value = value;
-      const rows = structuredClone(choices.layout_rows || {});
-      const row = rows[index] ||= {};
-      if (value) row[field] = value;
-      else delete row[field];
-      choices.layout_rows = rows;
-      changed(true);
-    };
-  }
-  for (const name of Object.keys(styles.palettes)) $("palette").add(new Option(name, name));
-  for (const [key, label] of Object.entries(inks)) {
-    const row = document.createElement("div");
-    row.className = "ink-row";
-    row.innerHTML = `<label for="${key}">${label}</label>
-      <input type="color" id="${key}">
-      <input type="text" id="hex-${key}" aria-label="${label} HEX" required
-        maxlength="7" pattern="#[0-9A-Fa-f]{6}" title="请输入 # 和六位十六进制颜色">
-      <button data-reset="${key}" aria-label="恢复${label}">恢复</button>`;
-    $("swatches").append(row);
-    const hex = $("hex-" + key);
-    $(key).oninput = e => changeChoice(key, e.target.value.toUpperCase());
-    hex.oninput = () => {
-      if (hex.validity.valid) changeChoice(key, hex.value.toUpperCase());
-    };
-    hex.onblur = () => {
-      if (!hex.validity.valid) {
-        notice("颜色格式应为 # 加六位十六进制数，已保留原色");
-        syncSubtitlePanel();
-      }
-    };
-  }
-  all("[data-reset]").forEach(b => b.onclick = () => changeChoice(b.dataset.reset, ""));
-  $("palette").onchange = e => {
-    for (const key of [...Object.keys(inks), "box_opacity"]) delete choices[key];
-    changeChoice("palette", e.target.value);
-  };
-  $("opacity").oninput = e => changeChoice("box_opacity", +e.target.value / 100);
-  $("weight").onchange = e => changeChoice("font_weight", +e.target.value || "");
-  $("sub-effects").onchange = e => changeChoice("effects", e.target.value === "" ? "" : e.target.value === "on");
-  $("reset-template").onclick = () => {
-    writeSubtitlePanel({ preset: pickValue("looks") });
-    changed(true);
-  };
-  $("reset-size").onclick = () => { $("size").value = 100; changed(true); };
-  $("reset-pos").onclick = () => {
-    $("pos").value = Math.round(currentTemplate().bottom_margin_ratio * 100);
-    changed(true);
-  };
-}
 function setEditorOptions(o) {
-  writeSubtitlePanel(o);
+  $("edit-font").value = o.font || "";
+  select("looks", o.preset || "default");
+  $("size").value = o.subtitle_scale || 100;
+  $("pos").value =
+    o.subtitle_bottom ||
+    Math.round(
+      100 *
+        (state.presets.find((p) => p.id === (o.preset || "default"))?.template
+          .bottom_margin_ratio || 0.15),
+    );
   checked("normalize", o.audio_mode !== "original");
   checked("denoise", o.audio_mode === "denoise");
   checked("bgm", o.music);
@@ -1133,7 +1019,10 @@ function setEditorOptions(o) {
 }
 function editorOptions() {
   return {
-    ...readSubtitlePanel(),
+    preset: pickValue("looks"),
+    font: $("edit-font").value,
+    subtitle_scale: +$("size").value,
+    subtitle_bottom: +$("pos").value,
     audio_mode: on("denoise")
       ? "denoise"
       : on("normalize")
@@ -1202,162 +1091,32 @@ function changed(visual) {
   if (visual && !ed.clean && !ed.noClean) showSource(true);
   paint();
 }
-function drawType(node, t, font, px, unit, scale = 100) {
-  const han = font.startsWith("Source Han");
-  const ratio = han ? 1.448 : state.fontRatios[font] || 1;
-  const stroke = t.outline_ratio * px;
-  const padding = t.box_opacity ? Math.ceil(px * .2) : 0;
-  const length = node.id === "sub" ? "cqw" : "px";
-  Object.assign(node.style, {
-    fontFamily: han ? "Source Han Sans SC" : font,
-    fontWeight: t.font_weight,
-    fontSize: px / ratio * unit + length,
-    lineHeight: px * unit + length,
-    color: t.text_color,
-    backgroundColor: t.box_color + Math.round(255 * t.box_opacity).toString(16).padStart(2, "0"),
-    padding: padding * unit + length,
-    webkitTextStroke: stroke ? 2 * stroke * unit + length + " " + t.outline_color + "C9" : "0 transparent",
-    textShadow: t.box_opacity || !t.shadow_opacity ? "none" :
-      "0 " + px * .05 * unit + length + " " + px * .1 * unit + length + " " +
-      t.shadow_color + Math.round(t.shadow_opacity * 255).toString(16).padStart(2, "0"),
-  });
-  if (node.id === "sub") node.style.transform = "translateX(-50%) scaleX(" + scale / 100 + ")";
-}
-function sample(node, t, font) {
-  node.innerHTML = "实践队走访了 <em>12</em> 个社区";
-  if (t.layout) {
-    node.dataset.layout = t.layout;
-    node.dataset.title = t.layout === "steps" ? "01  社区走访" : t.layout === "interview" ? "说话人" : "";
-  } else delete node.dataset.layout;
-  node.querySelector("em").style.color = t.accent_color;
-  drawType(node, t, font, node.classList.contains("preset") ? 13 : 17, 1);
-}
-function drawLayout(ed, t, px, margin, pad, bottom, usable, scale) {
-  const sub = $("sub"), tag = $("layout-tag"), mode = t.layout;
-  const index = ed.cues[ed.index]?.index;
-  const row = { ...ed.autoRows?.[index], ...choices.layout_rows?.[index] };
-  $("layout-fields").hidden = !mode;
-  $("person-fields").hidden = mode !== "interview";
-  $("step-fields").hidden = mode !== "steps";
-  Object.assign(sub.style, { left: "50%", right: "auto", textAlign: "center" });
-  tag.hidden = true;
-  if (!mode) return;
-  $("layout-hint").textContent = t.label + (index ? " · 第 " + index + " 条" : " · 请选择字幕");
-  $("layout-note").textContent = {
-    steps: "操作区在下方时选「字幕靠上」，靠下时可调距底边。",
-    interview: "只修改当前条。未知身份显示「说话人」，过长的姓名会缩略。",
-    quote: "合为一行展示，过长时请先拆分字幕。",
-  }[mode];
-  for (const [id, value] of Object.entries({
-    "person-name": row.speaker || "", "person-side": row.side || "left",
-    "step-number": row.number || "", "step-title": row.title || "", "step-zone": row.zone || "lower",
-  })) {
-    $(id).disabled = !index;
-    if ($(id).value !== value) $(id).value = value;
-  }
-  if (!index || !sub.textContent) return;
-  const unit = n => 100 * n / ed.width + "cqw";
-  const side = mode === "quote" ? "center" : mode === "steps" ? "left" : row.side || "left";
-  const h = Math.ceil(px * (mode === "quote" ? .14 : .86));
-  if (mode === "quote") {
-    sub.textContent = sub.textContent.replace(/\n/g, " ");
-    const advance = Array.from(sub.textContent).reduce((n, c) =>
-      n + (/\s/.test(c) ? .43 : /[MWmw@%]/.test(c) ? 1.02 : c.charCodeAt(0) < 128 ? .74 : .9), 0);
-    let width = Math.ceil(advance * px * scale / 100);
-    if (sub.style.fontFamily.indexOf("Source Han") < 0) width = Math.ceil(width * 1.14);
-    scale = Math.min(scale, Math.floor(scale * usable / Math.max(width, 1)));
-    if (scale < 30) $("layout-note").textContent = "此句过长，请拆分后导出。";
-  } else {
-    sub.style.left = "auto";
-    sub.style[side] = unit(margin + (t.box_opacity ? 0 : pad));
-    sub.style.textAlign = side;
-  }
-  const origin = side === "center" ? "50%" : side;
-  sub.style.transformOrigin = origin;
-  sub.style.transform = (side === "center" ? "translateX(-50%) " : "") + "scaleX(" + scale / 100 + ")";
-  tag.hidden = false;
-  const lines = sub.textContent.split("\n").length;
-  const gap = lines * px + 2 * pad;
-  if (mode === "steps" && row.zone === "upper") {
-    bottom = ed.height - Math.ceil(ed.height * .08) - h - pad - gap - (t.box_opacity ? pad : 0);
-    sub.style.bottom = unit(bottom);
-  }
-  const saved = ed.job.options;
-  if (!ed.retimed && ed.layoutShifts?.[index] && saved?.preset === mode &&
-      (saved.subtitle_scale || 100) === +$("size").value &&
-      (saved.subtitle_bottom || 15) === +$("pos").value &&
-      saved.subtitle_style?.layout_rows?.[index]?.zone === row.zone) {
-    bottom += ed.layoutShifts[index];
-    sub.style.bottom = unit(bottom);
-  }
-  const tagBottom = bottom + (t.box_opacity ? pad : 0) + gap;
-  Object.assign(tag.style, {
-    left: side === "center" ? "50%" : side === "left" ? unit(margin + pad) : "auto",
-    right: side === "right" ? unit(margin + pad) : "auto",
-    transform: side === "center" ? "translateX(-50%)" : "none",
-    bottom: unit(tagBottom), height: unit(h), lineHeight: unit(h),
-    width: mode === "quote" ? unit(Math.round(px * 1.8)) : "auto",
-    background: mode === "quote" ? t.accent_color : "none",
-    color: t.accent_color, fontFamily: sub.style.fontFamily, fontWeight: t.font_weight,
-    fontSize: unit(h * parseFloat(sub.style.fontSize) / parseFloat(sub.style.lineHeight)),
-    webkitTextStroke: unit(.09 * px) + " " + t.outline_color + "CC",
-  });
-  const title = mode === "steps" ? row.title || "操作步骤" : row.speaker || "说话人";
-  const limit = Math.min(12, Math.max(4, Math.floor(usable / px) - 5));
-  const chars = Array.from(title);
-  const label = chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : title;
-  tag.textContent = mode === "interview" ? label : "";
-  if (mode === "steps") {
-    const span = document.createElement("span");
-    span.style.color = t.text_color;
-    span.style.fontSize = ".84em";
-    span.textContent = label;
-    tag.replaceChildren(String(row.number || index).padStart(2, "0") + "  ", span);
-  }
-}
 function paint() {
-  const ed = state.editor, style = readSubtitlePanel(), sub = $("sub");
+  const ed = state.editor,
+    style = editorOptions(),
+    sub = $("sub");
   $("sz").textContent = style.subtitle_scale + "%";
   $("ps").textContent = style.subtitle_bottom + "%";
   sub.textContent = ed.boxes[ed.index]?.value || "";
-  if (!currentTemplate()) return;
-  const template = resolvedTemplate();
-  const profile = template[ed.width >= ed.height ? "landscape" : "portrait"];
-  const han = ["Source Han Sans SC Medium", "Source Han Sans SC"];
-  const requested = style.font || template.font_windows;
-  const preferred = han[Number(template.font_weight === 700)];
-  const alias = state.fontAliases;
-  const wanted = han.includes(requested) ? preferred : alias[requested] || requested;
-  const font = state.fonts.includes(wanted) ? wanted :
-    state.fonts.includes(preferred) ? preferred : state.fonts[0];
-  if (han.includes(font)) template.font_weight = font === han[1] ? 700 : 500;
-  $("font-note").dataset.warning = String(font !== wanted);
-  $("font-note").textContent = !font ? "没有可用字体，请恢复内置字体" :
-    (font !== wanted ? "缺少 " + wanted + "，已替换为 " : "使用 ") + font + " · " + template.font_weight;
-  if (!font) return;
-  const sampleNode = $("type-sample");
-  const signature = JSON.stringify(style);
-  if (sampleNode.dataset.signature !== signature) {
-    sample(sampleNode, template, font);
-    sampleNode.dataset.signature = signature;
-  }
-  // Match Python round() for exact half pixels.
-  const raw = Math.min(ed.width, ed.height) * (profile.font_short_edge_ratio * (style.subtitle_scale / 100));
-  const px = raw % 2 === .5 ? Math.floor(raw) : Math.round(raw);
-  const pad = Math.ceil(px * .2), outline = px * template.outline_ratio;
-  const margin = Math.ceil(ed.width * (profile.side_margin_ratio ?? template.side_margin_ratio));
-  const usable = ed.width - 2 * (margin + pad + Math.ceil(outline));
-  let scale = template.scale_x;
-  if (!han.includes(font) || style.subtitle_scale > 100)
-    scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
-  drawType(sub, template, font, px, 100 / ed.width, scale);
-  const bottom = Math.ceil(ed.height * style.subtitle_bottom / 100) +
-    (template.box_opacity ? 0 : pad) + Math.ceil(outline + (template.box_opacity ? 0 : px * .1));
-  sub.style.transformOrigin = "center";
-  sub.style.bottom = 100 * bottom / ed.height + "%";
-  drawLayout(ed, template, px, margin, pad, bottom, usable, scale);
-  sub.style.maxWidth = "none";
-  sub.style.visibility = sub.textContent ? "visible" : "hidden";
+  const template = state.presets.find((p) => p.id === style.preset)?.template;
+  if (!template) return;
+  const profile = ed.width >= ed.height ? "landscape" : "portrait";
+  sub.style.fontSize =
+    ((Math.min(1, ed.height / ed.width) *
+      template[profile].font_short_edge_ratio) /
+      ((style.font || template.font_windows).startsWith("Source Han")
+        ? 1.448
+        : 1)) *
+      style.subtitle_scale +
+    "cqw";
+  sub.style.bottom = style.subtitle_bottom + "%";
+  sub.style.color = template.text_color;
+  sub.style.fontFamily = (style.font || template.font_windows).replace(
+    "Source Han Sans SC Medium",
+    "Source Han Sans SC",
+  );
+  sub.style.fontWeight = template.font_weight || 500;
+  sub.style.backgroundColor = "rgba(0,0,0," + (template.box_opacity || 0) + ")";
   const word = ed.highlights?.[ed.cues[ed.index]?.index];
   const ix = word ? sub.textContent.indexOf(word) : -1;
   if (ix >= 0 && !ed.retimed) {
@@ -1367,13 +1126,18 @@ function paint() {
     mark.style.color = template.accent_color;
     sub.replaceChildren(text.slice(0, ix), mark, text.slice(ix + word.length));
   }
+  sub.style.maxWidth =
+    100 -
+    2 *
+      (template[profile].side_margin_ratio || template.side_margin_ratio) *
+      100 +
+    "%";
 }
 $("pos").oninput = $("size").oninput = () => changed(true);
 $("looks").onclick = (e) => {
   const b = e.target.closest("button");
   if (b) {
     select("looks", b.value);
-    syncSubtitlePanel();
     changed(true);
     const label = b.querySelector("small")?.textContent || b.value;
     notice("已切换字幕模板：" + label);
@@ -1642,7 +1406,6 @@ async function boot() {
     ]);
     state.features = f;
     state.presets = styles.presets;
-    initSubtitlePanel(styles);
     if (f.installer) {
       $("update-status").hidden = false;
       $("update-status").textContent =
@@ -1662,10 +1425,11 @@ async function boot() {
       b.value = p.id;
       b.title = p.label;
       b.innerHTML =
-        '<span class="preset"></span><small>' +
+        '<span class="preset">这是一段<em>口播</em></span><small>' +
         esc(p.label || p.name) +
         "</small>";
-      sample(b.firstChild, p.template, p.template.font_windows);
+      b.firstChild.style.color = p.template.text_color;
+      b.querySelector("em").style.color = p.template.accent_color;
       looks.append(b);
     }
     state.ready = health.ready;
@@ -1694,7 +1458,8 @@ async function enterRefinement() {
 $("suggest").addEventListener("close", () => $("review-audio").pause());
 $("edit-font").onchange = () => {
   changed(true);
-  notice($("font-note").textContent);
+  const label = $("edit-font").selectedOptions[0]?.textContent || "跟随预设";
+  notice("已切换字幕字体：" + label);
 };
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
@@ -1732,14 +1497,6 @@ $("timing").onclick = (e) => {
     if (t < min - 0.0001 || t > max + 0.0001)
       return notice("已到相邻字幕或最短时长边界。");
     c[field] = t;
-  }
-  if (action === "split" || action === "merge") {
-    const rows = ed.cues.map((_, n) => {
-      const old = n <= i ? n : action === "split" ? n - 1 : n + 1;
-      return [n + 1, { ...ed.autoRows?.[old + 1], ...choices.layout_rows?.[old + 1] }];
-    });
-    choices.layout_rows = Object.fromEntries(rows);
-    ed.autoRows = {};
   }
   ed.retimed = true;
   ed.cues.forEach((cue, n) => (cue.index = n + 1));

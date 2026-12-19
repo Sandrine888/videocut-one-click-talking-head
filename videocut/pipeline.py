@@ -80,7 +80,6 @@ class GenerateOptions:
     chapters: str = ""
     subtitle_scale: int = 100
     subtitle_bottom: Optional[int] = None
-    subtitle_style: Optional[dict] = None
 
 
 @dataclass
@@ -215,8 +214,6 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if "preset" in raw_template and raw_template["preset"] in (None, ""):
             raw_template = {k: v for k, v in raw_template.items() if k != "preset"}
         preset_arg = options.preset if options.preset else None
-        if options.subtitle_style is not None:
-            raw_template = {**raw_template, "subtitle_style": options.subtitle_style}
         template = load_template(raw_template, preset=preset_arg)
         if font:
             # A owns typography; apply the user's choice to both platform slots
@@ -225,7 +222,6 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             template["font_other"] = font
         if type(options.subtitle_scale) is not int or not 75 <= options.subtitle_scale <= 125:
             raise ValueError("字幕大小应在 75% 至 125% 之间。")
-        template["subtitle_scale"] = options.subtitle_scale
         for profile in ("portrait", "landscape"):
             template[profile]["font_short_edge_ratio"] *= options.subtitle_scale / 100
         if options.subtitle_bottom is not None:
@@ -441,20 +437,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         if options.speakers:
             from .studio import speaker_cues
             speaker_file = task_dir / "speakers.srt"
-            labelled = speaker_cues(effective_video, segments)
-            write_srt(labelled, speaker_file)
-            if template["preset"] == "interview":
-                rows = dict(template.get("layout_rows", {}))
-                for segment in labelled:
-                    label = segment.text.partition("】")[0].lstrip("【")
-                    if label.startswith("说话人") and label[3:].isdigit():
-                        key = str(segment.index)
-                        rows[key] = {"speaker": label, "side": "left" if int(label[3:]) % 2 else "right",
-                                     **rows.get(key, {})}
-                template["layout_rows"] = rows
-                template["subtitle_style"] = {**(template.get("subtitle_style") or {}), "layout_rows": rows}
-                write_json(task_dir / "effective_config.json",
-                           dict(options=asdict(options), template=template, integration=integration))
+            write_srt(speaker_cues(effective_video, segments), speaker_file)
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
         emit("字幕", "completed", f"字幕已生成，共 {len(segments)} 条。")
 
@@ -507,25 +490,6 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             asset = cards(asset, options.chapters, transcript.duration, task_dir, shift_ms=shift_ms)
         rendered = render_video(effective_video, asset, final_path, **audio_options)
         processing = rendered if isinstance(rendered, dict) else {}
-        if layout_report:
-            layout = json.loads(Path(layout_report).read_text(encoding="utf-8"))
-            if shifts := faces.get("layout_shift_up"):
-                for cue in layout["cues"]:
-                    plan = cue.get("layout")
-                    start = str(((cue["start_ms"] + 5) // 10) * 10)
-                    if plan and start in shifts:
-                        dy = shifts[start]
-                        plan["shift_up"] = dy
-                        plan["bottom"] -= dy
-                        plan["tag_bottom"] -= dy
-                        plan["bounds"][1] -= dy
-                        plan["bounds"][3] -= dy
-                write_json(layout_report, layout)
-            if warning := layout.get("preview", {}).get("font_warning"):
-                warnings.append(warning)
-        if processing.get("missing_glyphs"):
-            warnings.append("字幕有缺字，请核对导出画面。实际加载字体：" +
-                            "、".join(processing["render_fonts"]))
         processing["source_plan"] = source_plan
         processing["faces"] = faces
         processing["punctuation"] = punctuation_report
