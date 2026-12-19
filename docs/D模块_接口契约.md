@@ -23,7 +23,11 @@
 ### 1.5 分行保真规则（v1.3 新增）
 
 - 输入 `text` 里 C 已排的分行，无论写成真实换行 `\n` 还是字面转义 `\N`，D 都统一归一为 ASS 分行符 `\N` 并**原样保留**，绝不合并成一行，也不在 `\N` 中间切断。
-- 每条字幕先按 `\N` 拆成 C 的行，再**逐行**按 `chars_per_line` 折行；某行折行后若总行数 > `max_lines`，D **不改 C 文本**，直接抛 `InputError`，把问题退回 C 侧重新断句。
+- 每条字幕先按 `\N` 拆成 C 的行，再**逐行**按语言对应的行长折行：中文用
+  `chars_per_line`，英文用 `english_chars_per_line`；某行折行后若总行数 > `max_lines`，
+  D **不改 C 文本**，直接抛 `InputError`，把问题退回 C 侧重新断句。
+- `manual_text=true` 时（B 的人工重烧）D 不做折行、不检查 `max_lines`，人工文本和分行
+  原样进入 ASS，以满足“人工修改长度不限制”的要求；空文本仍由输入校验拒绝。
 - 输出 ASS 落盘后重新解析，`\` + 去标签后的可见文本应与归一化后的 `text` 完全一致（含每一处 `\N`）。
 
 ### 1.2 `template` —— A 的模板配置（必填，dict 或 JSON 文件路径）
@@ -34,8 +38,10 @@
 | 字段 | 类型 | 单位/取值 | 非法时行为 |
 |---|---|---|---|
 | `orientation` | str | `portrait` / `landscape` | 抛 `InputError` |
-| `chars_per_line` | {orient: [int, int]} | 每行最少/最多字数 | 抛 `InputError` |
-| `max_lines` | int | 行数上限（自检用） | — |
+| `chars_per_line` | {orient: [int, int]} | 中文每行最少/最多字数 | 抛 `InputError` |
+| `english_chars_per_line` | [int, int] | 英文每行最少/最多字符数 | 抛 `InputError` |
+| `max_lines` | int | 行数上限（AI 生成；人工重烧跳过） | — |
+| `manual_text` | bool | 人工重烧模式：不折行、不限制行数 | 抛 `InputError` |
 | `safe_area.{left,right,bottom}_pct` | number | 百分比 | — |
 | `font.size_portrait` / `size_landscape` | int | PlayRes 像素字号 | — |
 | `colors.*` | str | ASS 色 `&HAABBGGRR&` | — |

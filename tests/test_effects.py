@@ -355,6 +355,21 @@ def test_over_max_lines_raises_input_error():
         fx.build_ass(segs, tpl)
 
 
+def test_english_line_uses_english_character_budget(tmp_path):
+    tpl = fx.load_template()
+    segs = [{"start": 0.0, "end": 3.0, "text": "A" * 40}]
+    subs = _save_reload(fx.build_ass(segs, tpl, [], True), tmp_path, "en.ass")
+    assert _plain(subs[0].text) == "A" * 40
+
+
+def test_manual_text_is_not_rewrapped_or_capped(tmp_path):
+    tpl = fx.load_template({"manual_text": True})
+    lines = ["测" * 60, "A" * 120, "第三行", "第四行"]
+    segs = [{"start": 0.0, "end": 3.0, "text": "\n".join(lines)}]
+    subs = _save_reload(fx.build_ass(segs, tpl, [], True), tmp_path, "manual.ass")
+    assert _plain(subs[0].text) == "\\N".join(lines)
+
+
 # ---- 阻塞 3：跨行重点词高亮标签 ≤1 ----
 
 def test_highlight_word_not_split_across_lines(tmp_path):

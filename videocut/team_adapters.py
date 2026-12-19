@@ -21,11 +21,18 @@ def build_subtitles(transcript, template, media):
 
     style = load_style(media["width"], media["height"], template=template)
     line_mode = str(template.get("line_mode", "double"))
+    profile = template.get(style.orientation, {}) or {}
+    english = template.get("english", {}) or {}
     policy = c.SubtitlePolicy(
         width=style.width, height=style.height, orientation=style.orientation,
         max_lines=1 if line_mode == "single" else style.max_lines,
         line_mode=line_mode, max_chars=style.max_chars,
         min_chars=style.target_min_chars,
+        max_cue_chars_limit=(int(profile["max_cue_chars"])
+                             if profile.get("max_cue_chars") is not None else None),
+        english_max_chars=style.english_max_chars,
+        english_min_chars=style.english_target_min_chars,
+        english_max_cue_chars=int(english.get("max_cue_chars", 90)),
         side_margin_ratio=style.margin_x / style.width,
         bottom_margin_ratio=template["bottom_margin_ratio"],
         fade_in_ms=style.fade_in_ms,
@@ -56,7 +63,12 @@ def map_d_template(template, media):
         "orientation": style.orientation,
         "chars_per_line": {name: [template[name]["target_min_chars"], template[name]["max_chars"]]
                            for name in ("portrait", "landscape")},
+        "english_chars_per_line": [
+            template.get("english", {}).get("target_min_chars", 35),
+            template.get("english", {}).get("max_chars", 45),
+        ],
         "max_lines": style.max_lines,
+        "manual_text": bool(template.get("manual_text")),
         "safe_area": {"left_pct": style.margin_x / style.width * 100,
                       "right_pct": style.margin_x / style.width * 100,
                       "bottom_pct": template["bottom_margin_ratio"] * 100},

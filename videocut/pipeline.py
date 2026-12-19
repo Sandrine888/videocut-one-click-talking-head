@@ -245,6 +245,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         preset_arg = options.preset if options.preset else None
         template = load_template(raw_template, preset=preset_arg)
         template["line_mode"] = options.line_mode
+        template["manual_text"] = bool(options.edited_subtitles)
         if font:
             # A owns typography; apply the user's choice to both platform slots
             # so the same task stays portable and preserves one subtitle style.

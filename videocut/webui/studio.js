@@ -1916,9 +1916,9 @@ $("reburn").onclick = () => {
     ...ed.cues[i],
     text: box.value.trim(),
   }));
-  const bad = edited.find((c) => !c.text || c.text.split("\n").length > 2);
+  const bad = edited.find((c) => !c.text);
   if (bad)
-    return errorText(Error("第 " + bad.index + " 条字幕请保留一至两行文字。"));
+    return errorText(Error("第 " + bad.index + " 条字幕不能为空。"));
   saveDraft();
   submit([
     {

@@ -155,8 +155,10 @@ def validate_chapters(chapters) -> List[Dict]:
 
 DEFAULT_TEMPLATE: Dict = {
     "orientation": "portrait",
-    "chars_per_line": {"portrait": [12, 16], "landscape": [16, 22]},
+    "chars_per_line": {"portrait": [12, 16], "landscape": [18, 24]},
+    "english_chars_per_line": [35, 45],
     "max_lines": 2,
+    "manual_text": False,
     "safe_area": {"left_pct": 8, "right_pct": 8, "bottom_pct": 15},
     "font": {"name": "Microsoft YaHei", "size_portrait": 48, "size_landscape": 36},
     "colors": {
@@ -258,6 +260,12 @@ def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
         if not (isinstance(cpl, list) and len(cpl) == 2
                 and all(isinstance(v, int) and not isinstance(v, bool) for v in cpl)):
             raise InputError(f"chars_per_line.{orient} 必须是 2 个整数的列表，收到 {cpl!r}")
+    ecpl = tpl.get("english_chars_per_line")
+    if not (isinstance(ecpl, list) and len(ecpl) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in ecpl)):
+        raise InputError(f"english_chars_per_line 必须是 2 个整数的列表，收到 {ecpl!r}")
+    if not isinstance(tpl.get("manual_text"), bool):
+        raise InputError(f"manual_text 必须是布尔值，收到 {tpl.get('manual_text')!r}")
     return tpl
 
 
@@ -385,6 +393,14 @@ def wrap_text(text: str, max_chars: int, keep_word: Optional[str] = None) -> Lis
     return lines or [""]
 
 
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+
+
+def _is_english_line(text: str) -> bool:
+    return bool(_ASCII_LETTER.search(text)) and not _CJK_IDEOGRAPH.search(text)
+
+
 def _est_line_width(line: str, fs: float) -> float:
     """保守估算行宽：CJK 全角=fs，ASCII≈0.55fs。"""
     return sum(fs if ord(c) > 0x2E80 else fs * 0.55 for c in line)
@@ -420,6 +436,8 @@ def build_ass(
     w, h = PLAY_RES[orient]
     fs = template["font"]["size_portrait" if orient == "portrait" else "size_landscape"]
     max_chars = template["chars_per_line"][orient][1]
+    english_max_chars = int(template.get("english_chars_per_line", [35, 45])[1])
+    manual_text = bool(template.get("manual_text"))
     safe = template["safe_area"]
     margin_lr = int(w * safe["left_pct"] / 100)
     margin_v = int(h * safe["bottom_pct"] / 100)
@@ -465,13 +483,17 @@ def build_ass(
                            "end": seg["end"], "text": text, "highlight_word": hl_word})
 
         final_lines: List[str] = []
-        for cl in c_lines:
-            final_lines.extend(wrap_text(cl, max_chars, hl_word))
-        if len(final_lines) > max_lines:
-            raise InputError(
-                f"第 {seg['index']} 条字幕折行后 {len(final_lines)} 行，"
-                f"超过 max_lines={max_lines}（D 不改 C 文本，请 C 侧重新断句）: "
-                f"{text.replace(chr(92) + 'N', ' / ')[:30]}…")
+        if manual_text:
+            final_lines = list(c_lines)
+        else:
+            for cl in c_lines:
+                limit = english_max_chars if _is_english_line(cl) else max_chars
+                final_lines.extend(wrap_text(cl, limit, hl_word))
+            if len(final_lines) > max_lines:
+                raise InputError(
+                    f"第 {seg['index']} 条字幕折行后 {len(final_lines)} 行，"
+                    f"超过 max_lines={max_lines}（D 不改 C 文本，请 C 侧重新断句）: "
+                    f"{text.replace(chr(92) + 'N', ' / ')[:30]}…")
 
         rendered = []
         hl_done = False

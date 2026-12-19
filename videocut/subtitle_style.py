@@ -35,6 +35,8 @@ class SubtitleStyle:
     scale_x: int = 100
     box_color: str = "#000000"
     box_opacity: float = 0
+    english_max_chars: int = 45
+    english_target_min_chars: int = 35
 
     @property
     def bottom_px(self) -> int:
@@ -108,6 +110,7 @@ def load_style(width: int, height: int, *, font: str | None = None,
     template = load_template(template, preset=preset)
     orientation = "portrait" if height > width else "landscape"
     preset = template[orientation]
+    english = template.get("english", {}) or {}
     font_px = max(1, round(min(width, height) * preset["font_short_edge_ratio"]))
     font_name = normalize_font_name(font) or normalize_font_name(
         template["font_windows" if os.name == "nt" else "font_other"])
@@ -138,6 +141,8 @@ def load_style(width: int, height: int, *, font: str | None = None,
         accent_color=template["accent_color"],
         fade_in_ms=template["fade_in_ms"],
         chapter_badge_ms=template["chapter_badge_ms"],
+        english_max_chars=int(english.get("max_chars", 45)),
+        english_target_min_chars=int(english.get("target_min_chars", 35)),
     )
 
 
@@ -201,6 +206,14 @@ def estimated_width(text: str, style: SubtitleStyle) -> int:
     return math.ceil(sum(widths) * style.font_px * style.scale_x / 100)
 
 
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+
+
+def _is_english_line(text: str) -> bool:
+    return bool(_ASCII_LETTER.search(text)) and not _CJK_IDEOGRAPH.search(text)
+
+
 def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle) -> dict:
     """Structured, JSON-compatible diagnostics for E. Rows are indexed from 1."""
     issues = []
@@ -208,11 +221,9 @@ def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle)
         issues.append({"code": "too_many_lines", "actual": len(lines), "limit": style.max_lines})
     for number, line in enumerate(lines, 1):
         count = visible_count(line)
-        width = estimated_width(line, style)
-        if count > style.max_chars:
-            issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": style.max_chars})
-        if width > style.text_width_px:
-            issues.append({"code": "estimated_width_overflow", "line": number, "actual": width, "limit": style.text_width_px})
+        limit = style.english_max_chars if _is_english_line(line) else style.max_chars
+        if count > limit:
+            issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": limit})
     return {
         "cue_id": cue.cue_id,
         "start_ms": cue.start_ms,
@@ -230,7 +241,8 @@ _WORD = r"[A-Za-z]+[A-Za-z0-9]*(?:(?:[._+\-/'’][A-Za-z0-9]+)|[+#])*"
 
 
 def _fits(line: str, style: SubtitleStyle) -> bool:
-    return 0 < visible_count(line) <= style.max_chars and estimated_width(line, style) <= style.text_width_px
+    limit = style.english_max_chars if _is_english_line(line) else style.max_chars
+    return 0 < visible_count(line) <= limit
 
 
 def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=(),
@@ -322,10 +334,12 @@ def _styled_text(lines: tuple[str, ...], span: tuple[int, int, int] | None, styl
 
 def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=(), accent_terms=(),
               source_han: bool = False, opening_title: str | None = None,
-              preserve_lines: bool = False) -> tuple[str, list[dict]]:
+              preserve_lines: bool = False,
+              manual_text: bool = False) -> tuple[str, list[dict]]:
     """Return styled libass events and the exact display rows checked by E."""
     accent_terms = tuple(accent_terms)
     protected_terms = (*protected_terms, *accent_terms)
+    preserve_lines = preserve_lines or manual_text
     shadow = _ass_color(style.shadow_color, style.shadow_opacity)
     shadow_blur = round(style.font_px * 0.10, 2)
     side = style.margin_x + style.padding_px
@@ -354,7 +368,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     checks = []
     for cue in cues:
         lines = layout_cue(cue, style, protected_terms=protected_terms, preserve_lines=preserve_lines)
-        check = check_layout(cue, lines, style)
+        if manual_text:
+            check = {"cue_id": cue.cue_id, "start_ms": cue.start_ms,
+                     "end_ms": cue.end_ms, "lines": list(lines),
+                     "ok": True, "issues": []}
+        else:
+            check = check_layout(cue, lines, style)
         checks.append(check)
         start, end = _ass_time(cue.start_ms), _ass_time(cue.end_ms)
         if start == end:

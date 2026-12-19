@@ -34,8 +34,12 @@ def prepare_subtitles(segments, template: dict, task_dir: Path, media: dict, *,
     style = load_style(media["width"], media["height"], template=template, preset=preset)
     cues = [SubtitleCue(str(s.index), round(s.start * 1000), round(s.end * 1000), s.text)
             for s in segments]
+    manual_text = bool(template.get("manual_text"))
+    if manual_text:
+        preserve_lines = True
     ass, checks = build_ass(cues, style, protected_terms=template.get("protected_terms", ()),
-                            accent_terms=template.get("accent_terms", ()), preserve_lines=preserve_lines)
+                            accent_terms=template.get("accent_terms", ()), preserve_lines=preserve_lines,
+                            manual_text=manual_text)
     failed = [check for check in checks if not check["ok"]]
     report_path = task_dir / "layout.json"
     write_json(report_path, dict(schema_version=1, ok=not failed, style=asdict(style),
