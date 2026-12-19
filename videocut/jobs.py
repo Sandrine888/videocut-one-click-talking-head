@@ -298,6 +298,9 @@ class JobManager:
                             referenced_imports.add(rel.parts[0])
                     except ValueError:
                         pass
+                reference_id = (job.get("options") or {}).get("reference_id") or ""
+                if reference_id:
+                    referenced_imports.add(reference_id)
             removed_imports, removed_orphans, freed = 0, 0, 0
             if imports_root.is_dir():
                 for entry in list(imports_root.iterdir()):

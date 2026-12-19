@@ -87,37 +87,236 @@ def sensevoice():
         model=str(root/"model.int8.onnx"), tokens=str(root/"tokens.txt"), num_threads=4, language="zh")
 
 
+def _sense_tokens_to_chars(tokens, times, start, duration):
+    """Turn SenseVoice tokens into character timestamps without losing tokens.
+
+    Token timestamps can tie (for example two rapid 好 tokens at the same
+    start).  Taking a zero-length interval for the first token used to swallow
+    that syllable.  Give tied/out-of-order tokens a short minimum slot so the
+    raw transcript keeps both; the later display filters can still classify a
+    genuine repetition.
+    """
+    from .transcribe import CharTimestamp
+    if len(tokens) != len(times):
+        raise ValueError("SenseVoice 缺少逐字时间戳，请切换识别模型。")
+    starts = [float(value) for value in times]
+    out = []
+    for i, (token, t) in enumerate(zip(tokens, starts)):
+        token = token.replace("▁", "").strip()
+        if not token or token.startswith("<|") or t >= duration:
+            continue
+        next_start = starts[i + 1] if i + 1 < len(starts) else t + .24
+        if next_start <= t:
+            next_start = t + .04
+        stop = min(duration, next_start, t + .55)
+        if stop <= t:
+            stop = min(duration, t + .04)
+        if stop <= t:
+            continue
+        delta = (stop - t) / len(token)
+        for j, char in enumerate(token):
+            a, b = round(start + t + j * delta, 3), round(start + t + (j + 1) * delta, 3)
+            if b > a:
+                out.append(CharTimestamp(char, a, b))
+    return out
+
+
 def sense_segment(recognizer, wav_path, start, duration):
     import numpy as np
-    from .transcribe import CharTimestamp
     stream = recognizer.create_stream()
     with wave.open(wav_path) as wav:
         samples = np.frombuffer(wav.readframes(wav.getnframes()), np.int16).astype(np.float32)
     stream.accept_waveform(16000, samples/32768)
     recognizer.decode_stream(stream)
-    tokens, times = stream.result.tokens, stream.result.timestamps
-    if len(tokens) != len(times):
-        raise ValueError("SenseVoice 缺少逐字时间戳，请切换识别模型。")
-    out = []
-    for i, (token, t) in enumerate(zip(tokens, times)):
-        token = token.replace("▁", "").strip()
-        if not token or token.startswith("<|") or t >= duration:
-            continue
-        # Keep a token that starts just before the keep window.  Transcribe
-        # applies the final nominal-window filter so the overlap guard can
-        # recover the first/last character without changing the timeline.
-        stop = min(duration, times[i+1] if i+1 < len(times) else t+.24, t+.55)
-        if stop <= 0:
-            continue
-        delta = (stop-t)/len(token)
-        for j, char in enumerate(token):
-            a, b = round(start+t+j*delta, 3), round(start+t+(j+1)*delta, 3)
-            if b > a:
-                out.append(CharTimestamp(char,a,b))
-    return out
+    return _sense_tokens_to_chars(
+        stream.result.tokens, stream.result.timestamps, start, duration)
 
 
 _HAN = re.compile(r"[\u3400-\u9fff]")
+# Filled pauses are not legitimate reduplications.  Two audible 呃/嗯 must
+# remain deletable review candidates rather than being protected as a stretch.
+_FILLER_CHARS = frozenset("嗯啊哎诶呃额唉哦噢呀欸")
+
+# Chinese cardinal numerals before a measure word are normalized for the
+# display layer only.  Restrict to multi-character numerals (十二/二十/一百)
+# so "一个", "三个代表" and idiomatic single-character uses remain natural.
+_CN_DIGITS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CN_SMALL_UNITS = {"十": 10, "百": 100, "千": 1000}
+_CN_BIG_UNITS = {"万": 10000, "亿": 100000000}
+_CN_NUMBER_CHARS = "".join((*_CN_DIGITS, *_CN_SMALL_UNITS, *_CN_BIG_UNITS))
+_MEASURE_UNITS = tuple(sorted((
+    "个月", "分钟", "小时", "公里", "千米", "公斤", "千克", "厘米", "毫米",
+    "平方米", "立方米", "万元", "亿元", "GB", "MB", "TB", "KB", "kg",
+    "km", "cm", "mm", "ms", "ml", "℃", "°C", "%", "％",
+    "个", "位", "名", "份", "条", "段", "次", "年", "月", "日", "号", "岁",
+    "天", "周", "人", "家", "张", "台", "件", "种", "项", "场", "篇", "页",
+    "章", "节", "批", "轮", "道", "门", "期", "届", "层", "楼", "米", "克",
+    "吨", "元", "块", "倍", "秒", "只", "本", "支", "根", "双", "对", "套",
+), key=len, reverse=True))
+_CN_NUMBER_RE = re.compile(
+    "[" + re.escape(_CN_NUMBER_CHARS) + "]+(?="
+    + "(?:" + "|".join(re.escape(unit) for unit in _MEASURE_UNITS) + "))"
+)
+
+
+def _chinese_cardinal(value):
+    """Convert a standard Chinese cardinal such as 十二 or 一百零二 to int."""
+    if not value or any(ch not in _CN_NUMBER_CHARS for ch in value):
+        return None
+    if value.startswith(("零", "〇")):
+        return None
+    # 一百二 / 一万二 are colloquial abbreviations (120 / 12000); without
+    # audio context the safer ITN policy is not to rewrite them.
+    if (len(value) >= 2 and value[-1] in _CN_DIGITS
+            and value[-1] not in "零〇" and value[-2] in "百千万亿"):
+        return None
+    total = section = number = 0
+    previous = ""
+    for ch in value:
+        if ch in _CN_DIGITS:
+            if ch in "零〇":
+                if number != 0:
+                    return None
+                number = 0
+            else:
+                if previous in _CN_DIGITS and previous not in "零〇":
+                    return None
+                number = _CN_DIGITS[ch]
+        elif ch in _CN_SMALL_UNITS:
+            unit = _CN_SMALL_UNITS[ch]
+            if number == 0:
+                number = 1
+            section += number * unit
+            number = 0
+        else:
+            unit = _CN_BIG_UNITS[ch]
+            if section == 0 and number == 0:
+                return None
+            section = (section + number) * unit
+            total += section
+            section = 0
+            number = 0
+        previous = ch
+    return total + section + number
+
+
+def apply_hotword_corrections(chars, hotwords):
+    """Apply near-homophone spelling for explicitly supplied hotwords.
+
+    The user supplied the exact term, so tone-ignored whole-window matches are
+    authoritative even when the decoder picked a familiar word such as 实验 or
+    食盐.  Only same-length display characters are changed; the model output
+    before this correction remains in transcript.json and the change is listed
+    in display_edits.json for audit/restore.
+    """
+    chars = list(chars or [])
+    terms = [token for token in re.split(r"[\s,，;；]+", str(hotwords or "").strip())
+             if len(token) >= 2 and all(_HAN.fullmatch(ch) for ch in token)]
+    if not chars or not terms:
+        return chars, []
+    text = "".join(char.char for char in chars)
+    replacements = []
+    occupied = set()
+    for target in sorted(set(terms), key=lambda item: (-len(item), item)):
+        reading = _syllables(target)
+        for start in range(0, len(text) - len(target) + 1):
+            stop = start + len(target)
+            window = text[start:stop]
+            if window == target or any(index in occupied for index in range(start, stop)):
+                continue
+            if not all(_HAN.fullmatch(ch) for ch in window):
+                continue
+            if _syllables(window) != reading:
+                continue
+            # A hotword is a recognition hint, not an instruction to replace
+            # every real homophone (时间/实践, 科学实验/拾言). Common words
+            # require a direct naming/product context before automatic edits.
+            if window in _GENERIC_WINDOW_WORDS:
+                continue
+            before, after = text[max(0, start - 12):start], text[stop:stop + 12]
+            naming = before.endswith(("使用", "打开", "下载", "启动", "安装", "叫做", "名为")) or after.startswith(("剪辑", "软件", "工具", "平台", "客户端", "版本"))
+            try:
+                import jieba
+                jieba.setLogLevel(60)
+                common = bool(jieba.get_FREQ(window))
+            except ImportError:
+                common = True
+            if common and not naming:
+                continue
+            replacements.append((start, stop, window, target))
+            occupied.update(range(start, stop))
+    if not replacements:
+        return chars, []
+    output = list(chars)
+    records = []
+    for start, stop, window, target in replacements:
+        for offset in range(stop - start):
+            output[start + offset] = replace(output[start + offset], char=target[offset])
+        records.append(dict(
+            before=window, after=target, hotword=target,
+            char_from=start, char_to=stop,
+            start=round(float(chars[start].start), 3),
+            end=round(float(chars[stop - 1].end), 3),
+            reason="用户热词的整窗同音近写纠错；仅改显示层，原始转写保留",
+        ))
+    records.sort(key=lambda item: item["start"])
+    return output, records
+
+
+def normalize_chinese_numbers(chars):
+    """Return display chars with count numerals turned into Arabic digits.
+
+    Only the display layer is changed; original/mapped transcripts remain
+    untouched.  A number of a different width (一百 -> 100) is spread over the
+    original speech interval, preserving the total timing.
+    """
+    chars = list(chars or [])
+    if not chars:
+        return chars, []
+    text = "".join(c.char for c in chars)
+    replacements, records = [], []
+    for match in _CN_NUMBER_RE.finditer(text):
+        start, stop = match.span()
+        if stop - start < 2:
+            continue
+        if start and text[start - 1] in "数几上成":
+            continue
+        number = _chinese_cardinal(match.group())
+        if number is None:
+            continue
+        arabic = str(number)
+        first, last = chars[start], chars[stop - 1]
+        span_start, span_end = float(first.start), float(last.end)
+        if len(arabic) == stop - start:
+            pieces = [replace(chars[start + index], char=digit)
+                      for index, digit in enumerate(arabic)]
+        else:
+            step = (span_end - span_start) / len(arabic)
+            pieces = [
+                replace(first, char=digit,
+                        start=round(span_start + index * step, 3),
+                        end=round(span_start + (index + 1) * step, 3))
+                for index, digit in enumerate(arabic)
+            ]
+        replacements.append((start, stop, pieces))
+        records.append(dict(
+            before=match.group(), after=arabic, value=number,
+            char_from=start, char_to=stop,
+            start=round(span_start, 3), end=round(span_end, 3),
+            reason="多字中文数字数量词规范为阿拉伯数字；仅改显示层",
+        ))
+    if not replacements:
+        return chars, []
+    output, cursor = [], 0
+    for start, stop, pieces in replacements:
+        output.extend(chars[cursor:start])
+        output.extend(pieces)
+        cursor = stop
+    output.extend(chars[cursor:])
+    return output, records
 
 
 def elongation_runs(chars, *, strong_span=0.55, strong_gap=0.06,
@@ -145,6 +344,9 @@ def elongation_runs(chars, *, strong_span=0.55, strong_gap=0.06,
         count = j - i
         if count < 2:
             i += 1
+            continue
+        if all(chars[k].char in _FILLER_CHARS for k in range(i, j)):
+            i = j
             continue
         gaps = [max(0.0, chars[k].start - chars[k - 1].end) for k in range(i + 1, j)]
         gap = max(gaps, default=0.0)
@@ -207,7 +409,8 @@ def collapse_elongations(chars, *, skip_spans=()):
 
 def build_display_transcript(transcript, *, hide_fillers=False,
                              hidden_filler_ids=(), visible_filler_ids=(),
-                             merge_elongations=True):
+                             merge_elongations=True, normalize_numbers=True,
+                             hotword="", reference_text="", reference_name=""):
     """Build the subtitle-facing characters while preserving raw transcript.
 
     Hiding a filler removes only its display characters; duration, audio and
@@ -259,6 +462,17 @@ def build_display_transcript(transcript, *, hide_fillers=False,
             if rule["kind"] != "likely_elongation":
                 skip.append(span)
         display_chars, merges = collapse_elongations(visible_chars, skip_spans=skip)
+    hotword_records = []
+    if hotword:
+        display_chars, hotword_records = apply_hotword_corrections(display_chars, hotword)
+    reference_report = None
+    if reference_text:
+        from .reference_text import apply_reference_text
+        display_chars, reference_report = apply_reference_text(
+            display_chars, reference_text, name=reference_name)
+    number_records = []
+    if normalize_numbers:
+        display_chars, number_records = normalize_chinese_numbers(display_chars)
     audit = dict(
         schema_version=1, owner="C",
         fillers=candidates, hidden_fillers=selected,
@@ -266,6 +480,9 @@ def build_display_transcript(transcript, *, hide_fillers=False,
         restored_filler_ids=[item["id"] for item in candidates
                              if item["id"] in visible_ids],
         merged_elongations=merges,
+        hotword_corrections=hotword_records,
+        reference_alignment=reference_report,
+        number_normalizations=number_records,
         raw_text="".join(c.char for c in raw_chars),
         display_text="".join(c.char for c in display_chars),
         raw_char_count=len(raw_chars), display_char_count=len(display_chars),

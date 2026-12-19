@@ -190,6 +190,16 @@ def test_correct_grammar_examples_are_not_suggested():
     assert review["counts"]["adjacent_repetition"] == 0
 
 
+def test_adverbial_de_corrections_cover_reported_phrases():
+    for text in ("认认真真的开展工作", "真真切切的感受到变化", "认真的解释"):
+        review = review_subtitle_text([SubtitleSegment(1, 0.2, 2.0, text)])
+        assert [(g["before"], g["after"]) for g in review["grammar"]] == [("的", "地")], text
+    # Nominal modifiers and already-correct adverbial forms stay untouched.
+    for text in ("认真的态度", "认真地讲解", "讲得清楚"):
+        review = review_subtitle_text([SubtitleSegment(1, 0.2, 2.0, text)])
+        assert review["grammar"] == [], text
+
+
 def test_timeline_evidence_distinguishes_stretch_legal_and_true_repetition():
     # A real reply with two separate “好” and punctuation has timing evidence.
     tr = _timeline_text("好好我知道了", step=0.2)

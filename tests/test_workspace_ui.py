@@ -50,9 +50,15 @@ def test_workspace_resources_and_queue(tmp_path):
             page = response.read().decode()
             assert all(f'id="{panel}"' in page for panel in ("home", "editor", "queue"))
             assert "__SESSION_TOKEN__" not in page
+            assert 'id="reference-file"' in page and 'id="reference-pick"' in page
+            assert 'id="reference-text-download"' in page
         for path in ("studio.js", "studio.css", "icons.js", "import.svg", "valley.svg", "green.svg"):
             with client.open(base + "/" + path) as response:
                 assert response.read()
+        with client.open(base + "/studio.js") as response:
+            script = response.read().decode()
+            assert "/api/reference" in script and "reference_id" in script
+            assert "reference-alignment-download" in script
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused

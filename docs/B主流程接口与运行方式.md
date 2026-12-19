@@ -30,6 +30,8 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 `POST /api/jobs` 支持 `mode`（默认 `quick`）、`auto_apply`（默认 false）和 `font`（字幕字体名称，留空使用模板默认）。`advanced` 默认返回一份保留发言的成片和 `suggestions`。用户确认后用同一 `import_id`、`mode=advanced`、来源 `review_task` 和勾选的 `selected_ids` 创建新成片，复用转写和原建议。各建议的 start、end 按原片秒数记录。`applied_ids` 表明实际执行的建议。字体名称只接受字体族名，不能包含逗号、花括号或换行；重烧录时也会沿用或更新该字体。
 
+参考文稿：`POST /api/reference` 上传原始字节（头 `X-Filename`，支持 Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本等）返回 `reference_id` 和识别格式；`POST /api/jobs` 传 `reference_id` 后，系统读取已保存的文稿并在识别后做同音校写。文稿不会覆盖发音不同或人声多/少的片段；详见 `docs/C_参考文稿对齐.md`。
+
 ## 文件交付
 
 命令输出位于 results/<task_id>/；网页默认位于 .videocut-work/results/<task_id>/。每次运行使用独立目录。
@@ -54,7 +56,7 @@ Windows 双击仓库根目录的“打开口播工具.bat”。选择视频，�
 
 videocut.pipeline.generate(options, adapters=..., on_event=...) 是网页与命令共用的唯一主链。
 
-GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding、mode、auto_apply、review_task、selected_ids、target_orientation、fit_mode、hotword、reburn_task、edited_subtitles；trim_silence 默认 False，target_orientation 默认 None，fit_mode 默认 "off"（可选 auto/blurpad/pad/crop），hotword 默认空字符串。提供 reburn_task 与 edited_subtitles 时复用原任务转写与裁切结果直接重新烧录。内部时间统一为秒。
+GenerateOptions 包括 video、output_dir、trim_silence、template、model_name、segment_length、silence_threshold、silence_padding、mode、auto_apply、review_task、selected_ids、target_orientation、fit_mode、hotword、reference_file、reference_name、reference_id、reburn_task、edited_subtitles；trim_silence 默认 False，target_orientation 默认 None，fit_mode 默认 "off"（可选 auto/blurpad/pad/crop），hotword 默认空字符串。reference_file 为清洗前的路径，reference_id 用于清理时保留上传文件；提供 reburn_task 与 edited_subtitles 时复用原任务转写与裁切结果直接重新烧录。内部时间统一为秒。
 
 进度事件含 task_id、stage、status、message、elapsed_seconds 和 UTC timestamp。校验是前置步骤；四阶段为识别、字幕、动效、导出。事件 status 为 running、completed、failed。动效阶段准备渲染文件，导出阶段实际编码。
 
@@ -102,7 +104,8 @@ E 报告约定：checks 为列表，每项含 category、status，可附 message
 | DELETE /api/jobs/{task_id} | 会话、非运行中任务 | 删除任务目录与记录，返回释放字节 |
 | POST /api/storage/cleanup | 会话、当前无运行任务 | 清理无关联 `imports/` 与孤立结果目录，返回释放字节 |
 | POST /api/import | 视频原始字节；URL 编码的 X-Filename；Content-Length 必填 | import_id、name、media |
-| POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/local_review/preset/hotword/target_orientation/fit_mode/reburn_task/edited_subtitles | task_id、status、message |
+| POST /api/reference | 参考文稿原始字节；URL 编码的 X-Filename；≤20 MB；Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本等 | reference_id、name、chars、digest、bytes、format |
+| POST /api/jobs | JSON 的 import_id、trim_silence、可选 mode/auto_apply/local_review/preset/hotword/reference_id/target_orientation/fit_mode/reburn_task/edited_subtitles | task_id、status、message |
 | GET /api/jobs/{task_id} | 任务标识 | 持久化状态、事件、成功结果 |
 | GET /files/{task_id}/video | 完成任务 | MP4，支持单区间 Range |
 | GET /files/{task_id}/source_video | 有效任务 | 工作区内上传原片，支持 Range 供试听 |
@@ -111,6 +114,8 @@ E 报告约定：checks 为列表，每项含 category、status，可附 message
 | GET /files/{task_id}/subtitles | 完成任务 | 唯一字幕条目 JSON，供 E 预览 |
 | GET /files/{task_id}/subtitle_report | 完成任务 | C 规则检查与统计（含 B 文本复核汇总） |
 | GET /files/{task_id}/text_review | 完成任务 | B 最终字幕文本复核记录 JSON |
+| GET /files/{task_id}/reference_text | 完成任务且上传参考文稿 | 清洗后的参考文稿文本 |
+| GET /files/{task_id}/reference_alignment | 完成任务且上传参考文稿 | 同音校正与文稿/语音差异 JSON |
 | GET /files/{task_id}/fit_report | 完成任务且启用横竖屏互转 | D 缩放/裁切方案与人物保留记录 |
 | GET /files/{task_id}/layout_report | 完成任务 | A 排版检查 |
 | GET /files/{task_id}/effect_report | 完成任务且已生成报告 | B 对 D 的契约检查 |

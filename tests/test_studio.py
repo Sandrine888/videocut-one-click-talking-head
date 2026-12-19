@@ -291,6 +291,19 @@ def test_card_placement_conservative_fallback():
     slot = card_placement(faces, 1080, 1920, 300, 80)
     assert slot["status"] == "placed" and slot["y"] > 0.40 * 1920
 
+def test_chunk_dedupe_keeps_same_chunk_rapid_repetition():
+    from videocut.transcribe import CharTimestamp, _merge_chunk_duplicates
+
+    # Both 好 come from the same decoder chunk: they are a real rapid reply,
+    # not the same syllable seen twice at a chunk seam.
+    same_chunk = [CharTimestamp("好", 29.90, 30.10), CharTimestamp("好", 29.92, 30.12)]
+    assert len(_merge_chunk_duplicates([same_chunk, []], [30.0])) == 2
+    # The same pair across two nominal chunks is the seam-duplicate case.
+    assert len(_merge_chunk_duplicates(
+        [[CharTimestamp("好", 29.90, 30.10)], [CharTimestamp("好", 29.91, 30.11)]],
+        [30.0])) == 1
+
+
 def test_chunk_guard_recovers_boundary_characters_once(tmp_path, monkeypatch):
     calls, ranges = [], []
 

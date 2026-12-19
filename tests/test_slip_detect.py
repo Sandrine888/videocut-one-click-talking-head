@@ -269,6 +269,26 @@ def test_legal_reduplication_and_cross_word_duplicate_are_not_suggested_or_filte
     assert [row["text"] for row in stutter] == ["就是"]
 
 
+def test_elongated_fillers_and_retell_across_them_are_suggested():
+    text = "这个项目分成了呃呃分成了几个模块"
+    durations = {7: .6, 8: .6}
+    chars, cursor = [], 0.0
+    for index, char in enumerate(text):
+        duration = durations.get(index, .18)
+        chars.append(CharTimestamp(char, round(cursor, 3), round(cursor + duration, 3)))
+        cursor += duration + .01
+    transcript = TranscriptResult("sample.mp4", text, round(cursor + .3, 3), chars)
+    rows = detect_local_suggestions(transcript)
+    pairs = [(row["kind"], row["text"]) for row in rows]
+    assert ("重说", "分成了") in pairs
+    assert pairs.count(("语气词", "呃")) == 2
+    retell = next(row for row in rows if row["kind"] == "重说")
+    assert retell["start"] < retell["end"] < 1.4
+    # No false positives when the same character is part of a real word.
+    assert detect_local_suggestions(_timed("额度是多少")) == []
+    assert detect_local_suggestions(_timed("他说呃逆很麻烦")) == []
+
+
 def test_filler_candidates_keep_answer_like_en_and_allow_restore():
     transcript = _timed("嗯我知道了", step=.2)
     # Give the reply a clear pause before/after “嗯”.

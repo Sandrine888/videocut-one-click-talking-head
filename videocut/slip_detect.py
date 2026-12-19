@@ -108,6 +108,29 @@ class SlipDetectResult:
 
 # 语气词列表
 FILLER_WORDS = ['嗯', '啊', '哎', '诶', '呃', '额', '唉', '哦', '噢', '呀', '欸', '嗯嗯']
+_FILLER_CHARS = frozenset("".join(FILLER_WORDS))
+
+
+def _inside_lexical_word(chars, start, stop, *, tokens=None):
+    """True when a candidate filler is only a character inside a real word.
+
+    jieba alone classifies 额 as a possible word, so a bare check of the
+    character list would offer to hide 额 in 额度 or 呃 in 呃逆.  The lexical
+    token must be longer than the filler span and contain non-filler characters.
+    """
+    if not tokens:
+        return False
+    text = "".join(c.char for c in chars)
+    spot = text[start:stop]
+    for piece, left, right in tokens:
+        if left >= stop or right <= start:
+            continue
+        word = text[left:right]
+        if (len(word) > len(spot)
+                and all("\u3400" <= ch <= "\u9fff" for ch in word)
+                and not all(ch in _FILLER_CHARS for ch in word)):
+            return True
+    return False
 
 # 合法叠词白名单（不应被识别为卡顿）
 # 包含常见的 AABB 型、AA 型词汇
@@ -307,7 +330,6 @@ def detect_all(transcript: TranscriptResult) -> SlipDetectResult:
     return result
 
 
-_ISOLATED_FILLERS = ("那个", "呃", "嗯", "啊")
 _NAGE_BLOCK_NEXT = frozenset("时候人事东西地方问题样子意思年代方面")
 
 # AABB reduplications that jieba may return as one token.  Their two AA parts
@@ -468,12 +490,14 @@ def filler_candidates(chars, *, duration: float | None = None):
     duration = float(duration if duration is not None else
                      (chars[-1].end if chars else 0.0))
     fillers = sorted(set(FILLER_WORDS), key=len, reverse=True)
+    tokens = _jieba_tokens("".join(c.char for c in chars))
     result, i = [], 0
     while i < len(chars):
         hit = None
         for word in fillers:
             if "".join(c.char for c in chars[i:i + len(word)]) == word:
-                hit = (word, i, i + len(word))
+                if not _inside_lexical_word(chars, i, i + len(word), tokens=tokens):
+                    hit = (word, i, i + len(word))
                 break
         if not hit:
             i += 1
@@ -496,12 +520,14 @@ def filler_candidates(chars, *, duration: float | None = None):
         context = (("".join(c.char for c in chars[max(0, start - 3):start]))
                    + f"【{word}】" +
                    ("".join(c.char for c in chars[stop:stop + 3])))
+        duration_s = round(float(chars[stop - 1].end) - float(chars[start].start), 3)
         result.append(dict(
             id=len(result) + 1, text=word, char_from=start, char_to=stop,
             start=round(float(chars[start].start), 3),
             end=round(float(chars[stop - 1].end), 3),
             context=context, hideable=True, default_hidden=bool(default_hidden),
             answer_like=answer_like, isolated=isolated,
+            duration=duration_s, elongated=bool(duration_s >= 0.38),
             pause_before=round(gap_before, 3), pause_after=round(gap_after, 3),
             needs_review=bool(answer_like or word in {"啊", "哦", "哎", "诶", "唉"}),
             reason=("答复用「嗯」，默认保留；可逐条恢复/隐藏" if answer_like
@@ -525,7 +551,10 @@ def detect_local_suggestions(
     只生成供人工试听和勾选的建议列表（格式与进阶版一致），绝不静默删词：
     1. 连续卡顿重复（如「就是就是」「不不」「就会就会就会」）：仅建议删前面重复部分，
        保留最后一次流畅发音；复用 text_review._NORMAL_REDUPLICATIONS 排除正常叠词。
-    2. 孤立语气填充词（呃/嗯/啊/那个）：仅当两侧存在停顿间隙（>= filler_gap）且非词中字时出建议。
+    2. 语气填充词：孤立短语气词、长拖音和连续「呃/额」都可成为候选；重叠在
+       真实词语内的字（额度/呃逆）不检出。逐条给出理由，交试听后勾选。
+    2b. 重说夹语气词（如「分成了呃呃分成了」）：建议只删第一遍，保留后一次；
+       两侧真实文本、时间轴和原始转写都不被静默修改。
     3. 长停顿：若传入真实媒体路径，复用音频能量门限 verified_silences 包装为同类建议。
     """
     from .text_review import _NORMAL_REDUPLICATIONS
@@ -537,6 +566,11 @@ def detect_local_suggestions(
 
     normal_dups = _NORMAL_REDUPLICATIONS | VALID_REPEATED_WORDS
     candidates: List[dict] = []
+    filler_rows = filler_candidates(chars, duration=duration)
+    filler_positions = {
+        position for row in filler_rows
+        for position in range(row["char_from"], row["char_to"])
+    }
 
     def _safe_span(start_idx: int, end_idx: int) -> Optional[tuple[float, float]]:
         raw_s = float(chars[start_idx].start)
@@ -570,6 +604,11 @@ def detect_local_suggestions(
                 continue
             unit = "".join(chars[k].char for k in range(i, i + unit_len))
             if not all("\u3400" <= ch <= "\u9fff" for ch in unit):
+                continue
+            if all(ch in _FILLER_CHARS for ch in unit):
+                # Consecutive 呃/嗯 are separate fillers, not a stutter to
+                # collapse into one suggestion.  They are emitted per
+                # occurrence below so each can be auditioned and chosen.
                 continue
             count = 1
             while i + (count + 1) * unit_len <= n:
@@ -605,40 +644,129 @@ def detect_local_suggestions(
         if not matched:
             i += 1
 
-    # 2. 孤立语气填充词（两侧停顿 >= filler_gap，避免剪断连读）
-    i = 0
-    while i < n:
-        if used[i]:
-            i += 1
+    # 2. 语气词：长拖音、连续 呃/额 也可以作为可试听删除的候选。
+    #    filler_candidates already removed characters inside real words
+    #    (额度/呃逆).  Here we add the confidence/reason layer for local review.
+    for row_idx, row in enumerate(filler_rows):
+        s_idx, e_idx = row["char_from"], row["char_to"] - 1
+        if any(used[k] for k in range(s_idx, e_idx + 1)):
             continue
-        hit = None
-        for filler in _ISOLATED_FILLERS:
-            flen = len(filler)
-            if i + flen > n or any(used[k] for k in range(i, i + flen)):
+        word = row["text"]
+        isolated = (
+            row.get("pause_before", 0.0) >= filler_gap
+            and row.get("pause_after", 0.0) >= filler_gap
+        )
+        elongated = bool(row.get("elongated"))
+        previous = filler_rows[row_idx - 1] if row_idx else None
+        following = filler_rows[row_idx + 1] if row_idx + 1 < len(filler_rows) else None
+        near_filler = bool(
+            (previous and row["start"] - previous["end"] <= 0.18)
+            or (following and following["start"] - row["end"] <= 0.18)
+        )
+        if word in {"呃", "额"}:
+            # The single-character filled pauses are useful even when the
+            # decoder did not leave a textbook silent gap around them.  This
+            # is the C-1 case: long 呃—— separated by only a short comma.
+            allow = True
+        elif word == "那个":
+            blocked = (row["char_to"] < n
+                       and chars[row["char_to"]].char in _NAGE_BLOCK_NEXT)
+            allow = not blocked and (isolated or elongated or near_filler)
+        elif word in {"嗯", "嗯嗯"}:
+            allow = isolated or elongated or near_filler
+        else:
+            allow = isolated or elongated
+        if not allow:
+            continue
+        span = _safe_span(s_idx, e_idx)
+        if not span:
+            continue
+        if word in {"呃", "额"} and near_filler:
+            reason = f"连续语气词「{word}」；建议试听后删除"
+            confidence = "medium"
+        elif word in {"呃", "额"} and elongated:
+            reason = f"拖长的语气词「{word}」；建议试听后删除"
+            confidence = "high"
+        elif isolated:
+            reason = f"前后停顿明显的孤立语气词「{word}」"
+            confidence = "high"
+        elif elongated:
+            reason = f"拖长的语气词「{word}」；建议试听后删除"
+            confidence = "medium"
+        else:
+            reason = f"语气词「{word}」；需试听确认"
+            confidence = "low"
+        if word == "嗯" and row.get("answer_like"):
+            reason += "；可能是回答，默认保留"
+            confidence = "low"
+        candidates.append({
+            "start": span[0],
+            "end": span[1],
+            "text": word,
+            "kind": "语气词",
+            "reason": reason,
+            "confidence": confidence,
+            "requires_review": True,
+        })
+
+    # 2b. 重说可能被语气词隔开：「分成了 呃—— 呃—— 分成了」。
+    # The old detector only compared adjacent character runs, so the fillers
+    # broke the match.  Bridge only punctuation/filler characters and require
+    # a filler in the bridge; a plain "分成了分成了" is handled in step 1.
+    interrupt_punctuation = set(
+        "，。！？；：、,.!?;:…—–-()（）《》【】「」『』“”‘’\"' \t\r\n")
+    retell_used: set[int] = set()
+
+    def _bridge_is_interruption(index: int) -> bool:
+        return (index in filler_positions
+                or chars[index].char in interrupt_punctuation
+                or chars[index].char.isspace())
+
+    for i in range(n):
+        if used[i] or i in retell_used or i in filler_positions:
+            continue
+        if not ("\u3400" <= chars[i].char <= "\u9fff"):
+            continue
+        longest = min(8, n - i)
+        for unit_len in range(longest, 1, -1):
+            unit = "".join(chars[k].char for k in range(i, i + unit_len))
+            if not all("\u3400" <= ch <= "\u9fff" for ch in unit):
                 continue
-            if "".join(chars[k].char for k in range(i, i + flen)) != filler:
+            if any(k in filler_positions or used[k]
+                   for k in range(i, i + unit_len)):
                 continue
-            if filler == "那个" and i + flen < n and chars[i + flen].char in _NAGE_BLOCK_NEXT:
+            j = i + unit_len
+            bridge_start = j
+            while j < n and _bridge_is_interruption(j):
+                j += 1
+            if j == bridge_start or j + unit_len > n:
                 continue
-            gap_before = chars[i].start if i == 0 else (chars[i].start - chars[i - 1].end)
-            gap_after = (duration - chars[i + flen - 1].end) if (i + flen == n) else (chars[i + flen].start - chars[i + flen - 1].end)
-            if gap_before >= filler_gap and gap_after >= filler_gap:
-                hit = (filler, i, i + flen - 1)
-                break
-        if hit:
-            filler, s_idx, e_idx = hit
-            span = _safe_span(s_idx, e_idx)
+            if not any(k in filler_positions for k in range(bridge_start, j)):
+                continue
+            if j - bridge_start > 20:
+                continue
+            if "".join(chars[k].char for k in range(j, j + unit_len)) != unit:
+                continue
+            if any(k in retell_used or used[k] for k in range(j, j + unit_len)):
+                continue
+            first_end = float(chars[i + unit_len - 1].end)
+            second_start = float(chars[j].start)
+            if second_start - first_end > 3.0:
+                continue
+            span = _safe_span(i, i + unit_len - 1)
             if span:
                 candidates.append({
                     "start": span[0],
                     "end": span[1],
-                    "text": filler,
-                    "kind": "语气词",
-                    "reason": f"前后停顿明显的孤立语气词「{filler}」",
+                    "text": unit,
+                    "kind": "重说",
+                    "reason": ("中间夹有语气词后重说；保留后一次，建议只删第一遍"
+                               f"「{unit}」"),
+                    "confidence": "high",
+                    "requires_review": True,
                 })
-            i = e_idx + 1
-        else:
-            i += 1
+                retell_used.update(range(i, j + unit_len))
+            break
 
     # 3. 音频能量复核的长停顿（仅当真实媒体可读时附加）
     from pathlib import Path

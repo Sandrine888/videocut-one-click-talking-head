@@ -169,7 +169,7 @@ def test_terms_are_protected_and_only_contextual_same_reading_terms_are_suggeste
     policy = c.SubtitlePolicy(width=720, height=1280, orientation="portrait",
                               line_mode="single", max_lines=1, max_chars=16, min_chars=12)
     cues = c.create_subtitle_segments(chars, policy, terms)
-    assert "".join(cue.text for cue in cues).replace("，", "") == "实践队完成走访随后整理访谈记录。"
+    assert "".join(cue.text for cue in cues).replace("，", "") == "实践队完成走访。随后整理访谈记录。"
     assert cues == sorted(cues, key=lambda item: item.start)
     assert all(len(cue.lines) <= 1 for cue in cues)
     # Sequential single-line cues meet without an empty frame or overlap.
@@ -206,6 +206,153 @@ def test_team_adapters_uses_default_glossary_and_keeps_practice_team_intact():
     assert any("实践队" in segment.text for segment in segments)
     assert report["validation"]["counts"]["protected_term_split"] == 0
     assert report["validation"]["counts"]["uncovered_chars"] == 0
+
+
+def test_ct_punc_boundaries_merge_and_never_end_a_cue_with_comma():
+    cases = [
+        "说的是好尾音。检查结束。",
+        "下面这句要保留草稿，这句是测试用的废话，",
+        "前稿。原文是苹果保存时，我要改成香蕉草面。",
+        "下面这句要保留草稿这句是测试用的废话到这里",
+    ]
+    for orientation, width, height in (("portrait", 720, 1280), ("landscape", 1280, 720)):
+        policy = c.SubtitlePolicy.from_template(
+            orientation=orientation, width=width, height=height)
+        for text in cases:
+            cues = c.create_subtitle_segments(
+                _make_transcript(text).chars, policy, c.Glossary.default())
+            assert len(cues) == 1, (orientation, text, [cue.text for cue in cues])
+            assert cues[0].text[-1] in "。！？…"
+            lines = "\n".join(lines for cue in cues for lines in cue.lines)
+            for word in ("草稿", "废话", "到这里", "这句", "苹果", "保存", "香蕉", "草面"):
+                if word in text:
+                    assert word in lines, (text, word, lines)
+
+
+def test_terminal_punctuation_stays_inside_closing_quote():
+    text = "他说：“检查结束。”"
+    policy = c.SubtitlePolicy.from_template(
+        orientation="portrait", width=720, height=1280)
+    cues = c.create_subtitle_segments(
+        _make_transcript(text).chars, policy, c.Glossary.default())
+    assert [cue.text for cue in cues] == [text]
+    assert cues[0].text.endswith("。”")
+
+
+def test_display_layer_normalizes_multi_character_quantities_only(monkeypatch):
+    text = "十二个社区，十二份调查材料。"
+    transcript = _make_transcript(text)
+    display, audit = build_display_transcript(transcript)
+    assert display.full_text == "12个社区，12份调查材料。"
+    assert transcript.full_text == text
+    assert display.duration == transcript.duration
+    assert [row["after"] for row in audit["number_normalizations"]] == ["12", "12"]
+    assert not any(ch in display.full_text for ch in "十二")
+    # Single-character numerals and fixed expressions stay natural.
+    kept = _make_transcript("一个社区，三个代表，数十个问题，三十岁。")
+    normalized, audit2 = build_display_transcript(kept)
+    assert normalized.full_text == "一个社区，三个代表，数十个问题，30岁。"
+    assert [row["after"] for row in audit2["number_normalizations"]] == ["30"]
+
+
+def test_display_uses_reference_script_with_voice_fallback():
+    raw = _make_transcript("欢迎使用实验剪辑这里是香蕉")
+    display, audit = build_display_transcript(
+        raw, reference_text="欢迎使用拾言剪辑，这里是苹果，今天测试。",
+        reference_name="参考文稿.txt")
+    assert display.full_text == "欢迎使用拾言剪辑这里是香蕉"
+    assert raw.full_text == "欢迎使用实验剪辑这里是香蕉"
+    report = audit["reference_alignment"]
+    assert report["reference_name"] == "参考文稿.txt"
+    assert [(row["before"], row["after"])
+            for row in report["homophone_corrections"]] == [("实验", "拾言")]
+    kinds = {(row["kind"], row["reference"], row["voice"])
+             for row in report["voice_differences"]}
+    assert ("different", "苹果", "香蕉") in kinds
+    assert ("text_only", "今天测试", "") in kinds
+
+
+def test_user_hotwords_fix_near_homophones_only_in_display():
+    raw = _make_transcript("欢迎使用实验剪辑和拾验，纯静音渠。")
+    display, audit = build_display_transcript(
+        raw, hotword="拾言 纯静音区")
+    assert display.full_text == "欢迎使用拾言剪辑和拾言，纯静音区。"
+    assert raw.full_text == "欢迎使用实验剪辑和拾验，纯静音渠。"
+    assert [(item["before"], item["after"])
+            for item in audit["hotword_corrections"]] == [
+        ("实验", "拾言"), ("拾验", "拾言"), ("纯静音渠", "纯静音区")]
+    assert [item["after"] for item in audit["hotword_corrections"]] == [
+        "拾言", "拾言", "纯静音区"]
+
+
+def test_hotwords_do_not_globally_replace_common_words():
+    raw = _make_transcript("时间到了，我们对大家说这个实验成功了。")
+    display, audit = build_display_transcript(raw, hotword="实践 拾言")
+    assert display.full_text == raw.full_text
+    assert audit["hotword_corrections"] == []
+    assert [(c.start, c.end) for c in display.chars] == [(c.start, c.end) for c in raw.chars]
+
+
+def test_pipeline_exports_normalized_display_numbers_and_hotword_corrections(workflow, monkeypatch):
+    text = "我们走访了十二个社区使用实验和拾验"
+    transcript = TranscriptResult(str(workflow.video), text, 2.0, [
+        CharTimestamp(ch, round(.2 + .1 * i, 3), round(.2 + .1 * i + .1, 3))
+        for i, ch in enumerate(text)
+    ])
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", lambda *a, **k: transcript)
+    result = pipeline.generate(replace(workflow, hotword="拾言"))
+    raw = json.loads(Path(result["transcript"]).read_text(encoding="utf-8"))
+    display = json.loads(Path(result["display_transcript"]).read_text(encoding="utf-8"))
+    assert raw["full_text"] == text
+    assert "12个社区" in display["full_text"]
+    assert "拾言" in display["full_text"] and "实验" not in display["full_text"]
+    srt = Path(result["srt"]).read_text(encoding="utf-8")
+    assert "12 个社区" in srt and "拾言" in srt
+    terms = json.loads(Path(result["term_suggestions"]).read_text(encoding="utf-8"))
+    assert [row["before"] for row in terms["applied_hotword_corrections"]] == ["实验", "拾验"]
+    highlights = json.loads(Path(result["highlights"]).read_text(encoding="utf-8"))
+    assert any(row.get("highlight_word") == "12" for row in highlights["highlights"])
+
+
+def test_pipeline_uses_reference_text_and_keeps_non_matching_voice(
+        workflow, monkeypatch, tmp_path):
+    text = "我们走访了十二个社区食盐和拾言"
+    reference_text = "我们走访了十二个社区拾言和拾言，今天测试。"
+    reference_path = tmp_path / "参考文稿.txt"
+    reference_path.write_text(reference_text, encoding="utf-8")
+    transcript = TranscriptResult(str(workflow.video), text, 2.0, [
+        CharTimestamp(ch, round(.2 + .1 * i, 3), round(.2 + .1 * i + .1, 3))
+        for i, ch in enumerate(text)
+    ])
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", lambda *a, **k: transcript)
+    result = pipeline.generate(replace(
+        workflow, reference_file=str(reference_path), reference_name="我的参考.pdf", reference_format="pdf-ocr"))
+    raw = json.loads(Path(result["transcript"]).read_text(encoding="utf-8"))
+    display = json.loads(Path(result["display_transcript"]).read_text(encoding="utf-8"))
+    report = json.loads(Path(result["reference_alignment"]).read_text(encoding="utf-8"))
+    assert raw["full_text"] == text
+    assert display["full_text"] == "我们走访了12个社区拾言和拾言"
+    assert Path(result["reference_text"]).read_text(encoding="utf-8") == reference_text
+    assert result["reference_name"] == "我的参考.pdf"
+    assert result["reference_format"] == "pdf-ocr"
+    assert report["reference_name"] == "我的参考.pdf"
+    assert report["source_format"] == "pdf-ocr"
+    assert [(row["before"], row["after"])
+            for row in report["homophone_corrections"]] == [
+        ("食盐", "拾言")]
+    assert any(row["kind"] == "text_only" and row["reference"] == "今天测试"
+               for row in report["voice_differences"])
+    srt = Path(result["srt"]).read_text(encoding="utf-8")
+    assert "拾言" in srt and "今天测试" not in srt
+    assert any("参考文稿" in warning for warning in result["warnings"])
+
+
+def test_sensevoice_tied_token_timestamps_keep_rapid_repeats():
+    from videocut.speech_tools import _sense_tokens_to_chars
+
+    chars = _sense_tokens_to_chars(["好", "好"], [2.0, 2.0], 0.0, 5.0)
+    assert [item.char for item in chars] == ["好", "好"]
+    assert all(item.end > item.start for item in chars)
 
 
 def test_pipeline_hides_filler_only_in_display_and_exports_audit_files(workflow, monkeypatch):

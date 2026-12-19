@@ -16,7 +16,10 @@ import webbrowser
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
 from .pipeline import GenerateOptions, load_adapters, write_json
-from .subtitle_style import PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
+from .reference_text import (MAX_REFERENCE_BYTES, MAX_REFERENCE_CHARS,
+                             REFERENCE_SUFFIXES, load_reference_bytes,
+                             sanitize_reference_name)
+from .subtitle_style import FONT_ALIASES, FONT_RATIOS, PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -99,19 +102,23 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     from .speech_tools import available, backend_report
                     status = root / "update.json"
                     update = json.loads(status.read_text(encoding="utf8")) if status.is_file() else {}
-                    self.json({**available(), **update, "backend_report": backend_report()})
+                    self.json({**available(), **update, "backend_report": backend_report(),
+                               "reference_text": dict(
+                                   max_chars=MAX_REFERENCE_CHARS,
+                                   max_bytes=MAX_REFERENCE_BYTES,
+                                   suffixes=sorted(REFERENCE_SUFFIXES))})
                 elif path == "/api/presets":
                     query = parse_qs(urlsplit(self.path).query)
                     width = int(query.get("width", ["1280"])[0])
                     height = int(query.get("height", ["720"])[0])
-                    items = list_presets(width, height)
-                    if query.get("studio") == ["1"]:
+                    studio = query.get("studio") == ["1"]
+                    items = list_presets(width, height, studio=studio)
+                    if studio:
                         from .subtitle_style import load_template
-                        items.extend({"name": name, "label": load_template(preset=name)["label"]}
-                                     for name in ("mint", "white", "gold"))
                         for item in items:
                             item.update(id=item["name"], template=load_template(preset=item["name"]))
-                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts()})
+                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts(),
+                                   "font_aliases": FONT_ALIASES, "font_ratios": FONT_RATIOS})
                     else:
                         self.json({"presets": items})
                 elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
@@ -214,7 +221,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         self.json({"draft": manager.drafts.read(match[1])})
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.json(manager.snapshot(match[1]))
-                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report|card_review|transcript|mapped_transcript|display_transcript|display_edits|term_suggestions|content_candidates|speech_protections|speaker_report)", path):
+                elif match := re.fullmatch(r"/files/([a-f0-9]{32})/(video|clean_source|waveform|source_video|srt|speakers|checks|log|subtitles|layout_report|subtitle_report|effect_report|highlights|text_review|fit_report|card_review|transcript|mapped_transcript|display_transcript|display_edits|reference_text|reference_alignment|term_suggestions|content_candidates|speech_protections|speaker_report)", path):
                     job = manager.snapshot(match[1])
                     result = job.get("result", {})
                     kind = match[2]
@@ -275,6 +282,29 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     except Exception:
                         target.unlink(missing_ok=True)
                         raise
+                elif path == "/api/reference":
+                    if length <= 0 or length > MAX_REFERENCE_BYTES:
+                        raise ValueError("请选择 20 MB 以内的非空参考文稿。")
+                    name = sanitize_reference_name(
+                        unquote(self.headers.get("X-Filename", "参考文稿.txt")))
+                    payload = self.rfile.read(length)
+                    loaded = load_reference_bytes(payload, name)
+                    reference_id = uuid.uuid4().hex
+                    directory = imports / reference_id
+                    directory.mkdir()
+                    try:
+                        (directory / "reference.txt").write_text(
+                            loaded["text"], encoding="utf-8")
+                        meta = dict(
+                            reference_id=reference_id, name=loaded["name"],
+                            chars=loaded["chars"], digest=loaded["digest"],
+                            bytes=length, format=loaded.get("format", ""),
+                        )
+                        write_json(directory / "reference.json", meta)
+                        self.json(meta, 201)
+                    except Exception:
+                        shutil.rmtree(directory, ignore_errors=True)
+                        raise
                 elif path == "/api/advanced/settings":
                     if length > 16384:
                         raise ValueError("配置过长。")
@@ -322,6 +352,17 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     else:
                         rows = json.loads(Path(result["subtitles"]).read_text(encoding="utf8"))
                         self.json(dict(suggestions=corrections(rows)))
+                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/cut-suggestions", path):
+                    if length > 1024:
+                        raise ValueError("请求过大。")
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(payload, dict):
+                        raise ValueError("请求必须是一个对象。")
+                    job = manager.snapshot(match[1])
+                    if job["status"] != "completed":
+                        raise ValueError("请先完成出片。")
+                    from .clip_review import suggestions
+                    self.json(suggestions(job["result"], refresh=payload.get("refresh") is True))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/edit-draft", path):
                     if length > 1048576:
                         raise ValueError("草稿过大。")
@@ -424,17 +465,39 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise ValueError('开启缩放/裁切时请指定目标画幅。')
                     if not isinstance(hotword, str) or len(hotword) > 1000:
                         raise ValueError('识别热词必须是 1000 字以内的文本。')
+                    reference_id = data.get('reference_id', '')
+                    reference_file = reference_name = reference_digest = reference_format = ''
+                    if not isinstance(reference_id, str):
+                        raise ValueError('参考文稿参数无效。')
+                    if reference_id:
+                        if not re.fullmatch(r"[a-f0-9]{32}", reference_id):
+                            raise ValueError('参考文稿标识无效，请重新上传。')
+                        ref_dir = imports / reference_id
+                        meta_path = ref_dir / 'reference.json'
+                        text_path = ref_dir / 'reference.txt'
+                        if not meta_path.is_file() or not text_path.is_file():
+                            raise ValueError('参考文稿已失效，请重新上传。')
+                        reference_meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                        reference_file = str(text_path)
+                        reference_name = reference_meta.get('name') or '参考文稿.txt'
+                        reference_digest = reference_meta.get('digest') or ''
+                        reference_format = reference_meta.get('format') or 'text'
                     if preset is not None and (not isinstance(preset, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", preset)):
                         raise ValueError('无效的字幕预设名称。')
                     if reburn_task is not None or edited_subtitles is not None:
                         if not isinstance(reburn_task, str) or not re.fullmatch(r"[a-f0-9]{32}", reburn_task):
                             raise ValueError('重新烧录来源任务无效。')
-                        if not isinstance(edited_subtitles, list) or not edited_subtitles:
+                        if not isinstance(edited_subtitles, list) or (not edited_subtitles and data.get("allow_empty_subtitles") is not True):
                             raise ValueError('修改后的字幕列表不能为空。')
                         edited_subtitles = tuple(edited_subtitles)
                     if mode == 'quick' and auto:
                         raise ValueError('快剪不支持自动应用精简，请先审阅后勾选。')
                     duration = metadata["media"]["duration"]
+                    if reburn_task:
+                        prior = manager.snapshot(reburn_task)
+                        if prior["status"] != "completed" or Path(prior["options"]["video"]).resolve() != Path(metadata["media"]["path"]).resolve():
+                            raise ValueError("剪辑来源与当前视频不一致。")
+                        duration = prior["result"]["output_media"]["duration"]
 
                     def rows(name, limit=200):
                         value = data.get(name, [])
@@ -508,6 +571,10 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               review_task=review, selected_ids=tuple(ids),
                                               target_orientation=target_orientation, fit_mode=fit_mode,
                                               hotword=hotword, font=font, reburn_task=reburn_task, audio_mode=audio_mode,
+                                              reference_file=reference_file,
+                                              reference_name=reference_name,
+                                              reference_id=reference_id,
+                                              reference_format=reference_format,
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
@@ -523,9 +590,10 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               base_task=base_task, hide_fillers=hide_fillers, line_mode=line_mode,
                                               hidden_filler_ids=tuple(hidden_filler_ids), visible_filler_ids=tuple(visible_filler_ids))
                     extra_key = f":{speed}:{speed_ranges}:{transitions}:{silence_ids}:{music_track}:{music_volume}:{allow_empty}:{candidates}:{decisions}:{base_task}:{hide_fillers}:{line_mode}:{hidden_filler_ids}:{visible_filler_ids}"
+                    req_ref = f":{reference_digest}" if reference_id else ""
                     req_suffix = (f":{uuid.uuid4().hex}" if reburn_task
                                   else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{manual_cuts}{extra_key}:{sorted(custom.items())}")
-                    self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
+                    self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}{req_ref}"), 202)
                 else:
                     raise KeyError("找不到该接口。")
             except (BrokenPipeError, ConnectionResetError):

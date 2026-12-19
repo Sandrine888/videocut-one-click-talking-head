@@ -170,6 +170,8 @@ def avoid_faces(video, asset, info, directory):
         return asset, report
     height = int(subs.info["PlayResY"])
     style = subs.styles["RoleA"]
+    tags = {(e.start, e.end): (e, e.marginv) for e in subs if e.style == "RoleATag"}
+    margins = {(e.start, e.end): e.marginv or style.marginv for e in subs if e.style == "RoleA"}
     for event in subs:
         if event.style not in {"RoleA", "RoleAShadow"} or event.is_comment or r"\pos(" in event.text:
             continue
@@ -178,17 +180,30 @@ def avoid_faces(video, asset, info, directory):
         bands = [(top * height - height*.04, bottom * height + height*.04)
                  for frame in frames[first:last] for _, top, _, bottom in frame]
         size = math.ceil(style.fontsize * 1.4 * (event.text.count(r"\N") + 1))
+        tag = tags.get((event.start, event.end))
+        margin = margins.get((event.start, event.end), style.marginv)
+        if tag:
+            tag_height = .34 if r"\p1" in tag[0].text else 1.2
+            size = max(size, tag[1] - margin + math.ceil(style.fontsize * tag_height))
         def clear(bottom):
             return all(bottom <= lo or bottom - size >= hi for lo, hi in bands)
-        if clear(height - style.marginv):
+        if clear(height - margin):
             continue
         candidates = [int(lo) for lo, _ in bands if lo >= height*.10 + size]
+        if tag:
+            # Close-ups may leave no usable area above the face. Keep the group
+            # inside the lower safe area, including its background padding.
+            candidates.extend([height - style.marginv, int(height * .92 - style.fontsize * .2)])
         y = max((v for v in candidates if clear(v)), default=None)
         if y is None:
             report["unresolved"] += int(event.style == "RoleA")
         else:
             event.marginv = height - y + subs.styles[event.style].marginv - style.marginv
             report["moved"] += int(event.style == "RoleA")
+            if tag and event.style == "RoleA":
+                shift = height - y - margin
+                tag[0].marginv += shift
+                report.setdefault("layout_shift_up", {})[str(event.start)] = shift
     if report["moved"]:
         asset = directory / "face_safe.ass"
         subs.save(str(asset), encoding="utf-8")

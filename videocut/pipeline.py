@@ -69,6 +69,10 @@ class GenerateOptions:
     target_orientation: Optional[str] = None
     fit_mode: str = "off"
     hotword: str = ""
+    reference_file: str = ""
+    reference_name: str = ""
+    reference_id: str = ""
+    reference_format: str = ""
     font: str = ""
     reburn_task: Optional[str] = None
     edited_subtitles: Optional[tuple] = None
@@ -254,6 +258,19 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:
             raise ValueError("识别热词必须是 1000 字以内的文本。")
+        for key in ("reference_file", "reference_name", "reference_id", "reference_format"):
+            if not isinstance(getattr(options, key), str):
+                raise ValueError("参考文稿参数无效。")
+        reference_text, reference_name, reference_format = "", "", ""
+        if options.reference_file:
+            from .reference_text import read_reference_file
+            loaded_reference = read_reference_file(
+                options.reference_file, name=options.reference_name or None)
+            reference_text = loaded_reference["text"]
+            reference_name = loaded_reference["name"]
+            reference_format = options.reference_format or loaded_reference.get("format", "")
+        elif options.reference_name or options.reference_id:
+            raise ValueError("参考文稿文件无效，请重新上传。")
         font = normalize_font_name(options.font)
         if type(options.hide_fillers) is not bool:
             raise ValueError("字幕隐藏语气词必须是开启或关闭。")
@@ -304,7 +321,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             except (KeyError, TypeError, ValueError):
                 raise ValueError(f"第 {number} 段手动剪段缺少起止时间。") from None
             if not (math.isfinite(start) and math.isfinite(end)) or start < 0 \
-                    or end <= start or end > media["duration"] + 0.05:
+                    or end <= start or (not options.reburn_task and end > media["duration"] + 0.05):
                 raise ValueError(f"第 {number} 段手动剪段超出原片范围。")
             manual_cuts.append(dict(start=round(start, 3), end=round(end, 3)))
         candidate_items = candidate_contract.normalize(options.candidates, media["duration"])
@@ -379,6 +396,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         plans, expected_duration = None, media["duration"]
         effective_media = dict(media)
         punctuation_report = None
+        reburn_segments = None
         from .quality import video_plan, prepare_for_edit
         source_plan = video_plan(media)
         fit_plan, fit_report = None, None
@@ -423,6 +441,41 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 elif deleted and (prev_dir / "trimmed.mp4").is_file():
                     effective_video = str(prev_dir / "trimmed.mp4")
                     effective_media = inspect_media(effective_video)
+            # Current-video edits must run on the clean output timeline, never
+            # on the original input. Preserve text edits and avoid a new ASR pass.
+            if manual_cuts:
+                from .clip_review import current_transcript, remap_edited_cues
+                from .editor import build_plan, plan_duration, cut_video
+                from .commands.cut_cmd import remap_transcript_for_cut
+                if not saved_source_ok:
+                    raise ValueError("当前无字幕素材不可用，不能安全剪辑，请重新生成。")
+                transcript = current_transcript(prev_result, effective_video)
+                duration = effective_media["duration"]
+                if any(r["end"] > duration + .05 for r in manual_cuts):
+                    raise ValueError("手动剪段超出当前视频范围。")
+                # Use actual current media duration including an optional intro.
+                transcript.duration = duration
+                plans = build_plan(manual_cuts, duration)
+                expected_duration = plan_duration(plans)
+                if expected_duration < .2:
+                    raise ValueError("剪辑将删除全部内容，请至少保留 0.2 秒。")
+                source_cues = list(options.edited_subtitles or json.loads(Path(prev_result["subtitles"]).read_text(encoding="utf8")))
+                source_cues = [asdict(s) for s in canonical_segments(source_cues, duration, allow_empty=True)]
+                reburn_segments, origins = remap_edited_cues(source_cues, plans, transcript)
+                layout_rows = template.get("layout_rows", {})
+                template["layout_rows"] = {new: layout_rows[old] for new, old in origins.items() if old in layout_rows}
+                template["subtitle_style"] = {**(template.get("subtitle_style") or {}), "layout_rows": template["layout_rows"]}
+                edited_video = task_dir / "trimmed.mp4"
+                if not cut_video(effective_video, str(edited_video), manual_cuts, duration):
+                    raise RuntimeError("手动剪辑失败，请查看详细日志。")
+                effective_video = str(edited_video)
+                effective_media = inspect_media(effective_video)
+                if abs(effective_media["duration"] - expected_duration) > max(.1, expected_duration * .02):
+                    raise ValueError("剪辑结果时长与计划不一致。")
+                transcript = remap_transcript_for_cut(transcript, manual_cuts)
+                deleted = [dict(row, manual=True) for row in manual_cuts]
+                fit_plan = None
+                warnings.append("已按当前视频时间轴剪辑，保留原任务可随时返回；跨切点的自改文字需预览复核。")
             cache_hit = True
             write_json(task_dir / "deletions.json", deleted)
             transcript.save(str(task_dir / "mapped_transcript.json"))
@@ -597,10 +650,36 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         display_transcript, display_audit = build_display_transcript(
             transcript, hide_fillers=options.hide_fillers,
             hidden_filler_ids=options.hidden_filler_ids or (),
-            visible_filler_ids=options.visible_filler_ids or ())
+            visible_filler_ids=options.visible_filler_ids or (),
+            hotword=options.hotword, reference_text=reference_text,
+            reference_name=reference_name)
         display_audit["timeline"] = "cut"
+        if reference_text and isinstance(display_audit.get("reference_alignment"), dict):
+            display_audit["reference_alignment"]["source_format"] = reference_format
         write_json(task_dir / "display_transcript.json", display_transcript.to_dict())
         write_json(task_dir / "display_edits.json", display_audit)
+        reference_text_path = reference_alignment_path = None
+        if reference_text:
+            reference_text_path = task_dir / "reference_text.txt"
+            reference_text_path.write_text(reference_text, encoding="utf-8")
+            reference_report = display_audit.get("reference_alignment") or {}
+            reference_alignment_path = task_dir / "reference_alignment.json"
+            write_json(reference_alignment_path, reference_report)
+            reference_counts = reference_report.get("counts") or {}
+            corrected = int(reference_counts.get("homophone_corrections", 0))
+            changed_chars = int(reference_counts.get("homophone_chars", 0))
+            differences = int(reference_counts.get("voice_differences", 0))
+            if corrected or changed_chars:
+                message = f"参考文稿已校正 {corrected} 处同音写法（{changed_chars} 个字）"
+                message += (f"；另有 {differences} 处与语音不同，按人声保留。"
+                            if differences else "；其余内容以人声识别为准。")
+                warnings.append(message)
+            elif differences:
+                warnings.append(
+                    f"参考文稿与语音有 {differences} 处不同，全部按人声保留；未改字幕字词。")
+            if (reference_report.get("matched_asr_chars") == 0
+                    and reference_report.get("reference_chars", 0) > 0):
+                warnings.append("参考文稿与本次语音没有可对齐的连续同音片段，已完全按人声处理。")
         if display_audit["hidden_fillers"]:
             warnings.append(
                 f"字幕已隐藏 {len(display_audit['hidden_fillers'])} 处语气词；"
@@ -609,6 +688,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append(
                 f"已合并 {len(display_audit['merged_elongations'])} 处拖音重复用于显示；"
                 "合并后的字覆盖完整发音时间，原声和原始转写未改。")
+        if display_audit.get("hotword_corrections"):
+            warnings.append(
+                f"已按用户热词纠正显示层 {len(display_audit['hotword_corrections'])} 处近音字；"
+                "原始转写保留，处理见 display_edits.json。")
+        if display_audit.get("number_normalizations"):
+            warnings.append(
+                f"已将显示层 {len(display_audit['number_normalizations'])} 处中文数量词规范为阿拉伯数字；"
+                "原始转写保留。")
         if (font_entry is not None and not font_entry.get("has_cjk")
                 and re.search(r"[\u3400-\u9fff]", display_transcript.full_text)):
             warnings.append(
@@ -632,9 +719,11 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             schema_version=1, owner="C", backend=options.model_name,
             hotwords_supported=options.model_name != "sensevoice",
             hotword=options.hotword, suggestions=term_suggestions,
+            applied_hotword_corrections=display_audit.get("hotword_corrections", []),
             error=term_error,
-            note=("热词由 Paraformer 直接送入识别器。" if options.model_name != "sensevoice"
-                  else "SenseVoice 不支持热词；以下是离线、整词、带语境的候选，须人工接受。"),
+            note=("热词由 Paraformer 送入识别器，并在显示层按同音近写校正；原始转写保留。"
+                  if options.model_name != "sensevoice"
+                  else "SenseVoice 不支持模型热词；显示层按热词校正同音近写，原始转写保留；其余候选须人工接受。"),
         )
         term_path = task_dir / "term_suggestions.json"
         write_json(term_path, term_report)
@@ -650,7 +739,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             warnings.append("重点/章节原话候选未生成：" + str(exc))
 
         emit("字幕", "running", "正在整理字幕与时间轴。")
-        if options.edited_subtitles:
+        if reburn_segments is not None:
+            segments = reburn_segments
+            subtitle_report = None
+        elif options.edited_subtitles is not None:
             segments = list(options.edited_subtitles)
             subtitle_report = None
         elif adapters.subtitle_builder:
@@ -723,6 +815,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             write_srt(labelled, speaker_file)
             speaker_report_path = task_dir / "speaker_report.json"
             write_json(speaker_report_path, speaker_report)
+            if template["preset"] == "interview":
+                rows = dict(template.get("layout_rows", {}))
+                for segment in labelled:
+                    label = segment.text.partition("】")[0].lstrip("【")
+                    if label.startswith("说话人") and label[3:].isdigit():
+                        key = str(segment.index)
+                        rows[key] = {"speaker": label, "side": "left" if int(label[3:]) % 2 else "right",
+                                     **rows.get(key, {})}
+                template["layout_rows"] = rows
+                template["subtitle_style"] = {**(template.get("subtitle_style") or {}), "layout_rows": rows}
+                write_json(task_dir / "effective_config.json",
+                           dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
         emit("字幕", "completed", f"字幕已生成，共 {len(visible_segments)} 条。")
 
@@ -787,7 +891,9 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                                  music_volume=options.music_volume)
         if extra_fonts:
             audio_options["extra_fonts"] = tuple(str(path) for path in extra_fonts)
-        if options.chapters.strip() and asset is None:
+        if options.reburn_task and manual_cuts and options.chapters.strip():
+            warnings.append("手动剪辑后的章节卡需重新定位，本次未叠加旧章节卡。")
+        elif options.chapters.strip() and asset is None:
             warnings.append("本次没有可见字幕，章节卡未生成。")
         elif options.chapters.strip():
             from .studio import cards, has_opening_chapter, prepend_silent_intro
@@ -840,6 +946,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         processing = rendered if isinstance(rendered, dict) else {}
         if layout_report:
             layout = json.loads(Path(layout_report).read_text(encoding="utf-8"))
+            if shifts := faces.get("layout_shift_up"):
+                for cue in layout["cues"]:
+                    plan = cue.get("layout")
+                    start = str(((cue["start_ms"] + 5) // 10) * 10)
+                    if plan and start in shifts:
+                        dy = shifts[start]
+                        plan["shift_up"] = dy
+                        plan["bottom"] -= dy
+                        plan["tag_bottom"] -= dy
+                        plan["bounds"][1] -= dy
+                        plan["bounds"][3] -= dy
+                write_json(layout_report, layout)
             if warning := layout.get("preview", {}).get("font_warning"):
                 warnings.append(warning)
         if processing.get("missing_glyphs"):
@@ -879,6 +997,11 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                                          if (task_dir / "mapped_transcript.json").is_file() else None),
                       display_transcript=str(task_dir / "display_transcript.json"),
                       display_edits=str(task_dir / "display_edits.json"),
+                      reference_name=reference_name or None,
+                      reference_text=str(reference_text_path) if reference_text_path else None,
+                      reference_alignment=(str(reference_alignment_path)
+                                           if reference_alignment_path else None),
+                      reference_format=reference_format or None,
                       term_suggestions=str(term_path),
                       content_candidates=str(content_path) if content_path else None,
                       speech_protections=str(protection_path) if protection_path else None,

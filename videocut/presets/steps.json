@@ -1,0 +1,16 @@
+{
+  "preset": "steps",
+  "label": "教程步骤",
+  "layout": "steps",
+  "portrait": {
+    "font_short_edge_ratio": 0.048
+  },
+  "landscape": {
+    "font_short_edge_ratio": 0.058
+  },
+  "box_opacity": 0.76,
+  "box_color": "#141C28",
+  "outline_ratio": 0,
+  "accent_color": "#FFDA66",
+  "shadow_opacity": 0
+}

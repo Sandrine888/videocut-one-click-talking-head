@@ -119,9 +119,20 @@ def _grammar_matches(rows, row_offsets, text):
                         "认真", "仔细", "努力", "快乐", "高兴", "安静", "美丽", "漂亮",
                         "清楚", "明白", "干净", "整齐", "努力", "踏实", "老实", "真实",
                     }
+                    # AABB/idiomatic manner words are tagged i/z by jieba, while
+                    # ordinary manner adverbs are tagged a/ad/d.  Treat them as
+                    # modifiers before a genuine verb (not vn, which is often a
+                    # noun such as 认真的研究).
+                    adverbial = adjective or p_tag in {"d", "i", "z", "l"} or p_word in {
+                        "认认真真", "真真切切", "高高兴兴", "快快乐乐", "仔仔细细",
+                        "踏踏实实", "安安静静", "认认真真地",
+                    }
                     if word == "的" and p_tag.startswith("v") and n_tag in {"a", "ad", "d"}:
                         suggested, confidence = "得", "medium"
                         reason = "动词后接程度/结果补语，标准写法应为“得”"
+                    elif word == "的" and adverbial and n_tag == "v":
+                        suggested, confidence = "地", "medium"
+                        reason = "状语修饰动词，标准写法应为“地”"
                     elif word == "地" and n_tag.startswith("n") and adjective:
                         suggested, confidence = "的", "medium"
                         reason = "形容词后接名词，定语标记应为“的”"

@@ -146,6 +146,17 @@
                 </div>
                 <button class="link" data-dialog="settings">设置 ›</button>
               </div>
+              <div class="line" data-i="file-text">
+                <div class="grow">
+                  <b>参考文稿</b
+                  ><small id="reference-info"
+                    >可选：支持 Word、PDF、图片和常见文档；同音按文稿校正，其余以人声为准</small
+                  >
+                </div>
+                <button class="link" id="reference-pick" title="支持 Word、PDF、图片、RTF、ODT、PPTX、XLSX、HTML 和文本，最大 20 MB">选择 ›</button>
+                <button class="link" id="reference-clear" hidden>移除</button>
+                <input id="reference-file" type="file" hidden />
+              </div>
               <div class="line" data-i="audio-lines">
                 <div class="grow">
                   <b>优化人声</b><small id="sound-info">统一响度</small>
@@ -374,7 +385,7 @@
             <div class="screen">
               <div class="film">
                 <video id="player" preload="metadata" playsinline></video>
-                <div id="sub" hidden></div>
+                <div id="sub" hidden></div><div id="layout-tag" hidden></div>
               </div>
             </div>
             <div class="transport">
@@ -425,6 +436,19 @@
             </div>
             <div class="inner">
               <h3>字幕样式</h3>
+              <div id="layout-fields" hidden>
+                <strong id="layout-hint"></strong>
+                <div id="step-fields">
+                  <label>避开操作区<select id="step-zone"><option value="lower">字幕靠下</option><option value="upper">字幕靠上</option></select></label>
+                  <label>步骤编号<input id="step-number" inputmode="numeric" maxlength="4" placeholder="自动"></label>
+                  <label>步骤标题<input id="step-title" maxlength="64" placeholder="操作步骤"></label>
+                </div>
+                <div id="person-fields">
+                  <label>姓名<input id="person-name" maxlength="64" placeholder="说话人"></label>
+                  <label>对齐<select id="person-side"><option value="left">左侧</option><option value="right">右侧</option></select></label>
+                </div>
+                <small id="layout-note"></small>
+              </div>
               <div id="type-panel">
                 <label class="font-choice">字体<select id="edit-font">
                   <option value="">跟随模板</option>
@@ -518,6 +542,8 @@
         <section class="timeline">
           <div class="row">
             <h2 data-i="audio-lines">时间轴</h2>
+            <button id="manual-cut-open" class="primary" data-i="scissors">手动剪片段</button>
+            <button id="clip-review-open" class="soft">剪切建议 <span id="clip-count">待检测</span></button>
             <div class="mono">
               <b id="now">00:00</b> / <span id="duration"></span>
             </div>
@@ -547,21 +573,22 @@
               />
             </div>
           </div>
+          <div id="clip-overview" role="status">剪切建议待检测；可随时使用“手动剪片段”。</div>
         </section>
       </section>
     </main>
     <div id="toast" role="status" hidden></div>
     <audio id="music-preview" preload="none"></audio>
     <dialog id="compare-dialog">
-      <h2>原片与成片对照</h2>
-      <p class="hint" id="compare-note">两版已定位到当前时间；手机上可上下切换查看。</p>
+      <h2>原片与候选方案对照</h2>
+      <p class="hint" id="compare-note">原片与最近一次候选方案成片已定位到当前时间；手机上可上下切换查看。</p>
       <div class="compare-pair">
         <figure>
           <figcaption>原片（无字幕）</figcaption>
           <video id="compare-source" controls preload="metadata" playsinline></video>
         </figure>
         <figure>
-          <figcaption>当前成片</figcaption>
+          <figcaption>候选方案成片（最近一次生成）</figcaption>
           <video id="compare-final" controls preload="metadata" playsinline></video>
         </figure>
       </div>
@@ -571,6 +598,12 @@
       <h2>使用拾言剪辑</h2>
       <p>
         拾言剪辑提供「快剪模式」（纯本机离线、支持批量）与「进阶版 · API」（AI 语义精简与同音错字检查）两种剪辑模式。首次加载本地识别模型可能较慢，建议导出前预览核对字幕与音画同步。
+      </p>
+      <p>
+        参考文稿：可在工作台“参考文稿”处上传 Word（docx/doc）、PDF、图片（png/jpg等）、
+        RTF、ODT、PPTX、XLSX、HTML 和常见文本，最大 20 MB。扫描版 PDF 和图片使用本地
+        RapidOCR 识别。系统先按人声识别，再对读音相同的片段按文稿校写；文稿多字、少字、
+        换词或读音不同之处一律保留人声识别结果，不改时间轴。
       </p>
       <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
       <button id="quit" class="soft">退出工具</button>
@@ -675,11 +708,36 @@
       <a id="mapped-transcript-download" download hidden>剪后原稿（含隐藏字）</a>
       <a id="display-transcript-download" download hidden>字幕显示文字</a>
       <a id="display-edits-download" download hidden>语气词/拖音处理记录</a>
+      <div id="reference-report" hidden>
+        <h3>参考文稿</h3>
+        <a id="reference-text-download" download hidden>参考文稿文件</a>
+        <a id="reference-alignment-download" download hidden>文稿与语音差异记录</a>
+      </div>
       <h3>本地校对与交接证据</h3>
       <a id="term-suggestions-download" download hidden>本地术语建议</a>
       <a id="content-candidates-download" download hidden>重点与章节原话候选</a>
       <a id="speech-protections-download" download hidden>轻声/拖尾/下一字保护区间</a>
       <a id="speaker-report-download" download hidden>说话人归属与待校对标记</a>
+    </dialog>
+    <dialog id="clip-editor">
+      <h2>手动剪片段 · 剪切建议</h2>
+      <p class="help">以下时间均对应当前视频。可删除有声片段；勾选建议后才会删除。生成新版本，原成片保留。</p>
+      <video id="clip-player" controls playsinline preload="metadata"></video>
+      <div class="clip-range">
+        <label>起点（秒）<input id="clip-start" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-start" class="soft">当前位置设为起点</button>
+        <label>终点（秒）<input id="clip-end" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-end" class="soft">当前位置设为终点</button>
+        <button id="clip-add" class="primary">加入删除列表</button>
+      </div>
+      <p id="clip-feedback" role="status"></p>
+      <div class="row clip-heading"><h3>待删除片段</h3><button id="clip-undo" class="soft">撤销上一步</button></div>
+      <div id="clip-ranges"></div>
+      <p id="clip-impact" role="status"></p>
+      <div class="row clip-heading"><h3>剪切建议</h3><button id="clip-detect" class="soft">检测剪切建议</button></div>
+      <p id="clip-review-status" role="status">正在准备本地检测…</p>
+      <div id="clip-suggestions"></div>
+      <button id="clip-submit" class="primary full" disabled>请选择要删除的片段</button>
     </dialog>
     <dialog id="suggest">
       <h2>精简建议</h2>
@@ -694,6 +752,9 @@
       </p>
       <h3>的、地、得</h3>
       <div id="local-grammar"></div>
+      <h3>术语与热词建议</h3>
+      <p class="help">常用词和不确定的同音词保留原文，试听后逐条采用；不会全局替换。</p>
+      <div id="local-terms"></div>
       <h3>语气词显示</h3>
       <p class="help">取消勾选即可恢复该条文字；原声和时长不变。</p>
       <div id="local-fillers"></div>
