@@ -83,8 +83,8 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'")
                     self.end_headers()
                     self.wfile.write(payload)
-                elif path in {"/studio.css", "/studio.js", "/icons.js", "/import.svg",
-                              "/valley.svg", "/green.svg"}:
+                elif path in {"/studio.css", "/studio.js", "/cue_time.js", "/icons.js",
+                              "/import.svg", "/valley.svg", "/green.svg"}:
                     asset = Path(__file__).parent / "webui" / path[1:]
                     mime = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
                     self.send_bytes(asset.read_bytes(), content_type=mime[asset.suffix])

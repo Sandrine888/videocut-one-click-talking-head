@@ -142,9 +142,9 @@ python -m pytest -q tests/test_reference_text.py tests/test_text_review.py \
 python -m pytest -q
 ```
 
-- 本轮指定四个 C 验收文件（不含新增的 `test_reference_text.py`）：`74 passed`
-- `tests/test_reference_text.py`：`13 passed`
-- 全量：`363 passed, 4 subtests passed`
+- 本轮指定四个 C 验收文件（不含新增的 `test_reference_text.py`）：`75 passed`
+- `tests/test_reference_text.py`：`15 passed`
+- 全量：`367 passed, 4 subtests passed`
 - 新增覆盖：编码/字幕文件清洗、Word 正文/表格/文本框、PDF 文字层、扫描 PDF 和图片的
   RapidOCR、旧版 Word 转换、PPTX/XLSX/RTF/ODT/HTML、内容识别和未知二进制拒绝、
   同音校写、文稿/语音多字少字、不同音、单音节跳过、`的/地/得` 助词对齐、拉丁大小写、

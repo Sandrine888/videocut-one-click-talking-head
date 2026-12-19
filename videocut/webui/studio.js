@@ -20,6 +20,7 @@ const fmt = (t) =>
   [Math.floor(t / 60), Math.floor(t % 60)]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
+const fmtTenth = CueTime.formatTenth;
 const pressed = (el, yes) => el.setAttribute("aria-pressed", yes);
 const checked = (id, yes) => $(id).setAttribute("aria-checked", !!yes);
 const on = (id) => $(id).getAttribute("aria-checked") === "true";
@@ -1475,7 +1476,7 @@ function setupEditor(report) {
   ed.width = meta.width;
   ed.height = meta.height;
   $("dimensions").textContent = meta.width + " × " + meta.height;
-  $("duration").textContent = fmt(ed.duration);
+  $("duration").textContent = fmtTenth(ed.duration);
   $("scrub").max = ed.duration;
   document.querySelector(".ticks").innerHTML = Array.from(
     { length: 9 },
@@ -1562,6 +1563,18 @@ function renderCueRows(ed) {
     $("lines").append(row);
   }
   ed.boxes.forEach(fitBox);
+  setCueTimeFields();
+}
+function setCueTimeFields() {
+  const ed = state.editor;
+  const cue = ed?.cues?.[ed.index];
+  const start = $("cue-start"),
+    end = $("cue-end"),
+    apply = $("cue-apply");
+  if (!start || !end || !apply) return;
+  start.disabled = end.disabled = apply.disabled = !cue;
+  start.value = cue ? cue.start.toFixed(2) : "";
+  end.value = cue ? cue.end.toFixed(2) : "";
 }
 function fitBox(b) {
   b.style.height = "auto";
@@ -1664,11 +1677,11 @@ $("revert").onclick = () => {
   $("query").value = "";
   $("query").oninput();
 };
-function changed(visual) {
+function changed(visual, seekTime) {
   const ed = state.editor;
   ed.unsaved = ed.dirty = true;
   $("saved").textContent = "修改待生成";
-  if (visual && !ed.clean && !ed.noClean) showSource(true);
+  if (visual && !ed.clean && !ed.noClean) showSource(true, seekTime);
   paint();
 }
 function paint() {
@@ -1763,13 +1776,14 @@ function showSource(clean, t = player.currentTime) {
 $("preview").onclick = () => showSource(!state.editor.clean);
 function sync(t, follow = true) {
   const ed = state.editor;
-  $("now").textContent = fmt(t);
+  $("now").textContent = fmtTenth(t);
   $("cursor").style.left = (100 * t) / ed.duration + "%";
   $("scrub").value = t;
   const i = ed.cues.findIndex((c) => t >= c.start && t < c.end);
   if (i === ed.index) return;
   ed.boxes[ed.index]?.parentElement.classList.remove("on");
   ed.index = i;
+  setCueTimeFields();
   const row = ed.boxes[i]?.parentElement;
   if (row) {
     row.classList.add("on");
@@ -2039,6 +2053,54 @@ $("edit-font").onchange = () => {
   const label = $("edit-font").selectedOptions[0]?.textContent || "跟随预设";
   notice("已切换字幕字体：" + label);
 };
+function applyCueTimes(ed, i, c, next) {
+  const oldStart = c.start,
+    oldEnd = c.end,
+    startText = $("cue-start").value.trim(),
+    endText = $("cue-end").value.trim(),
+    startChanged = startText !== oldStart.toFixed(2),
+    endChanged = endText !== oldEnd.toFixed(2);
+  if (!startChanged && !endChanged) {
+    notice("没有修改起止时间。");
+    return false;
+  }
+  const newStart = startChanged ? CueTime.parseInput(startText) : oldStart,
+    newEnd = endChanged ? CueTime.parseInput(endText) : oldEnd;
+  if (!Number.isFinite(newStart) || !Number.isFinite(newEnd)) {
+    notice("请输入有效时间（秒数或 00:00.0）。");
+    return false;
+  }
+  const checked = CueTime.validateChange({
+    oldStart,
+    oldEnd,
+    newStart,
+    newEnd,
+    duration: ed.duration,
+    prevEnd: ed.cues[i - 1]?.end ?? 0,
+    nextStart: next?.start ?? ed.duration,
+  });
+  if (!checked.ok) {
+    notice(checked.error);
+    return false;
+  }
+  c.start = checked.start;
+  c.end = checked.end;
+  return true;
+}
+for (const id of ["cue-start", "cue-end"]) {
+  $(id).onfocus = () => player.pause();
+  $(id).onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("cue-apply").click();
+    }
+  };
+}
+$("timing").addEventListener("toggle", () => {
+  if (!$("timing").open) return;
+  player.pause();
+  setCueTimeFields();
+});
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
   if (!action) return;
@@ -2049,7 +2111,9 @@ $("timing").onclick = (e) => {
   ed.cues.forEach((cue, n) => (cue.text = ed.boxes[n].value.trim()));
   const next = ed.cues[i + 1],
     round = (t) => Math.round(t * 1000) / 1000;
-  if (action === "split") {
+  if (action === "apply-time") {
+    if (!applyCueTimes(ed, i, c, next)) return;
+  } else if (action === "split") {
     const chars = Array.from(c.text),
       cut = Math.ceil(chars.length / 2);
     if (chars.length < 2 || c.end - c.start < 0.4)
@@ -2080,7 +2144,7 @@ $("timing").onclick = (e) => {
   ed.cues.forEach((cue, n) => (cue.index = n + 1));
   ed.index = -1;
   renderCueRows(ed);
-  changed(true);
+  changed(true, c.start + 0.01);
   seek(c.start + 0.01);
   $("query").oninput();
   if (action === "split") notice("已将第 " + (i + 1) + " 句拆分为两条字幕");
