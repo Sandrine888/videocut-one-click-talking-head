@@ -18,6 +18,12 @@
     return String(minutes).padStart(2, "0") + ":" + seconds;
   }
 
+  function formatSecondsTenth(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < 0) return "0.0";
+    return (Math.round(number * 10) / 10).toFixed(1);
+  }
+
   function parseInput(raw) {
     let text = String(raw == null ? "" : raw).trim();
     text = text.replace(/[秒sS]$/, "").trim();
@@ -78,6 +84,7 @@
 
   return {
     formatTenth,
+    formatSecondsTenth,
     parseInput,
     validateChange,
     MAX_MANUAL_DELTA,

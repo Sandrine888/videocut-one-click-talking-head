@@ -54,6 +54,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="reference-text-download"' in page
             assert 'id="cue-start"' in page and 'id="cue-end"' in page
             assert 'id="cue-apply"' in page
+            assert 'id="duration-seconds"' in page
             assert '<script defer src="/cue_time.js"></script>' in page
         for path in ("studio.js", "studio.css", "cue_time.js", "icons.js",
                      "import.svg", "valley.svg", "green.svg"):
@@ -66,11 +67,13 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "CueTime.parseInput" in script
             assert "CueTime.validateChange" in script
             assert "CueTime.formatTenth" in script
+            assert "CueTime.formatSecondsTenth" in script
             assert "applyCueTimes" in script
             assert "changed(true, c.start + 0.01)" in script
         with client.open(base + "/studio.css") as response:
             css = response.read().decode()
             assert ".cue-time-panel" in css and "#duration" in css
+            assert ".duration-seconds" in css
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused

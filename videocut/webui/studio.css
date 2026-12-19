@@ -2104,6 +2104,7 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 .timeline .mono{font-size:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .timeline .mono b{font-size:20px}
 #duration{font-size:20px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.duration-seconds{font-size:15px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
 .cue-time-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px;align-items:end;margin:4px 0 2px}
 .cue-time-panel label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .cue-time-panel input{width:100%;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);font:13px Consolas,monospace}
@@ -2114,6 +2115,7 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 .timeline .mono{font-size:16px}
 .timeline .mono b{font-size:18px}
 #duration{font-size:18px}
+.duration-seconds{font-size:13px}
 .cue-time-panel{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .cue-time-panel button{grid-column:1 / -1}
 }
