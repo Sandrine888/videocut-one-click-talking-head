@@ -5,7 +5,7 @@
   else root.CueTime = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  const MAX_MANUAL_DELTA = 1;
+  const MAX_MANUAL_DELTA = 10;
   const MIN_CUE_DURATION = 0.2;
   const EPS = 1e-6;
 
@@ -67,9 +67,9 @@
     ].every(Number.isFinite);
     if (!finite) return { ok: false, error: "请输入有效时间（秒数或 00:00.0）。" };
     if (Math.abs(newStart - oldStart) > MAX_MANUAL_DELTA + EPS)
-      return { ok: false, error: "起点单次手动修改需在 1 秒以内。" };
+      return { ok: false, error: "起点单次手动修改需在 10 秒以内。" };
     if (Math.abs(newEnd - oldEnd) > MAX_MANUAL_DELTA + EPS)
-      return { ok: false, error: "终点单次手动修改需在 1 秒以内。" };
+      return { ok: false, error: "终点单次手动修改需在 10 秒以内。" };
     if (newStart < -EPS || newEnd > duration + EPS)
       return { ok: false, error: "时间不能超出视频范围。" };
     if (newStart < prevEnd - EPS)
