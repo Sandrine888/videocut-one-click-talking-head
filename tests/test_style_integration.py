@@ -75,3 +75,28 @@ def test_studio_overrides_survive_reload_and_stay_local(workflow):
     assert original["requested_font"] == "SimSun" and original["accent_color"] == "#0066BB"
     assert original["box_color"] == "#FFF8EA" and original["outline_px"] == 0
     assert pipeline.load_template(preset="clean_box")["box_color"] == "#000000"
+
+
+@pytest.mark.parametrize("name", ["default", "minimal", "clean_box", "bold_short", "mint", "gold", "white"])
+def test_legacy_jobs_without_layout_rows(workflow, name):
+    from dataclasses import asdict
+    options = asdict(workflow)
+    options.pop("subtitle_style")
+    options["preset"] = name
+    result = pipeline.generate(pipeline.GenerateOptions(**options))
+    assert result["preset"] == name
+    assert "Dialogue: 2," not in Path(result["subtitle_asset"]).read_text("utf8")
+
+
+def test_interview_manual_label_overrides_cluster(workflow, monkeypatch):
+    from videocut import studio
+    from dataclasses import replace
+    workflow.speakers = True
+    workflow.preset = "interview"
+    workflow.subtitle_style = {"layout_rows": {"1": {"speaker": "小乔"}}}
+    monkeypatch.setattr(studio, "speaker_cues", lambda _, cues: [
+        replace(cue, text="【说话人2】" + cue.text) for cue in cues])
+    result = pipeline.generate(workflow)
+    cue = json.loads(Path(result["layout_report"]).read_text("utf8"))["cues"][0]
+    assert cue["layout"]["anchor"] == "right" and cue["layout"]["title"] == "小乔"
+    assert "小乔" not in Path(result["srt"]).read_text("utf8")

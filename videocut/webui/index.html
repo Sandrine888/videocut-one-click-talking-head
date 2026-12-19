@@ -325,7 +325,7 @@
             <div class="screen">
               <div class="film">
                 <video id="player" preload="metadata" playsinline></video>
-                <div id="sub" hidden></div>
+                <div id="sub" hidden></div><div id="layout-tag" hidden></div>
               </div>
             </div>
             <div class="transport">
@@ -376,6 +376,19 @@
             </div>
             <div class="inner">
               <h3>字幕样式</h3>
+              <div id="layout-fields" hidden>
+                <strong id="layout-hint"></strong>
+                <div id="step-fields">
+                  <label>避开操作区<select id="step-zone"><option value="lower">字幕靠下</option><option value="upper">字幕靠上</option></select></label>
+                  <label>步骤编号<input id="step-number" inputmode="numeric" maxlength="4" placeholder="自动"></label>
+                  <label>步骤标题<input id="step-title" maxlength="64" placeholder="操作步骤"></label>
+                </div>
+                <div id="person-fields">
+                  <label>姓名<input id="person-name" maxlength="64" placeholder="说话人"></label>
+                  <label>对齐<select id="person-side"><option value="left">左侧</option><option value="right">右侧</option></select></label>
+                </div>
+                <small id="layout-note"></small>
+              </div>
               <div id="type-panel">
                 <label class="font-choice">字体<select id="edit-font">
                   <option value="">跟随模板</option>

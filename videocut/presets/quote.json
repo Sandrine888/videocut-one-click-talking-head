@@ -1,0 +1,16 @@
+{
+  "preset": "quote",
+  "label": "观点金句",
+  "layout": "quote",
+  "portrait": {
+    "font_short_edge_ratio": 0.061
+  },
+  "landscape": {
+    "font_short_edge_ratio": 0.071
+  },
+  "box_opacity": 0,
+  "box_color": "#141C28",
+  "outline_ratio": 0.045,
+  "accent_color": "#FFDA66",
+  "shadow_opacity": 0.65
+}

@@ -120,3 +120,79 @@ def test_static_c_rows_and_box_pixels(tmp_path, width, height, scale, family):
         for i in range(0, size, width):
             assert not any(mask[i:i + style.margin_x])
             assert not any(mask[i + width - style.margin_x:i + width])
+
+
+def test_studio_catalog_and_font_aliases():
+    from videocut.subtitle_style import normalize_font_name
+    assert [p["name"] for p in list_presets(studio=True)] == [
+        *PRESET_NAMES, "mint", "white", "gold", "quote", "steps", "interview"]
+    for label, family in zip(("楷体", "仿宋", "隶书", "华文行楷", "华文新魏"),
+                             ("KaiTi", "FangSong", "LiSu", "STXingkai", "STXinwei")):
+        assert normalize_font_name(label) == family
+
+
+@pytest.mark.parametrize("width,height", [(1280, 720), (720, 1280)])
+@pytest.mark.parametrize("preset", ["quote", "steps", "interview"])
+def test_three_layouts_keep_body_and_anchor(tmp_path, width, height, preset):
+    import pysubs2
+    from videocut.team_adapters import build_d_effects
+    rows = {"1": dict(speaker="教授" * 20, side="right", number="02", title="准备材料", zone="upper"),
+            "2": dict(speaker="小张", side="left")}
+    t = load_template({"preset": preset, "subtitle_style": dict(
+        effects=False, layout_rows=rows, text_color="#FFFFFF", accent_color="#FFFFFF")})
+    segments = [SubtitleSegment(1, 0, 1, "实践队走访了\n12 个社区"),
+                SubtitleSegment(2, 1, 2, "第二句"), SubtitleSegment(3, 2, 3, "身份未知")]
+    asset = build_d_effects(segments, t, tmp_path, dict(width=width, height=height))
+    events = pysubs2.load(str(asset))
+    tags = [e for e in events if e.style == "RoleATag"]
+    body = [e for e in events if e.style == "RoleA"]
+    assert len(tags) == len(body) == 3
+    assert all((a.start, a.end) == (b.start, b.end) for a, b in zip(tags, body))
+    assert all(r"\fad" not in e.text for e in events)
+    assert body[0].plaintext.split() == ["实践队走访了", "12", "个社区"]
+    plan = json.loads((tmp_path/"layout.json").read_text("utf8"))["cues"][0]["layout"]
+    assert 0 < plan["bounds"][1] < plan["bounds"][3] < height
+    if preset == "quote":
+        assert r"\p1" in tags[0].text and r"\N" not in body[0].text
+    elif preset == "steps":
+        assert tags[0].plaintext == "02  准备材料" and body[0].marginv > height / 2
+    else:
+        assert tags[0].plaintext.endswith("…") and r"\an3" in body[0].text
+        assert tags[1].plaintext == "小张" and r"\an1" in body[1].text
+        assert tags[2].plaintext == "说话人"
+
+
+@pytest.mark.parametrize("row", [{"number": "1a"}, {"side": "center"}, {"speaker": r"{\pos(1,1)}"},
+                                 {"title": "x\nDialogue: "}, {"zone": "off"}])
+def test_layout_rows_reject_invalid_tags(row):
+    with pytest.raises(ValueError):
+        load_template({"subtitle_style": {"layout_rows": {"1": row}}})
+
+
+def test_long_quote_and_tag_face_avoidance(tmp_path, monkeypatch):
+    import pysubs2
+    from videocut import framing
+    from videocut.subtitle_style import SubtitleCue, layout_cue, check_layout
+    style = load_style(720, 1280, preset="quote")
+    cue = SubtitleCue("1", 0, 1000, "重要观点" * 6)
+    check = check_layout(cue, layout_cue(cue, style), style)
+    assert check["ok"] and 30 <= check["layout"]["scale_x"] < 100
+    asset, _ = prepare_subtitles([SubtitleSegment(1, 0, 1, "正文")], {"preset": "interview"},
+                                 tmp_path, dict(width=720, height=1280))
+    monkeypatch.setattr(framing, "detect", lambda *a: ([[ (.1, .65, .8, .94) ]] * 5, "detected"))
+    moved, info = framing.avoid_faces("clip", asset, dict(width=720, height=1280), tmp_path)
+    assert info["moved"] == 1
+    def gap(path):
+        sub = pysubs2.load(str(path))
+        margins = {e.style: e.marginv or sub.styles[e.style].marginv for e in sub}
+        return margins["RoleATag"] - margins["RoleA"]
+    assert gap(moved) == gap(asset) > 0
+
+
+def test_close_up_moves_label_and_subtitle_below_face(tmp_path, monkeypatch):
+    from videocut import framing
+    asset, _ = prepare_subtitles([SubtitleSegment(1, 0, 1, "实践队走访了 12 个社区")],
+                                 {"preset": "interview"}, tmp_path, dict(width=1280, height=720))
+    monkeypatch.setattr(framing, "detect", lambda *a: ([[(.42, .12, .63, .66)]] * 5, "detected"))
+    _, info = framing.avoid_faces("clip", asset, dict(width=1280, height=720), tmp_path)
+    assert info["layout_shift_up"]["0"] < 0 and not info["unresolved"]

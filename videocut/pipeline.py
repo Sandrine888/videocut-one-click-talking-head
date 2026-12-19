@@ -710,6 +710,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             write_srt(labelled, speaker_file)
             speaker_report_path = task_dir / "speaker_report.json"
             write_json(speaker_report_path, speaker_report)
+            if template["preset"] == "interview":
+                rows = dict(template.get("layout_rows", {}))
+                for segment in labelled:
+                    label = segment.text.partition("】")[0].lstrip("【")
+                    if label.startswith("说话人") and label[3:].isdigit():
+                        key = str(segment.index)
+                        rows[key] = {"speaker": label, "side": "left" if int(label[3:]) % 2 else "right",
+                                     **rows.get(key, {})}
+                template["layout_rows"] = rows
+                template["subtitle_style"] = {**(template.get("subtitle_style") or {}), "layout_rows": rows}
+                write_json(task_dir / "effective_config.json",
+                           dict(options=asdict(options), template=template, integration=integration))
         write_json(task_dir / "subtitles.json", [asdict(s) for s in segments])
         emit("字幕", "completed", f"字幕已生成，共 {len(visible_segments)} 条。")
 
@@ -796,6 +808,18 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         processing = rendered if isinstance(rendered, dict) else {}
         if layout_report:
             layout = json.loads(Path(layout_report).read_text(encoding="utf-8"))
+            if shifts := faces.get("layout_shift_up"):
+                for cue in layout["cues"]:
+                    plan = cue.get("layout")
+                    start = str(((cue["start_ms"] + 5) // 10) * 10)
+                    if plan and start in shifts:
+                        dy = shifts[start]
+                        plan["shift_up"] = dy
+                        plan["bottom"] -= dy
+                        plan["tag_bottom"] -= dy
+                        plan["bounds"][1] -= dy
+                        plan["bounds"][3] -= dy
+                write_json(layout_report, layout)
             if warning := layout.get("preview", {}).get("font_warning"):
                 warnings.append(warning)
         if processing.get("missing_glyphs"):
