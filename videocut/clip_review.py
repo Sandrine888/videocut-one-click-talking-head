@@ -28,8 +28,15 @@ def suggestions(result, *, refresh=False):
     if not source.is_file():
         raise ValueError("当前无字幕剪辑素材已清理，请重新生成后检测。")
     cache = Path(result["task_dir"]) / "clip_review.json"
+    # A newer C detector must not keep serving candidates from an older build.
+    package = Path(__file__).parent
+    detector_revision = hashlib.sha256(b"".join(
+        (package / name).read_bytes() for name in ("clip_review.py", "slip_detect.py", "speech_tools.py", "media.py")
+    )).hexdigest()
     if cache.is_file() and not refresh:
-        return json.loads(cache.read_text(encoding="utf8"))
+        cached = json.loads(cache.read_text(encoding="utf8"))
+        if cached.get("detector_revision") == detector_revision:
+            return cached
     media = inspect_media(source)
     transcript = current_transcript(result, source)
     rows = detect_local_suggestions(transcript, media) or []
@@ -51,7 +58,7 @@ def suggestions(result, *, refresh=False):
         key = f"{row['start']:.3f}:{row['end']:.3f}:{row.get('kind', '')}"
         row["id"] = hashlib.sha256(key.encode()).hexdigest()[:16]
         row["reason"] = row.get("reason") or row.get("protect_reason") or "请试听前后文再确认"
-    report = dict(timeline="current", duration=media["duration"], suggestions=sorted(rows, key=lambda r: r["start"]),
+    report = dict(timeline="current", detector_revision=detector_revision, duration=media["duration"], suggestions=sorted(rows, key=lambda r: r["start"]),
                   note="本地检测语气词、重说及疑似无人声；不会自动删除。语义废话分析请使用进阶 API。")
     from .pipeline import write_json
     write_json(cache, report)

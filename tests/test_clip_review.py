@@ -49,7 +49,9 @@ def test_suggestions_keep_protected_items_and_stable_ids(tmp_path, monkeypatch):
         dict(start=1., end=2., kind="底噪", deletable=True),
         dict(start=2., end=2.5, kind="疑似轻声", deletable=False, protect_reason="保护轻声")])
     result = dict(task_dir=str(tmp_path), mapped_transcript=str(mapped), clean_source=str(source), output_media=dict(duration=3))
+    (tmp_path / "clip_review.json").write_text(json.dumps({"suggestions": [{"id": "legacy"}]}), encoding="utf8")
     first = suggestions(result)
+    assert first["detector_revision"] and all(s["id"] != "legacy" for s in first["suggestions"])
     assert first["timeline"] == "current"
     assert first["suggestions"][1]["deletable"] is False
     assert first == suggestions(result)
