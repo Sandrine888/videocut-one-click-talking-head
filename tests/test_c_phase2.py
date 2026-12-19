@@ -273,11 +273,11 @@ def test_display_uses_reference_script_with_voice_fallback():
 
 
 def test_user_hotwords_fix_near_homophones_only_in_display():
-    raw = _make_transcript("实验和拾验，纯静音渠。")
+    raw = _make_transcript("欢迎使用实验剪辑和拾验，纯静音渠。")
     display, audit = build_display_transcript(
         raw, hotword="拾言 纯静音区")
-    assert display.full_text == "拾言和拾言，纯静音区。"
-    assert raw.full_text == "实验和拾验，纯静音渠。"
+    assert display.full_text == "欢迎使用拾言剪辑和拾言，纯静音区。"
+    assert raw.full_text == "欢迎使用实验剪辑和拾验，纯静音渠。"
     assert [(item["before"], item["after"])
             for item in audit["hotword_corrections"]] == [
         ("实验", "拾言"), ("拾验", "拾言"), ("纯静音渠", "纯静音区")]
@@ -285,8 +285,16 @@ def test_user_hotwords_fix_near_homophones_only_in_display():
         "拾言", "拾言", "纯静音区"]
 
 
+def test_hotwords_do_not_globally_replace_common_words():
+    raw = _make_transcript("时间到了，我们对大家说这个实验成功了。")
+    display, audit = build_display_transcript(raw, hotword="实践 拾言")
+    assert display.full_text == raw.full_text
+    assert audit["hotword_corrections"] == []
+    assert [(c.start, c.end) for c in display.chars] == [(c.start, c.end) for c in raw.chars]
+
+
 def test_pipeline_exports_normalized_display_numbers_and_hotword_corrections(workflow, monkeypatch):
-    text = "我们走访了十二个社区实验和拾验"
+    text = "我们走访了十二个社区使用实验和拾验"
     transcript = TranscriptResult(str(workflow.video), text, 2.0, [
         CharTimestamp(ch, round(.2 + .1 * i, 3), round(.2 + .1 * i + .1, 3))
         for i, ch in enumerate(text)
@@ -308,7 +316,7 @@ def test_pipeline_exports_normalized_display_numbers_and_hotword_corrections(wor
 
 def test_pipeline_uses_reference_text_and_keeps_non_matching_voice(
         workflow, monkeypatch, tmp_path):
-    text = "我们走访了十二个社区实验和拾验"
+    text = "我们走访了十二个社区食盐和拾言"
     reference_text = "我们走访了十二个社区拾言和拾言，今天测试。"
     reference_path = tmp_path / "参考文稿.txt"
     reference_path.write_text(reference_text, encoding="utf-8")
@@ -318,20 +326,20 @@ def test_pipeline_uses_reference_text_and_keeps_non_matching_voice(
     ])
     monkeypatch.setattr(pipeline, "transcribe_with_cache", lambda *a, **k: transcript)
     result = pipeline.generate(replace(
-        workflow, reference_file=str(reference_path), reference_name="我的参考.txt"))
+        workflow, reference_file=str(reference_path), reference_name="我的参考.pdf", reference_format="pdf-ocr"))
     raw = json.loads(Path(result["transcript"]).read_text(encoding="utf-8"))
     display = json.loads(Path(result["display_transcript"]).read_text(encoding="utf-8"))
     report = json.loads(Path(result["reference_alignment"]).read_text(encoding="utf-8"))
     assert raw["full_text"] == text
     assert display["full_text"] == "我们走访了12个社区拾言和拾言"
     assert Path(result["reference_text"]).read_text(encoding="utf-8") == reference_text
-    assert result["reference_name"] == "我的参考.txt"
-    assert result["reference_format"] == "text"
-    assert report["reference_name"] == "我的参考.txt"
-    assert report["source_format"] == "text"
+    assert result["reference_name"] == "我的参考.pdf"
+    assert result["reference_format"] == "pdf-ocr"
+    assert report["reference_name"] == "我的参考.pdf"
+    assert report["source_format"] == "pdf-ocr"
     assert [(row["before"], row["after"])
             for row in report["homophone_corrections"]] == [
-        ("实验", "拾言"), ("验", "言")]
+        ("食盐", "拾言")]
     assert any(row["kind"] == "text_only" and row["reference"] == "今天测试"
                for row in report["voice_differences"])
     srt = Path(result["srt"]).read_text(encoding="utf-8")

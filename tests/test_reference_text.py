@@ -63,6 +63,12 @@ def test_clean_reference_text_strips_subtitle_furniture_and_normalizes():
         clean_reference_text("字" * (MAX_REFERENCE_CHARS + 1))
 
 
+def test_subtitle_reference_keeps_spoken_numbers_and_discards_comment_blocks():
+    assert clean_reference_text("1\n00:00:01,000 --> 00:00:02,000\n12\n\n2\n00:00:02,000 --> 00:00:03,000\n34") == "12\n34"
+    text = "WEBVTT\n\nNOTE 人工备注\n这不是口播内容\n\n00:01.000 --> 00:02.000\n实际口播\n"
+    assert clean_reference_text(text) == "实际口播"
+
+
 def test_reference_file_loader_keeps_name_and_hash(tmp_path):
     path = tmp_path / "我的文稿.srt"
     path.write_bytes(
@@ -141,6 +147,16 @@ def test_latin_spelling_uses_reference_without_timing_changes():
     assert report["counts"]["homophone_chars"] == 4
     assert all(left.start == right.start and left.end == right.end
                for left, right in zip(output, original))
+
+
+def test_reference_does_not_reverse_meaning_across_tone_contrasts():
+    for voice, reference in [("他买了一斤菜", "他卖了一斤菜"), ("今天想见你", "今天像见你")]:
+        chars = _chars(voice)
+        output, report = apply_reference_text(chars, reference)
+        assert "".join(c.char for c in output) == voice
+        assert report["counts"]["homophone_corrections"] == 0
+        assert any(row.get("requires_review") for row in report["voice_differences"])
+        assert [(c.start, c.end) for c in output] == [(c.start, c.end) for c in chars]
 
 
 def _docx_bytes():
