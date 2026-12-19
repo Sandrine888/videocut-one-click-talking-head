@@ -126,10 +126,8 @@ def inspect_media(path, *, require_audio=True):
 def with_bundled_fonts(filter_arg):
     """Escape the font directory for FFmpeg's option and filtergraph parsers."""
     directory = Path(__file__).resolve().parent / "presets" / "fonts"
-    for weight in ("Medium", "Bold"):
-        font = directory / f"SourceHanSansSC-{weight}.otf"
-        if not font.is_file():
-            raise MediaError(f"缺少内置字幕字体：{font.name}")
+    if not directory.is_dir():
+        return filter_arg
     path = directory.as_posix().replace(":", r"\:").replace("'", r"\'")
     return filter_arg + ":fontsdir=" + re.sub(r"([\\'\[\],;])", r"\\\1", path)
 
@@ -174,7 +172,7 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
         audio_map = ["-map", "[mixed]"]
         audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
         audio["music"] = True
-    run_process([
+    result = run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),
         *music_input, "-map", "0:V:0", *audio_map, "-vf", filter_arg,
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
@@ -182,7 +180,9 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
         "-metadata:s:v:0", "rotate=0", "-movflags", "+faststart",
         Path(output_path).resolve(),
     ], cwd=workdir)
-    return dict(video=video, audio=audio)
+    fonts = sorted(set(re.findall(r"fontselect: .*? -> ([^,\r\n]+)", result.stderr)))
+    missing = sorted(set(re.findall(r"Glyph (0x[0-9A-Fa-f]+) not found", result.stderr)))
+    return dict(video=video, audio=audio, render_fonts=fonts, missing_glyphs=missing)
 
 
 def verified_silences(video, duration, *, threshold=1.8, padding=0.25):
