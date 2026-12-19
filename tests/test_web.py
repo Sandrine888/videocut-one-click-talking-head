@@ -126,6 +126,7 @@ def test_reference_upload_is_cleaned_and_passed_to_job_options(service):
     )).read())
     assert uploaded["name"] == "参考文稿.txt"
     assert uploaded["chars"] == len(reference_text)
+    assert uploaded["format"] == "text"
     assert len(uploaded["digest"]) == 64
     reference_dir = Path(server.manager.root) / "imports" / uploaded["reference_id"]
     assert (reference_dir / "reference.txt").read_text(encoding="utf-8") == reference_text
@@ -164,7 +165,7 @@ def test_reference_upload_is_cleaned_and_passed_to_job_options(service):
 def test_reference_upload_rejects_bad_or_oversize_files(service):
     _, url, client = service
     cases = [
-        (b"text", "video.mp4"),
+        (b"\x00\x01\x02\xff\xfe" * 100, "bad.bin"),
         (b"", "empty.txt"),
         ("字" * (50_001), "long.txt"),
     ]
@@ -175,6 +176,30 @@ def test_reference_upload_rejects_bad_or_oversize_files(service):
         with pytest.raises(HTTPError) as error:
             client.open(Request(url + "/api/reference", data=payload, headers=headers))
         assert error.value.code == 400
+
+
+def test_reference_upload_accepts_word_pdf_and_image_documents(service):
+    from urllib.parse import quote
+
+    server, url, client = service
+    fixtures = Path(__file__).parent / "fixtures"
+    cases = [
+        ("reference_textbox.docx", "口播稿.docx", "docx", "文本框里的文稿。"),
+        ("reference_zh.pdf", "参考稿.pdf", "pdf", "拾言"),
+        ("reference_scan.png", "扫描稿.png", "image-ocr", "拾言"),
+    ]
+    for filename, upload_name, expected_format, expected_text in cases:
+        uploaded = json.loads(client.open(Request(
+            url + "/api/reference",
+            data=(fixtures / filename).read_bytes(),
+            headers={"X-Filename": quote(upload_name)},
+        )).read())
+        assert uploaded["format"] == expected_format
+        reference_dir = Path(server.manager.root) / "imports" / uploaded["reference_id"]
+        saved = (reference_dir / "reference.txt").read_text(encoding="utf-8")
+        assert expected_text in saved
+        meta = json.loads((reference_dir / "reference.json").read_text(encoding="utf-8"))
+        assert meta["format"] == expected_format
 
 
 def test_font_library_api_import_and_face_serving(service, tmp_path, monkeypatch):

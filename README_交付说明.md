@@ -5,7 +5,7 @@
 > 日期：2026-12-08
 > 范围：把语音识别结果分成容易阅读的字幕；不改变 A 的样式、不改变视频时长。
 > 最新返修（2026-12-19）：见第 9 节和 `docs/C_第四轮返修_2026-12-19.md`。
-> 最新功能（2026-12-19）：见第 10 节和 `docs/C_参考文稿对齐.md`。
+> 最新功能（2026-12-19）：参考文稿支持 Word/PDF/图片/常见文档；见第 10 节和 `docs/C_参考文稿对齐.md`。
 
 ## 1. 这次补了什么
 
@@ -144,23 +144,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   `344 passed, 1 skipped, 4 subtests passed`（skip 仍为缺少 OpenCV 的可选像素检查）。
 - 详细逐项说明：`docs/C_第四轮返修_2026-12-19.md`。
 
-## 10. 2026-12-19 参考文稿（上传文本，语音优先）
+## 10. 2026-12-19 参考文稿（Word/PDF/图片/文本，语音优先）
 
-- 网页工作台新增“参考文稿”行，可上传 txt/md/srt/vtt（≤2 MB、≤5 万字，
-  UTF-8/UTF-16/GB18030），显示名称和字数，可更换/移除；批量任务共用当前文稿。
+- 网页工作台新增“参考文稿”行，可上传 Word（docx，及本机 Word 可转换的旧版 doc）、
+  PDF、图片（png/jpg/jpeg/bmp/tif/tiff/webp）、RTF、ODT、PPTX、XLSX、HTML 和常见
+  文本（≤20 MB、清洗后 ≤5 万字），显示名称、识别格式和字数，可更换/移除；批量任务
+  共用当前文稿。
+- Word 读取正文、表格和文本框；PDF 读取文字层；扫描版 PDF 和图片使用本地 RapidOCR
+  识别。旧版 doc/wps/xls/ppt 需要本机 Word 或 LibreOffice。
+- 文本文件仍支持 UTF-8/UTF-16/GB18030；SRT/VTT 的时间码、序号和标签会被剥离。
+  非文本格式按文件内容和扩展名识别，未知二进制会明确拒绝，不把乱码当文稿。
 - 命令行新增 `--reference-text-file`。任务完成后可下载清洗后的参考文稿和
-  `reference_alignment.json`。
+  `reference_alignment.json`；报告会记录 `source_format`（含 `pdf-ocr`、`image-ocr`）。
 - 识别顺序：先按人声识别；参考文稿只对“连续两个及以上音节同音”的对齐片段采用
   文稿写法（如 `实验/食盐 → 拾言`、`的 → 地`）。发音不同、语音多字/少字、
   文稿独有内容一律保留人声，不增删字，不改时间轴；文稿不会直接喂给声学模型。
 - 网页接口：`POST /api/reference` 上传，任务携带 `reference_id`；清理缓存时
   保留仍被任务引用的参考文稿。
+- 新增依赖 `python-docx`、`pypdf`、`python-pptx`、`openpyxl`、`striprtf`、
+  `rapidocr_onnxruntime`、`pypdfium2`（见 `pyproject.toml`）；已有环境需重新执行
+  `pip install -e .` 或 `scripts/setup_runtime.ps1`。
 - 端到端实测（TTS 音频，非真人验收）：ASR `欢迎使用食盐剪辑这里是香蕉`；
   参考文稿含 `拾言`、`苹果`、`今天测试`；最终 SRT 为
   `欢迎使用拾言剪辑。` / `这里是香蕉。`。即 `食盐→拾言` 被采用，
   `苹果/香蕉` 按人声保留，`今天测试` 不插入。
-- 自动测试：指定四个 C 验收文件 `74 passed`；全量
-  `355 passed, 1 skipped, 4 subtests passed`（skip 仍为缺少 OpenCV 的可选像素检查）。
+- 自动测试：指定四个 C 验收文件 `74 passed`；`test_reference_text.py` `13 passed`；全量
+  `363 passed, 4 subtests passed`。
 - 功能说明和差异字段：`docs/C_参考文稿对齐.md`；本地端到端证据在
   `D:\一键口播\口播视频与体验文件等\C验收_2026-12-19\参考文稿端到端\`。
+  Word/PDF/扫描 PDF/图片参考文稿同音频端到端实测（`source_format=docx/pdf/pdf-ocr/image-ocr`）
+  在 `D:\一键口播\口播视频与体验文件等\C验收_2026-12-19\文档格式提取\`。
 

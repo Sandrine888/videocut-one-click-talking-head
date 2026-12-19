@@ -1,9 +1,13 @@
 """Reference-script loading and pronunciation-first alignment regression."""
 
 import codecs
+import io
+import zipfile
+from pathlib import Path
 
 import pytest
 
+from videocut import reference_text as reference_documents
 from videocut.reference_text import (
     MAX_REFERENCE_CHARS,
     apply_reference_text,
@@ -13,6 +17,8 @@ from videocut.reference_text import (
     read_reference_file,
 )
 from videocut.transcribe import CharTimestamp
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _chars(text):
@@ -135,3 +141,140 @@ def test_latin_spelling_uses_reference_without_timing_changes():
     assert report["counts"]["homophone_chars"] == 4
     assert all(left.start == right.start and left.end == right.end
                for left, right in zip(output, original))
+
+
+def _docx_bytes():
+    from docx import Document
+
+    document = Document()
+    document.add_heading("口播稿", level=1)
+    document.add_paragraph("欢迎使用拾言剪辑，这里是香蕉。")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "原文"
+    table.cell(0, 1).text = "苹果"
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def test_word_documents_extract_body_tables_and_textboxes():
+    loaded = load_reference_bytes(_docx_bytes(), "口播稿.docx")
+    assert loaded["format"] == "docx"
+    assert "欢迎使用拾言剪辑，这里是香蕉。" in loaded["text"]
+    assert "原文\t苹果" in loaded["text"]
+
+    boxed = load_reference_bytes(
+        (FIXTURES / "reference_textbox.docx").read_bytes(), "文本框.docx")
+    assert boxed["format"] == "docx"
+    assert "正文里的文稿。" in boxed["text"]
+    assert boxed["text"].count("文本框里的文稿。") == 1
+
+
+def test_pdf_text_layer_is_extracted_without_calling_ocr(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("text PDF must not invoke OCR")
+
+    monkeypatch.setattr(reference_documents, "_ocr_image", unexpected)
+    loaded = load_reference_bytes(
+        (FIXTURES / "reference_zh.pdf").read_bytes(), "参考.pdf")
+    assert loaded["format"] == "pdf"
+    assert "拾言" in loaded["text"] and "香蕉" in loaded["text"]
+
+
+def test_scanned_pdf_and_image_use_rapidocr():
+    pdf = load_reference_bytes(
+        (FIXTURES / "reference_scanned.pdf").read_bytes(), "扫描件.pdf")
+    assert pdf["format"] == "pdf-ocr"
+    assert "拾言" in pdf["text"] and "香蕉" in pdf["text"]
+
+    image = load_reference_bytes(
+        (FIXTURES / "reference_scan.png").read_bytes(), "扫描件.png")
+    assert image["format"] == "image-ocr"
+    assert "拾言" in image["text"] and "香蕉" in image["text"]
+
+
+def test_legacy_word_document_uses_word_converter(monkeypatch):
+    calls = {}
+
+    def fake_word(data, suffix):
+        calls["suffix"] = suffix
+        return "旧版 Word 口播稿"
+
+    monkeypatch.setattr(reference_documents, "_word_available", lambda: True)
+    monkeypatch.setattr(reference_documents, "_extract_with_word", fake_word)
+    loaded = load_reference_bytes(
+        reference_documents._OLE_MAGIC + b"placeholder", "旧稿.doc")
+    assert loaded["format"] == "word"
+    assert loaded["text"] == "旧版 Word 口播稿"
+    assert calls["suffix"] == ".doc"
+
+
+def test_pptx_xlsx_rtf_odt_and_html_extract_text():
+    from openpyxl import Workbook
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(5), Inches(2))
+    box.text_frame.text = "拾言幻灯片，这里是香蕉。"
+    slide.notes_slide.notes_text_frame.text = "演讲备注苹果。"
+    pptx_buffer = io.BytesIO()
+    presentation.save(pptx_buffer)
+    pptx = load_reference_bytes(pptx_buffer.getvalue(), "参考.pptx")
+    assert pptx["format"] == "pptx"
+    assert "拾言幻灯片" in pptx["text"] and "演讲备注苹果。" in pptx["text"]
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet["A1"] = "欢迎使用拾言剪辑"
+    worksheet["A2"] = "这里是香蕉"
+    xlsx_buffer = io.BytesIO()
+    workbook.save(xlsx_buffer)
+    xlsx = load_reference_bytes(xlsx_buffer.getvalue(), "参考.xlsx")
+    assert xlsx["format"] == "xlsx"
+    assert "欢迎使用拾言剪辑" in xlsx["text"] and "这里是香蕉" in xlsx["text"]
+
+    rtf = (r"{\rtf1\ansi\ansicpg936\deff0{\fonttbl{\f0\fnil Arial;}}"
+           r"\f0\fs24 Hello \u25342?\u35328?}")
+    loaded_rtf = load_reference_bytes(rtf.encode("ascii"), "参考.rtf")
+    assert loaded_rtf["format"] == "rtf"
+    assert "拾言" in loaded_rtf["text"]
+
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content '
+        'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'office:version="1.2"><office:body><office:text>'
+        "<text:p>欢迎使用拾言剪辑</text:p><text:p>这里是香蕉</text:p>"
+        "</office:text></office:body></office:document-content>"
+    )
+    odt_buffer = io.BytesIO()
+    with zipfile.ZipFile(odt_buffer, "w") as archive:
+        archive.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        archive.writestr("content.xml", content)
+        archive.writestr("META-INF/manifest.xml", "<manifest/>")
+    odt = load_reference_bytes(odt_buffer.getvalue(), "参考.odt")
+    assert odt["format"] == "odt"
+    assert "欢迎使用拾言剪辑" in odt["text"]
+
+    html = load_reference_bytes(
+        (
+            "<html><head><style>x{}</style></head><body>"
+            "<h1>拾言</h1><p>这里是香蕉。</p>"
+            "<script>bad()</script></body></html>"
+        ).encode("utf-8"), "参考.html")
+    assert html["format"] == "html"
+    assert "这里是香蕉。" in html["text"]
+    assert "bad()" not in html["text"]
+
+
+def test_binary_rejection_and_content_detection_ignore_extensions():
+    with pytest.raises(ValueError):
+        load_reference_bytes(b"\x00\x01\x02\xff\xfe" * 100, "bad.bin")
+    detected = load_reference_bytes(_docx_bytes(), "uploaded.unknown")
+    assert detected["format"] == "docx"
+    plain = load_reference_bytes("任意文本文稿".encode("utf-8"), "notes.unknown")
+    assert plain["format"] == "text"
+    assert plain["text"] == "任意文本文稿"

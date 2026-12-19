@@ -77,8 +77,8 @@ def cut(video: str, output: str, skip_ai: bool):
               help="横竖屏缩放/裁切策略（auto 优先保头肩，放不下回退黑边；blurpad 模糊背景保完整画面）。")
 @click.option("--hotword", default="", help="本地识别热词，空格分隔专名或易错词（如 '生芽 寒溪 惜花怜草'）。")
 @click.option("--reference-text-file", type=click.Path(exists=True, dir_okay=False),
-              default=None, help="可选参考文稿（txt/md/srt/vtt）。文稿只校正同音写法；"
-                                "文稿与声音不同的地方仍以人声识别为准。")
+              default=None, help="可选参考文稿（Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本）。"
+                                "文稿只校正同音写法；文稿与声音不同的地方仍以人声识别为准。")
 @click.option("--font", default="", help="字幕字体名称（如 Microsoft YaHei、KaiTi）或字体包 ID（pack:…）；留空使用预设内置思源黑体。")
 @click.option("--preset", default=None, help="字幕样式预设名（default/bold_short/clean_box/minimal）。")
 @click.option("--local-review", is_flag=True, help="在快剪模式生成本地口误/重复待审阅建议（免 API）。")

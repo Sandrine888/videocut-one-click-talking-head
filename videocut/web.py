@@ -235,11 +235,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         raise
                 elif path == "/api/reference":
                     if length <= 0 or length > MAX_REFERENCE_BYTES:
-                        raise ValueError("请选择 2 MB 以内的非空参考文稿。")
+                        raise ValueError("请选择 20 MB 以内的非空参考文稿。")
                     name = sanitize_reference_name(
                         unquote(self.headers.get("X-Filename", "参考文稿.txt")))
-                    if Path(name).suffix.lower() not in REFERENCE_SUFFIXES:
-                        raise ValueError("参考文稿仅支持 txt、md、srt 或 vtt。")
                     payload = self.rfile.read(length)
                     loaded = load_reference_bytes(payload, name)
                     reference_id = uuid.uuid4().hex
@@ -251,7 +249,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         meta = dict(
                             reference_id=reference_id, name=loaded["name"],
                             chars=loaded["chars"], digest=loaded["digest"],
-                            bytes=length,
+                            bytes=length, format=loaded.get("format", ""),
                         )
                         write_json(directory / "reference.json", meta)
                         self.json(meta, 201)

@@ -625,17 +625,40 @@ function updateControls() {
     .join("");
   updateReference();
 }
+const referenceFormatLabels = {
+  text: "文本",
+  docx: "Word",
+  docm: "Word",
+  doc: "Word",
+  pdf: "PDF",
+  "pdf-ocr": "PDF·OCR",
+  rtf: "RTF",
+  odt: "ODT",
+  pptx: "PPTX",
+  xlsx: "XLSX",
+  html: "HTML",
+  "image-ocr": "图片·OCR",
+  word: "Word",
+  libreoffice: "Office/LibreOffice",
+  antiword: "Word",
+};
 function updateReference() {
   const reference = state.reference;
   const pick = $("reference-pick");
   const clear = $("reference-clear");
   if (reference) {
+    const format = reference.format
+      ? referenceFormatLabels[reference.format] || reference.format.toUpperCase()
+      : "";
     $("reference-info").textContent =
-      "已选择：" + reference.name + " · " + Number(reference.chars || 0) + " 字；同音按文稿校正，其余以人声为准";
+      "已选择：" + reference.name + (format ? " · " + format : "") +
+      " · " + Number(reference.chars || 0) +
+      " 字；同音按文稿校正，其余以人声为准";
     pick.textContent = "更换 ›";
     clear.hidden = false;
   } else {
-    $("reference-info").textContent = "可选：同音按文稿校正，其余以人声为准";
+    $("reference-info").textContent =
+      "可选：支持 Word、PDF、图片和常见文档；同音按文稿校正，其余以人声为准";
     pick.textContent = "选择 ›";
     clear.hidden = true;
   }
@@ -699,13 +722,11 @@ async function importFiles(files) {
 async function uploadReference(file) {
   if (!file || state.busy) return;
   try {
-    if (!/\.(txt|md|srt|vtt)$/i.test(file.name))
-      throw Error("参考文稿仅支持 txt、md、srt 或 vtt。");
     if (!file.size) throw Error("参考文稿文件为空。");
-    const limit = Number(state.features.reference_text?.max_bytes || 2 * 1024 * 1024);
-    if (file.size > limit) throw Error("参考文稿文件不能超过 2 MB。");
+    const limit = Number(state.features.reference_text?.max_bytes || 20 * 1024 * 1024);
+    if (file.size > limit) throw Error("参考文稿文件不能超过 20 MB。");
     busy(true);
-    $("reference-info").textContent = "正在读取 " + file.name + "…";
+    $("reference-info").textContent = "正在提取 " + file.name + " 的文字…";
     const result = await api("/api/reference", {
       method: "POST",
       headers: {
