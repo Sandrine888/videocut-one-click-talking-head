@@ -279,12 +279,19 @@ def test_summary_cards_effective_meta_and_defaults(tmp_path):
     meta = result["meta"][0]
     assert meta["slide_ms"] == 600
     assert meta["duration_ms"] == 2500  # 进阶滑入卡默认停留 2.5s
-    # 短卡片：动画不得超过时长 1/3（下限 120ms），不被动画吞掉
-    short = summary_cards(asset, [dict(text="短卡", start=1.0, duration_ms=300)],
+    # 短卡片（<800ms）开滑入：拒绝输入，而不是生成比卡片更长的动画
+    for tiny in (100, 300):
+        with pytest.raises(ValueError, match="800"):
+            summary_cards(asset, [dict(text="极短卡", start=1.0, duration_ms=tiny)],
                           tmp_path / "s", anim_ms=600)
-    assert short["meta"][0]["slide_ms"] == 120
-    subs = pysubs2.load(str(short["ass"]), encoding="utf-8")
-    assert r"\move(" in [e for e in subs if e.style == "Summary"][0].text
+    # 恰好 800ms：滑入按 1/3 封顶为 266ms，加 200ms 淡出仍不吞卡
+    edge = summary_cards(asset, [dict(text="边界卡", start=1.0, duration_ms=800)],
+                         tmp_path / "e", anim_ms=900)
+    assert edge["meta"][0]["slide_ms"] == 266
+    subs = pysubs2.load(str(edge["ass"]), encoding="utf-8")
+    ev = [e for e in subs if e.style == "Summary"][0]
+    assert r"\move(" in ev.text and rf"\fad(266,200)" in ev.text
+    assert ev.end - ev.start == 800 and 266 + 200 < 800
 
 
 def test_tracking_multi_face_modes():
@@ -324,6 +331,35 @@ def test_tracking_multi_identity_lock():
     # 大幅往复振荡：判为不稳定，交回调用方回退 pad
     osc = [[(0.22, 0.1, 0.52, 0.3)], [(0.5, 0.1, 0.8, 0.3)]] * 4
     assert tracking(osc, 1080, 608)[1] == "unstable_track"
+
+
+def test_tracking_low_coverage_no_ghost_boxes():
+    """进阶复核 #1：持续丢检不得沿用旧框充数，真实检测覆盖率单独统计。"""
+    from videocut.framing import tracking
+    a = (0.10, 0.10, 0.40, 0.45)
+    b = (0.55, 0.10, 0.85, 0.45)
+    # 只首帧有两张脸、其后 17 个采样全空：必须 low_coverage 且零轨迹点
+    path, status = tracking([[a, b]] + [[]] * 17, 1080, 608, allow_multi=True)
+    assert status == "low_coverage" and path == []
+    # 主体中途离开：沿用窗口封顶，绝不把空样本补满成整段轨迹
+    path2, status2 = tracking([[a]] * 6 + [[]] * 12, 1080, 608)
+    assert status2 == "low_coverage" and len(path2) <= 6
+    # 短暂遮挡 2 个采样后重新出现：允许有限保持，仍判 tracked
+    frames = [[(0.2, 0.1, 0.5, 0.4)]] * 6 + [[], []] + [[(0.3, 0.1, 0.6, 0.4)]] * 10
+    path3, status3 = tracking(frames, 1080, 608)
+    assert status3 == "tracked" and len(path3) == 16
+
+
+def test_dynamic_plan_pads_when_subject_lost(monkeypatch):
+    """进阶复核 #1 端到端：丢脸回退安全画幅，不再报跟踪成功并继续裁切。"""
+    from videocut import framing
+    a, b = (0.10, 0.10, 0.40, 0.45), (0.55, 0.10, 0.85, 0.45)
+    monkeypatch.setattr(framing, "detect",
+                        lambda *args: ([[a, b]] + [[]] * 17, "detected"))
+    plan = framing.dynamic_plan("x.mp4", dict(mode="crop"), (1920, 1080),
+                                (720, 1280), "multi", ".")
+    assert plan["tracking"]["status"] == "low_coverage"
+    assert plan["mode"] == "pad"
 
 
 def test_track_direction_summary():

@@ -75,16 +75,19 @@ def _iou(a, b):
 def _subject_series(frames):
     """多人画面按身份连续性锁定主导主体（IoU 关联 + 换人滞回）。
 
-    每帧只保留一条被跟踪的脸：优先延续上一帧主体（IoU≥.3 视为同一人）；
-    主体被遮挡时沿用旧框占位；只有当另一张脸连续 2 个采样占主导且与当前
-    主体几乎无重叠（IoU<.15）时才换人。检测框大小的轻微交替不会来回切换。
+    每帧至多保留一条被跟踪的脸，且**只保留真实检测**：空帧输出空列表，绝不
+    沿用旧框充当检测（否则覆盖率检查会被幽灵框骗过，人物离场仍报跟踪成功）。
+    短暂漏检由 tracking 的覆盖率/间隔阈值兜底：超过容错即 low_coverage /
+    lost_subject，交回上层回退安全画幅。规则：优先延续上一帧主体
+    （IoU≥.3 视为同一人）；只有当另一张脸连续 2 个采样占主导且与当前主体
+    几乎无重叠（IoU<.15）时才换人。检测框大小的轻微交替不会来回切换。
     注意：这是「视觉主导者」而非「正在讲话的人」，与 C 说话人信息的对应
     须由上层显式指定，不能默认最大脸=说话人。
     """
     series, current, pending, pending_n = [], None, None, 0
     for boxes in frames:
         if not boxes:
-            series.append([current] if current else [])  # 遮挡/漏检：沿用旧主体
+            series.append([])  # 丢检：如实计空，不造幽灵框
             continue
         if current is None:
             current = _dominant(boxes)
@@ -104,7 +107,7 @@ def _subject_series(frames):
             current, pending, pending_n = cand, None, 0
             series.append([current])
         else:
-            series.append([current])  # 滞回期内维持旧主体，不跟跳
+            series.append([current])  # 滞回期内维持旧主体（本帧确有该主体）
     return series
 
 

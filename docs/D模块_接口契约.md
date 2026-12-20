@@ -1,4 +1,4 @@
-# D 模块 · 跨模块接口契约 v1.7.1
+# D 模块 · 跨模块接口契约 v1.7.2
 
 > 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
@@ -351,3 +351,26 @@ python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation p
 
 回归：`python -m pytest tests/ -q`（v1.7.1 共 402 passed，1 个既有的环境用例失败与
 D 无关）。真实人脸样例需本机装 opencv（`pip install opencv-python-headless`）。
+
+## 16. v1.7.2 边界返修（对应《D进阶版复核_v1.7.1_2026-12-20》）
+
+- **复核#1 持续丢脸回退（高优先级，已修复）**：`_subject_series` 不再给空帧沿用旧框
+  ——空采样如实计空，真实检测覆盖率与短暂遮挡保持分开统计。复核复现场景（18 采样
+  仅首帧检测到两张脸）实测：`tracking(..., allow_multi=True)` 现返回 `low_coverage`
+  + 0 轨迹点，`dynamic_plan` 随之回退 `mode=pad`，不再出现「tracked_multi + 全量轨迹
+  + 继续裁切」的误导性成功。新增回归单测：只首帧有人脸、连续长时间漏检、短暂遮挡
+  （2 采样）后重新出现仍 `tracked`，另加 `dynamic_plan` pad 回退端到端断言。
+- **复核#2 极短卡片动画越界（已修复）**：`summary_cards` 在 `anim_ms>0` 时拒绝
+  `duration_ms < CARD_MIN_MS(800)`，报错说明改法；滑入钳制一步到位
+  `min(max(120, min(600, anim_ms)), dur//3)`，消除旧写法用 120ms 下限覆盖 1/3 上限的
+  缺陷。100/300ms 卡片现直接拒绝而非返回 slide_ms=120；800ms 边界卡滑入 266ms，
+  滑入+淡出 < 卡片总时长，meta 与执行一致。静态卡（anim_ms=0）不受影响，保留基础版
+  原有自由度。补 100/300/800ms 边界单测。
+- **复核#3 网页→导出联调（B 侧缺口，本轮复核证据）**：截至 origin/main f371cea，
+  main 内仍无转场贯通相关实现（grep 无 `normalize_transitions`/transition 透传）；
+  核验报告所指 `TRANSITION_KINDS=("hard","xfade")` 白名单在整合沙盒 B 侧文件，
+  不在 D 分支——push/wipe、quote/quote_ms、anim_ms 的 API→持久化→草稿→导出仍待 B
+  适配层联调，字段名以本契约 §13/§15/§16 为准。D 底层能力与样例已就绪。
+- **能力命名边界（产品口径，本轮确认）**：`fit_mode=multi` 定位为**视觉主体跟拍**
+  （锁定画面视觉主导人物），不是说话人跟拍；页面选项文案「多人跟拍 · 锁定主导人物」。
+  与 C 说话人身份的对应关系需上层显式传入后方可宣传「自动跟随正在讲话的人」。
