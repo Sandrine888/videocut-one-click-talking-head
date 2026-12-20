@@ -48,7 +48,7 @@ def main():
     for name in ('Start.bat', '打开快剪.bat'):
         shutil.copy2(base / name, out / name)
     shutil.copy2(ROOT / 'docs/批量快剪使用说明.md', out / '使用说明.md')
-    shutil.copy2(ROOT / 'docs/E人工核验清单_2026-12-20.md', out / 'E人工核验清单.md')
+    shutil.copy2(ROOT / 'docs/人工核验清单_按责任人_2026-12-20.md', out / '人工核验清单_按责任人.md')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     hashes = {str(f.relative_to(out)).replace('\\', '/'): hashlib.sha256(f.read_bytes()).hexdigest()
               for f in (out / 'videocut').rglob('*') if f.is_file()}
