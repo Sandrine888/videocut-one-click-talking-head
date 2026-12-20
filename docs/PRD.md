@@ -1,7 +1,7 @@
 # PRD：D 模块 · 基础动效（render/effects.py）
 
 > 版本：v1.0 ｜ 定稿日期：2026-11-24
-> 修订：v1.2（2026-11-27）补跨模块接口契约；v1.3（2026-12-01）按《D分支PRD验收》修复四项阻塞（换行保真、自检有效性、跨行高亮、错误契约）；v1.4（2026-12-07）按《分工说明_新版.md》扩展 D 职责——新增横竖屏缩放/裁切（F7），需求本身不变。
+> 修订：v1.2（2026-11-27）补跨模块接口契约；v1.3（2026-12-01）按《D分支PRD验收》修复四项阻塞（换行保真、自检有效性、跨行高亮、错误契约）；v1.4（2026-12-07）按《分工说明_新版.md》扩展 D 职责——新增横竖屏缩放/裁切（F7），需求本身不变；v1.5（2026-12-15）按《下一阶段五人分工与开发建议》——动效尊重 A 多套预设（accent_terms 选词口径、chapter_badge_ms 角标时长封顶），新增高亮元数据 highlight_word 输出（F8），供前端叠加层「预览=成片」；v1.6（2026-12-18）按《01_基础版》分工——配乐混音修复与选曲目录（F9）、片段转场（F10）、字幕动效可完整关闭（F11）、章节/已讲重点卡片元数据（F12）；v1.7（2026-12-20）按《02_进阶版》与《B快剪验收问题清单》——随包字体与字体解析修复 A-1（F13）、中文数字高亮修复 D-1（F14）、金句上浮与总结卡滑入（F15）、方向推入/遮罩过渡与多人跟拍（F16）。v1.7.1（2026-12-20）按《D进阶版核验_2026-12-20》返修六项：滑入假动画/双淡入/换人抖动/贯通与方向/元数据口径/仓库内样例（详见接口契约 §15）。
 > 地位：本文件是 D 模块后续所有开发的唯一依据。与《一键口播成片_五人分工说明.docx》冲突时，以分工说明的硬约束为准，其余以本 PRD 为准。
 > 宿主项目：videocut（MIT，本地已克隆于 `videocut/`）｜ 负责人：D ｜ 互检人：B（B 看 D 的产出）
 
@@ -145,6 +145,7 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 
 ### F2 重点词高亮（每条最多 1 个）
 - **选词规则（v1 定死，机械可验证）**：按优先级取第一个命中者——① 术语表（glossary，v1 内置样例表，含专业词/公司名/英文缩写）；② 数字（含百分数、年份）；③ 都没有则**不高亮**。
+- **v1.5 多预设口径**：A 模板配置 `accent_terms` 时改按**列表顺序**取第一个命中的词（与 A 静态预览的 `_accent_span` 口径一致，不再数字兜底）；未配置时维持上述原规则。词表非法（非字符串列表/空项）抛 `InputError`。
 - 高亮 = 该词换 `colors.highlight` 颜色（可加 `\b1`），其余文字保持 A 的静态样式。
 - 硬约束：任何一条字幕的高亮词数 ≤ 1，由代码保证（不是靠自觉）。
 - 高亮不改变文本内容、不改变字数统计口径。
@@ -153,6 +154,7 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 - 在 chapters 每个切换点起，显示小角标（默认右上角，位于安全区内），内容为 `label`。
 - **有人说话时缩成小角标**：角标事件与任一字幕时间段重叠时，字号缩小（默认 60%）并降低不透明度；无人说话时段可正常大小。纯时间轴逻辑，不检测音频。
 - 角标不遮挡字幕区（底部 15% 安全区）、不超出左右 8% 边距。
+- **时长封顶（v1.5）**：角标从章节 `start` 起显示 `chapter_badge_ms` 毫秒（读 A 模板，默认 1200）后自动消失，不再占满整章/拖到片尾；每章恒 1 个角标（含末章与超短章节，不丢数量）。与 B 契约的 `chapter_duration_exceeded`/`chapter_count_changed` 检查兼容。
 - **不改原片时长**：角标只是叠加事件，不插入任何帧。
 - 全屏章节卡：只留 `render_fullscreen_card()` 空函数占位 + docstring 注明「v2 可选」，v1 不实现。
 
@@ -174,11 +176,80 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 ### F7 横竖屏缩放/裁切（v1.4 新增，分工说明：D 处理缩放、裁切，确保人物不被裁掉）
 - 目标：把一段片子安全地在横屏（1920×1080）与竖屏（1080×1920）之间互转，供 B 主流程按需调用。
 - 两条路线（`crop_plan` 纯几何可单测，`fit_video` 落地）：
-  - **crop（等比放大铺满 + 裁切）**：裁掉多余边，窗口偏移**必须完整容纳人物保守区**——`SUBJECT_BOX` 归一化中央 28% 宽 × 18%–45% 高（人像肩头范围，几何判断，不引入人脸检测）。保守区放不下（如超宽转竖）时不隐瞒，`subject_kept=False` 交调用方决定。
+  - **crop（等比放大铺满 + 裁切）**：裁掉多余边，窗口偏移**必须完整容纳人物保守区**——`SUBJECT_BOX` 归一化中央 38% 宽 × 14%–55% 高（main 联调后放宽为头肩保守区：头顶、头发、双耳与双肩；几何判断，不引入人脸检测）。保守区放不下（如超宽转竖）时不隐瞒，`subject_kept=False` 交调用方决定。
   - **pad（等比缩入 + 居中黑边）**：人物必然不被裁，用于保守区放不下的回退。
   - **auto**：能 crop 就 crop，放不下自动回退 pad。
 - 约束：单次 ffmpeg、`-c:a copy`、不改时长与帧率；裁切只在烧字幕**之前**做一次，动效链路（F1–F5）不变。
 - 入口：`render(..., fit="off|auto|crop|pad")`（默认 off，不影响既有成片主链）；CLI `--fit`；`RenderResult.fit` 记录所用方案。
+
+### F8 高亮元数据 highlight_word（v1.5 新增，分工：避免「预览没高亮、成片突然变色」）
+- `highlight_metadata(segments, template)` 纯函数：返回每条字幕**实际选中**的高亮词
+  （`{index, start, end, text, highlight_word: str|null}`，时间秒），与 `build_ass` 同一选词口径。
+- 三个逐字一致的出口：轻动效 ASS `[Script Info] D-Highlights`（内嵌单行 JSON）、
+  sidecar `d_highlights.json`（`render_ass(meta_path=...)`/`render()` 落盘，
+  外层带 `schema_version/owner/generated_by`，与 `d_contract.json` 同款头部）、
+  `RenderResult.highlight_meta`（路径）。
+- E 前端播放器叠加层按 `index` 对齐读取，即可与成片高亮逐条一致；B 转写任务目录时
+  可直接取 `d_raw.ass` 内嵌字段，无需 D 额外参数。
+
+### F9 配乐混音修复与选曲目录（v1.6 新增，06a/06b）
+- 06a 根因：旧 `score()` 峰值×1150 ≈ **-39 LUFS**，比人声（-16）低 23dB → 混音听不见。
+  现按曲目目标 RMS 归一合成，实测 bright -27.9 / calm -30.2 / restrained -33.9 LUFS。
+- 首批三首 `bright`轻快 / `calm`舒缓 / `restrained`克制：numpy 原创和弦合成，无第三方素材、
+  可自由分发（生成方式已在代码内声明）；循环无缝（首尾样本连续，无接缝爆音）。
+- `music_settings(bool|dict)` 统一开关/选曲/音量（volume 0–1.5，0=关闭）；`music_graph`
+  为导出与 `music_preview` 共用的唯一混音图——**预览和导出同一配置**；处理顺序固定
+  人声降噪/响度 → 伴奏电平/淡入淡出 → amix(normalize=0) → limiter。
+- `render_video(music=True|False|dict)` 把 settings dict 记入 `audio.music` →
+  processing.json，B 改字重烧可核对参数存活；`music_preview` 输出人声/伴奏/混音三段
+  可直接试听的 m4a + `music_report.json`（LUFS 实测与 audible 判定）供 E 验收。
+
+### F10 片段转场（v1.6 新增，05 协作）
+- `transition_plan(durations, mode, fade_ms)`：默认**硬切**；crossfade 钳制 120–250ms
+  （建议 200ms）；短片段自动缩短（≤40% 短侧），不足 60ms 该点回退硬切并记录
+  `fallbacks`；返回**实际重叠秒数** `overlaps/total_overlap`，B 时间映射只扣一次。
+- `apply_transitions(clips, out, ...)`：硬切 concat / 叠化 xfade+acrossfade；关闭时成片
+  与逐段硬拼时长一致（实测 1+2+3s：cut 6.0s，crossfade 5.6s）。
+
+### F11 字幕动效可完整关闭（v1.6 新增，15 协作）
+- `fade_in_ms=0` = 完全不写 `\fad`，不被 80ms 下限钳制重启；建议默认淡入 100ms。
+- `fade_out_ms`（建议 80ms）模板显式开启，默认 0——保持 B `d_contract` 的 `\fad(in,0)`
+  逐字校验绿；`short_cue_s` 开关启用后短字幕动画自动缩到 ≤30% 自身时长（默认关闭，
+  开启需 B 放宽 fade 契约）；`highlight_at` 词级时间存在时变色只发生一次，
+  时间不可靠自动回退整条静态高亮。
+
+### F12 章节卡片与已讲重点元数据（v1.6 新增，16）
+- `cards()` 新增 `cards_meta.json`（片头偏移 offset_ms + 每卡 start/end/label），与
+  ASS 同源，供 B 时间核对、E 编辑列表；片头卡保持 ~1.2s，高层底衬确保原字幕不露出。
+- `summary_cards()`：已讲重点单行**静态**卡，start 取 C 原话结束时间，
+  文本/位置/时长/开关四项 E 可编辑；`framing.card_placement()` 避开人脸与字幕带选位，
+  检测失败一律保守回退默认位（绝不猜位），位置不足抛错提示「改位或关闭」。
+
+### F13 随包字体与字体解析（v1.7 新增，A-1 修复）
+- `videocut/presets/fonts/` 随包 5 款免费商用字体（思源宋体/霞鹜文楷/MiSans/得意黑/
+  猫啃珠圆体，原件未修改）+ `manifest.json`（内部字族名↔界面名↔别名↔授权）+ `licenses/`。
+- `resolve_bundled_font()` 把「宋体/楷体/圆体/黑体/微软雅黑/得意黑…」映射为 libass
+  可命中的内部字族名；`load_style`、`effects` Default/Badge 样式接入；未知名称透传。
+- 实测烧录：六种字体字形各不相同，生僻字「饕餮麒麟龘靐齉」+数字无豆腐块。
+
+### F14 中文数字高亮兜底（v1.7 新增，D-1）
+- `pick_highlight_word` 在术语表、阿拉伯数字之后新增**中文数字+量词**规则
+  （「十二个」「三十天」触发；「一切/是否」不触发）；默认预设即生效，
+  `highlight_metadata` 与 ASS 同口径，C 未规范化时成片仍有高亮。
+
+### F15 金句上浮与总结卡滑入（v1.7 新增，进阶版）
+- `segments[i].quote=true` + `effects.quote_ms`（默认 0=关闭，建议 150ms，钳制 80–600）：
+  金句自约半个字高下方上浮并淡入一次；非金句条不受影响。
+- `summary_cards(..., anim_ms=300)`（默认 0=静态，兼容基础版）：侧边/顶部滑入一次，
+  `meta[].slide_ms` 回传 E；停留时长与位置仍可编辑。
+
+### F16 方向推入/遮罩过渡与多人跟拍（v1.7 新增，进阶版）
+- `TRANSITION_MODES` 增 `push`（slideleft）/`wipe`（wipeleft），默认 300ms、
+  钳制 250–400ms；重叠时长从总时长只扣一次（`total_overlap` 口径同 crossfade）。
+- `framing.tracking(allow_multi=True)` 多人画面按每帧最大脸跟踪（状态 `tracked_multi`）；
+  `dynamic_plan` 增 `mode="multi"`；`plan["tracking"]` 回报 `direction`
+  （stationary/left_to_right/right_to_left）与 `points_px` 轨迹，供 E 复用；
+  默认 auto/crop 行为不变。
 
 ---
 
@@ -237,6 +308,42 @@ A 的模板配置(template) ──┼──> 【D: render/effects.py】 ──> 
 ### AC9 缩放/裁切不裁人、不改时长（v1.4，F7）
 - 检查：`crop_plan` 单元测试断言 1920×1080↔1080×1920 双向 crop 的裁切窗口完整包含 `subject_box_px`；超宽比例 auto 回退 `pad`；`fit_video` 输出用 ffprobe 断言分辨率=目标画幅、时长差 <0.05s、音频仍 aac copy。
 - 人眼：转换版中人物头肩完整在画面内，无肢体被裁。
+
+### AC10 多预设契约 + 高亮元数据一致（v1.5，F2/F3/F8）
+- 检查（`tests/test_effects.py` v1.5 段）：4 套预设形态 × 横/竖屏经复刻 B `build_d_effects`
+  校验口径的回归全部通过（正文逐字一致、单 `\fad`、高亮 ≤1、角标数量=章节数且时长
+  ≤ `chapter_badge_ms`+5ms）；`accent_terms` 按列表顺序选词、非法词表抛 `InputError`；
+  ASS 内嵌 `D-Highlights` == `highlight_metadata()` == 画面实际高亮标签；
+  `render(fit="blurpad")` 端到端断言抽帧违规 0、时长漂移 <0.05s、`d_highlights.json` 落盘。
+- 另跑 B 真实适配器联调（`team_adapters.build_d_effects`，竖屏+横屏）：`d_contract.json`
+  `ok=true`，角标时长恒 ≤1200ms。
+
+### AC11 v1.6 基础版四项验收（F9–F12）
+- 混音（`tests/test_generate_media.py` music 段）：开/关/换曲/半音量成片响度可测差异，
+  volume=0 与关闭逐样本一致（LUFS 差 <0.5），时长不变；`music_report.json` audible=true；
+  三曲目实测 -26~-31 LUFS、循环首尾连续无爆音；`audio.music` settings dict 落 processing.json。
+- 转场（`tests/test_effects.py` 05 段）：默认硬切时长零扣减；crossfade 钳制 120–250ms、
+  短片段回退记入 fallbacks；端到端 3 片叠化时长 = 原总长 − total_overlap（重叠只扣一次）。
+- 字幕动效（15 段）：fade_in_ms=0 输出不含 `ad`（不被钳制重启）；fade_out 默认 0 保持
+  B 契约逐字 `ad(in,0)`；short_cue_s 开启时短字幕动画 ≤30% 自身时长、关闭时与 v1.5 一致；
+  highlight_at 命中拆两事件且变色仅一次，越界/非法回退单条静态高亮。
+- 卡片（16，`tests/test_studio.py`）：`cards_meta.json` offset/每卡时长 ≤1200ms；
+  总结卡静态、单行、layer 盖过字幕、enabled=false 不渲染；card_placement 无检测数据→
+  fallback、全挡→insufficient，均不猜位。
+
+### AC12 v1.7 进阶版四项验收（F13–F16）
+- 字体（F13，`tests/test_subtitle_style.py` BundledFontManifestTests）：manifest 字体文件
+  齐全、字族唯一；宋/楷/圆/黑/得意黑/MiSans 各别名解析到内部字族；未知名透传；
+  `样例_v1.7/fonts_compare.png` 六字体字形差异肉眼可辨、生僻字无豆腐块。
+- 中文数字（F14，`tests/test_effects.py` D-1 段）：「十二个社区/十二份调查材料」高亮
+  「十二个/十二份」；「一切/是否/第三阶段/一二三四」不高亮；数字优先于中文数字；
+  ASS 与 highlight_metadata 同词。
+- 金句/滑入（F15）：quote_ms=0 输出不含 `\\move`；开启后仅金句条含一次
+  `\\move(...)+\\fad(q,0)`；总结卡 anim_ms 默认 0 保持静态、开启后 meta 回传 slide_ms。
+- 转场/跟拍（F16）：push/wipe 默认 300ms、钳制 250–400；3+2+3s 端到端 7.400s；
+  多人帧默认拒绝、allow_multi 取最大脸 tracked_multi；direction/points_px 落
+  plan.tracking。回归：`python -m pytest -q tests/test_effects.py tests/test_studio.py
+  tests/test_subtitle_style.py tests/test_quality.py tests/test_generate_media.py`。
 
 ### 交付物清单（对齐分工说明）
 1. `render/effects.py` 动效渲染模块 + 默认模板样例配置；
