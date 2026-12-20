@@ -394,7 +394,7 @@ def cut_video(
             "-filter_complex", filter_script,
             "-map", "[outv]", "-map", "[outa]",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k",
             output_path,
         ])
     except Exception as exc:

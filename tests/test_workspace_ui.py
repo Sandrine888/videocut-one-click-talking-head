@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from threading import Event
 from urllib.request import build_opener, HTTPCookieProcessor
 from http.cookiejar import CookieJar
@@ -61,6 +62,8 @@ def test_workspace_resources_and_queue(tmp_path):
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused
+            with client.open(base + "/api/queue") as response:
+                assert json.load(response)["paused"] is paused
             with client.open(base + "/api/jobs") as response:
                 assert json.load(response)["paused"] is paused
         assert {"default", "gold", "mint", "white"} <= {p["id"] for p in json.load(client.open(base + "/api/presets?studio=1"))["presets"]}
@@ -69,3 +72,24 @@ def test_workspace_resources_and_queue(tmp_path):
         server.server_close()
         server.manager.close()
         thread.join(3)
+
+
+def test_studio_editor_exposes_draft_timeline_and_review_controls():
+    root = Path(__file__).resolve().parents[1] / "videocut" / "webui"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    script = (root / "studio.js").read_text(encoding="utf-8")
+    for element in ("edit-plan", "cut-start", "cut-end", "cut-add", "cuts", "edit-speed",
+                    "edit-transition", "silences", "candidates", "plans", "save-plan",
+                    "plan-restore", "listen-source", "edit-music-track", "edit-music-volume",
+                    "bgm-preview", "bgm-mix-preview", "selection", "music-preview",
+                    "compare", "compare-dialog", "compare-source", "compare-final",
+                    "range-speed", "speed-range-add", "speed-ranges", "local-terms"):
+        assert f'id="{element}"' in page, element
+    for token in ("persistServerDraft", "/edit-draft", "/plans", "/candidates",
+                  "allow_empty_subtitles", "playSourceRange",
+                  'localStorage.getItem("studio-"', "/music-preview?",
+                  "resetMusicButtons", "pauseOtherAudio(audio)",
+                  "compare-dialog", "/source_video", "renderSpeedRanges",
+                  "speed_ranges", "上次成片实际缩短", "与预计差",
+                  "term_suggestions", "renderTermItems", "setTermStatus"):
+        assert token in script, token

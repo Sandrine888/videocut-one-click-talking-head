@@ -191,13 +191,14 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
     # intro. 128k is sufficient for one channel; keep 192k for stereo tracks.
     audio_bitrate = "128k" if input_media.get("audio_channels") == 1 else "192k"
     audio_options = (["-c:a", "copy"] if input_media["audio_codec"] == "aac" else
-                     ["-c:a", "aac", "-b:a", audio_bitrate, "-t", str(input_media["duration"])])
+                     ["-c:a", "aac", "-aac_coder", "fast", "-b:a", audio_bitrate,
+                      "-t", str(input_media["duration"])])
     if audio["filters"]:
         # Dynamic loudnorm can pad its last block to 100 ms. Bound audio only,
         # leaving video frames and the existing duration check untouched.
         audio["filters"].append(f"atrim=end={input_media['duration']:.9f}")
         audio_options = ["-af", ",".join(audio["filters"]), "-ar", "48000",
-                         "-c:a", "aac", "-b:a", audio_bitrate]
+                         "-c:a", "aac", "-aac_coder", "fast", "-b:a", audio_bitrate]
     music_input = []
     audio_map = ["-map", "0:a:0"]
     if music is not None and music is not False:
@@ -217,7 +218,7 @@ def render_video(input_path, subtitle_asset, output_path, *, audio_mode=None, mu
             graph = music_graph(end, audio["filters"], settings, voice_label="0:a:0")
             music_input = ["-stream_loop", "-1", "-i", "score.wav", "-filter_complex", graph]
             audio_map = ["-map", "[mixed]"]
-            audio_options = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            audio_options = ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", "-ar", "48000"]
     video_args = ["-vf", filter_arg] if filter_arg else []
     result = run_process([
         tool("ffmpeg"), "-hide_banner", "-y", "-i", Path(input_path).resolve(),

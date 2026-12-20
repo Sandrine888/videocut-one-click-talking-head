@@ -2038,6 +2038,30 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 #sub em, #type-sample em, #looks em { font-weight: inherit; paint-order: stroke fill; }
 #looks .preset { display: inline-block; font-size: 11px; white-space: normal; }
 
+/* E: 时间轴选区与候选列表 */
+.track { position: relative; }
+.track .selection { position: absolute; top: 0; bottom: 0; background: rgba(217, 79, 53, .22); border-left: 2px solid #d94f35; border-right: 2px solid #d94f35; pointer-events: none; z-index: 3; }
+#edit-plan .cue-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+#edit-plan .cue-tools label { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
+#edit-plan input[type=number] { width: 72px; }
+#cuts, #speed-ranges, #silences, #candidates { display: grid; gap: 6px; margin: 6px 0; font-size: 12px; }
+#cuts .candidate-row, #speed-ranges .candidate-row, #silences .candidate-row, #candidates .candidate-row,
+#cuts .cut, #speed-ranges .speed-range, #silences .silence, #candidates .candidate { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: #fff; }
+#cuts .cut small, #speed-ranges small, #silences small, #candidates small { color: #666; flex-basis: 100%; }
+#candidates .candidate.accepted, #candidates .candidate-row[data-decision="accepted"] { border-color: #2f7d4f; background: #f1faf3; }
+#candidates .candidate.rejected, #candidates .candidate-row[data-decision="rejected"] { border-color: #b33; background: #fdf2f2; }
+#candidates .candidate button[aria-pressed=true] { background: #222; color: #fff; }
+#edit-plan h4 { margin: 10px 0 4px; font-size: 13px; }
+
+/* E 进阶版：原片与成片对照（窄屏上下排列，便于手机切换查看） */
+#compare-dialog { width: min(96vw, 1100px); }
+#compare-dialog .compare-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+#compare-dialog figure { margin: 0; min-width: 0; }
+#compare-dialog figcaption { font-size: 12px; margin-bottom: 6px; color: #666; }
+#compare-dialog video { width: 100%; max-height: 60vh; background: #000; border-radius: 8px; }
+@media (max-width: 700px) {
+  #compare-dialog .compare-pair { grid-template-columns: 1fr; }
+}
 .grammar-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
 .grammar-info{min-width:0;line-height:1.55}
 .grammar-info small{display:block;color:var(--muted)}

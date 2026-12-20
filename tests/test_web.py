@@ -526,6 +526,56 @@ def test_music_tracks_expose_an_audition_address(service):
     assert unknown.value.code == 400
 
 
+def test_music_mix_preview_endpoint(service, monkeypatch):
+    server, url, client = service
+    import videocut.studio as studio
+
+    calls = []
+
+    def fake_preview(video, work, settings, *, start, seconds, audio_mode):
+        calls.append((settings, start, seconds, audio_mode))
+        Path(work).mkdir(parents=True, exist_ok=True)
+        mix = Path(work) / "mix.m4a"
+        voice = Path(work) / "voice.m4a"
+        mix.write_bytes(b"mix")
+        voice.write_bytes(b"voice")
+        return {"mix": str(mix), "voice": str(voice)}
+
+    monkeypatch.setattr(studio, "music_preview", fake_preview)
+
+    def runner(options, **kwargs):
+        directory = Path(options.output_dir) / kwargs["task_id"]
+        directory.mkdir(parents=True)
+        video = directory / "final.mp4"
+        video.write_bytes(b"final")
+        return {"video": str(video), "task_dir": str(directory)}
+
+    server.manager.runner = runner
+    imported = json.loads(client.open(Request(url + "/api/import", data=b"video",
+                                             headers={"X-Filename": "source.mp4"})).read())
+    job = json.loads(post(client, url, "/api/jobs", {"import_id": imported["import_id"]}).read())
+    for _ in range(100):
+        status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
+        if status["status"] == "completed":
+            break
+        time.sleep(0.01)
+    base = url + f"/api/jobs/{job['task_id']}/music-preview"
+    with client.open(base + "?track=calm&volume=0.4&voice=normalize&start=0.5&seconds=5") as response:
+        assert response.read() == b"mix"
+    assert calls[0][0] == {"enabled": True, "track": "calm", "volume": 0.4}
+    assert calls[0][1:] == (0.5, 5.0, "normalize")
+    with client.open(base + "?track=calm&volume=0&voice=original") as response:
+        assert response.read() == b"voice"
+    assert calls[1][0]["enabled"] is False
+    with pytest.raises(HTTPError) as bad:
+        client.open(base + "?track=calm&volume=2")
+    assert bad.value.code == 400
+    for query in ("volume=nan", "start=inf", "start=-1", "start=999999", "seconds=31"):
+        with pytest.raises(HTTPError) as bad:
+            client.open(base + "?track=calm&" + query)
+        assert bad.value.code == 400, query
+
+
 def test_candidates_endpoint_reports_impact_and_preview(service):
     server, url, client = service
 

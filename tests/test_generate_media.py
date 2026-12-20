@@ -118,6 +118,7 @@ def test_pipeline_rejects_fit_without_target_orientation(real_video, tmp_path):
         ))
 
 
+
 @pytest.fixture
 def gapped_video(tmp_path):
     """One second of tone, two seconds of digital silence, one second of tone."""
