@@ -358,6 +358,10 @@ def cards(asset, raw, duration, folder, shift_ms=0, shift_existing=True):
     return output
 
 
+# 进阶滑入卡最短停留：滑入（≤600ms）+ 淡出（200ms）必须留得住，动画不能吞卡。
+CARD_MIN_MS = 800
+
+
 def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_ms=0):
     r"""16「已讲重点」：C 原话结束后的单行总结卡（位置可换；进阶版 anim_ms>0 时滑入一次）。
 
@@ -365,7 +369,8 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_
     "duration_ms": 默认静态 1600 / 滑入 2500（进阶版建议 2000–4000，停留 2–4 秒）,
     "position": top/left/right/auto, "enabled": 默认 True}。
     anim_ms=0（默认）保持基础版静态卡（只写 \pos）；>0 时卡片自侧边滑入并淡入一次
-    （只写 \move，不与之冲突），滑入钳制 120–600ms 且 ≤ 卡片时长 1/3。
+    （只写 \move，不与之冲突），滑入钳制 120–600ms 且 ≤ 卡片时长 1/3；滑入卡
+    duration_ms 不得低于 CARD_MIN_MS（800ms），过短直接拒绝而不是生成吞卡动画。
     meta 里的 slide_ms/duration_ms 一律是执行后的有效值，可直接对账画面。
     传入 video/info 且有脸检数据时用 framing.card_placement
     自动避开人脸与字幕区；检测失败一律回退用户指定（或顶部）位置，绝不猜位。
@@ -405,6 +410,10 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_
         dur = int(item.get("duration_ms", 2500 if anim_ms else 1600))
         if start < 0 or dur <= 0:
             raise ValueError(f"第 {n} 条总结卡时间无效。")
+        if anim_ms and dur < CARD_MIN_MS:
+            raise ValueError(
+                f"第 {n} 条总结卡停留时长至少 {CARD_MIN_MS}ms（收到 {dur}ms），"
+                "否则滑入加淡出会吞掉整张卡；请延长 duration_ms 或关闭动画。")
         position = item.get("position", "auto")
         if position == "bottom":
             position = "top"  # 底部是字幕区，总结卡不允许
@@ -424,9 +433,9 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_
             raise ValueError(f"第 {n} 条总结卡 position 只能是 top/left/right/auto。")
         slide = ""
         if anim_ms:
-            # 滑入时长钳制 120–600ms，且不超过卡片时长的 1/3（短卡不被动画吞掉）。
-            ms = max(120, min(600, int(anim_ms)))
-            ms = max(120, min(ms, dur // 3))
+            # 滑入先钳制到 120–600ms，再按卡片时长 1/3 封顶；短卡宁短勿超，
+            # 不再用 120ms 下限覆盖 1/3 上限（旧写法会让动画比卡片更长）。
+            ms = min(max(120, min(600, int(anim_ms))), dur // 3)
             edge = w if align == 9 else 0  # 右锚点从右侧滑入，其余从左侧
             # libass 中 \pos 与 \move 冲突时 \pos 生效：动态卡只发 \move，
             # 落点由 \move 终点 + \an 决定，绝不与 \pos 混写。
