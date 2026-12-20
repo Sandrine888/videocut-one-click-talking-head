@@ -10,6 +10,7 @@ parser.add_argument("source", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--name", default="拾言剪辑（轻量版）")
 parser.add_argument("--app-id", default="ShiyanCutLite")
+parser.add_argument("--version", default="2026.12.20", help="Version displayed in Windows installed apps")
 parser.add_argument("--sevenz", type=Path, default=None,
                     help="Path to 7z.exe; when set, pre-compresses payload into 7z to avoid NSIS 2GB limit.")
 args = parser.parse_args()
@@ -38,13 +39,13 @@ with tempfile.TemporaryDirectory() as tmp:
             str(compiler), "/V2", "/INPUTCHARSET", "UTF8",
             f"/DPAYLOAD={payload}", f"/DSEVENZ_EXE={sevenz_exe}", f"/DSEVENZ_DLL={sevenz_dll}",
             f"/DOUTPUT={output}", f"/DFILELIST={uninstall}",
-            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}",
+            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}", f"/DAPPVERSION={args.version}",
             str(Path(__file__).with_name("studio_full.nsi")),
         ], check=True)
     else:
         subprocess.run([
             str(compiler), "/V2", "/INPUTCHARSET", "UTF8",
             f"/DSOURCE={source}", f"/DOUTPUT={output}", f"/DFILELIST={uninstall}",
-            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}",
+            f"/DAPPNAME={args.name}", f"/DAPPID={args.app_id}", f"/DAPPVERSION={args.version}",
             str(Path(__file__).with_name("studio.nsi")),
         ], check=True)
