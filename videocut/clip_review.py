@@ -113,3 +113,43 @@ def remap_edited_cues(cues, plans, evidence):
         if rows[i].start < rows[i - 1].end:
             rows[i - 1] = replace(rows[i - 1], end=rows[i].start)
     return [r for r in rows if r.end > r.start], origins
+
+
+def project_plan_subtitles(options, root, plans, original_transcript):
+    """Recover edited captions on the original axis, then apply the new plan.
+
+    Every rebuild starts from the same input. Selecting an already accepted cut
+    twice therefore never cuts the shortened output a second time.
+    """
+    from dataclasses import asdict
+    from .editor import SegmentPlan
+    from .pipeline import canonical_segments
+    evidence = TranscriptResult.load(str(original_transcript))
+    cues = list(options.edited_subtitles or [])
+    task = options.reburn_task
+    seen = set()
+    while task:
+        if task in seen:
+            raise ValueError("剪辑版本关联存在循环。")
+        seen.add(task)
+        directory = root / task
+        result = json.loads((directory / "result.json").read_text(encoding="utf8"))
+        mapped = TranscriptResult.load(result["mapped_transcript"])
+        delta = result["output_media"]["duration"] - mapped.duration
+        shift = 1.2 if abs(delta - 1.2) < .12 else 0
+        cues = [dict(c, start=max(0, c["start"] - shift), end=c["end"] - shift)
+                for c in cues if c["end"] > shift]
+        old = result.get("plan", {}).get("segments") or []
+        if old:
+            inverse = [SegmentPlan(p["out_start"], p["out_end"], speed=1 / p["speed"],
+                                   out_start=p["start"], out_end=p["end"]) for p in old]
+            rows, _ = remap_edited_cues(cues, inverse, mapped)
+            cues = [asdict(r) for r in rows]
+        config = json.loads((directory / "effective_config.json").read_text(encoding="utf8"))["options"]
+        # A rebuilt plan already uses original input times; ordinary reburns
+        # may be chained current-video edits, so walk those parents as well.
+        task = config.get("reburn_task") if not config.get("rebuild_plan") else None
+    if plans:
+        rows, _ = remap_edited_cues(cues, plans, evidence)
+        return rows
+    return canonical_segments(cues, evidence.duration, allow_empty=True)

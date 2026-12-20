@@ -27,8 +27,11 @@ const checked = (id, yes) => $(id).setAttribute("aria-checked", !!yes);
 const on = (id) => $(id).getAttribute("aria-checked") === "true";
 const pickValue = (id) =>
   document.querySelector("#" + id + " [aria-pressed=true]")?.value;
-const select = (id, value) =>
-  all("#" + id + " button").forEach((b) => pressed(b, b.value === value));
+const select = (id, value) => {
+  const element = $(id);
+  if (element?.tagName === "SELECT") element.value = String(value);
+  else all("#" + id + " button").forEach((b) => pressed(b, b.value === value));
+};
 const player = $("player");
 const state = {
   features: {},
@@ -1301,17 +1304,24 @@ async function openJob(id) {
       $("log").href = "/files/" + id + "/log";
       $("fallback").hidden =
         job.status !== "failed" || job.options.mode !== "advanced";
-      $("fallback").onclick = () => submit([reuse(job)]);
+      $("fallback").onclick = () => {
+        const preserved = {};
+        for (const key of ["manual_cuts", "speed", "speed_ranges", "transitions", "silence_ids", "candidates", "decisions", "reburn_task", "rebuild_plan", "edited_subtitles", "allow_empty_subtitles"])
+          if (job.options[key] != null) preserved[key] = job.options[key];
+        submit([{...reuse(job), ...preserved, mode: "quick", auto_apply: false,
+          base_task: job.options.base_task || job.options.reburn_task || job.task_id}]);
+      };
       openModal("detail");
       return;
     }
     const base = "/files/" + id;
-    const [cues, checks, draftInfo, candidates, plans] = await Promise.all([
+    const [cues, checks, draftInfo, candidates, plans, cardReviews] = await Promise.all([
       api(base + "/subtitles").catch(() => []),
       api(base + "/checks").catch(() => null),
       api("/api/jobs/" + id + "/edit-draft").catch(() => ({ draft: null })),
       api("/api/jobs/" + id + "/candidates").catch(() => ({ candidates: [], impact: [] })),
       api("/api/jobs/" + id + "/plans").catch(() => ({ plans: [] })),
+      job.result.card_review ? api(base + "/card_review").catch(() => []) : Promise.resolve([]),
     ]);
     if (n !== editorIndex) return;
     state.returnTo = state.page;
@@ -1330,6 +1340,7 @@ async function openJob(id) {
       draftVersion: draftInfo?.draft?.version ?? null,
       serverDraft: draftInfo?.draft || null,
       candidates: candidates?.candidates || [],
+      cardReviews: cardReviews || [],
       candidateImpact: candidates?.impact || [],
       plans: plans?.plans || [],
       decisions: {},
@@ -1561,7 +1572,11 @@ function setupEditor(report) {
   let draft = ed.serverDraft;
   let fromServer = Boolean(draft);
   try {
-    if (!draft) draft = JSON.parse(localStorage.getItem("studio-" + job.task_id));
+    const localDraft = JSON.parse(localStorage.getItem("studio-" + job.task_id));
+    if (!draft || (localDraft?.saved_at || 0) > (draft.saved_at || 0)) {
+      draft = localDraft || draft;
+      fromServer = !localDraft;
+    }
   } catch {}
   if (draft) {
     restoreDraft(ed, draft);
@@ -1581,6 +1596,7 @@ function setupEditor(report) {
   loadClipReview(ed);
 }
 function restoreDraft(ed, draft) {
+  if (Array.isArray(draft.candidates)) ed.candidates = structuredClone(draft.candidates);
   if (draft.cues?.length && draft.cues.length === draft.text?.length) {
     ed.cues = structuredClone(draft.cues);
     ed.retimed = true;
@@ -2023,6 +2039,10 @@ function draftPayload(ed) {
     ...(regenerated ? { result_task: ed.job.task_id } : {}),
     text: ed.boxes.map((b) => b.value),
     cues: ed.cues,
+    candidates: structuredClone(ed.candidates || []),
+    clipCuts: ed.clipCuts || [],
+    clipSelected: [...(ed.clipSelected || [])],
+    clipSuggestions: ed.clipSuggestions || [],
     options: editorOptions(),
     decisions: Object.entries(ed.decisions || {})
       .filter(([, d]) => d && d !== "pending")
@@ -2036,6 +2056,7 @@ async function persistServerDraft(ed) {
     return ed.saveInFlight;
   }
   const run = async () => {
+    const revision = ed.editRevision || 0;
     ed.saveState = "saving";
     $("saved").textContent = "正在保存草稿…";
     try {
@@ -2044,7 +2065,8 @@ async function persistServerDraft(ed) {
       ed.serverDraft = saved;
       ed.draftVersion = saved.version;
       ed.saveState = saved.result_task ? "result" : "saved";
-      ed.unsaved = false;
+      ed.unsaved = (ed.editRevision || 0) !== revision;
+      if (ed.unsaved) ed.saveAgain = true;
       $("saved").textContent =
         (saved.result_task ? "已保存 · 成片版本 " : "已保存草稿 · 尚未重新生成，版本 ") +
         saved.version;
@@ -2065,6 +2087,7 @@ async function persistServerDraft(ed) {
         ed.saveAgain = false;
         await run();
       } while (ed.saveAgain && ed === state.editor);
+      return !["failed", "conflict"].includes(ed.saveState);
     } finally {
       ed.saveInFlight = null;
     }
@@ -2082,6 +2105,7 @@ function saveDraft(quiet = true) {
     localStorage.setItem(
       "studio-" + ed.job.task_id,
       JSON.stringify({
+        saved_at: Date.now() / 1000,
         ...editorOptions(),
         fillerHidden: Array.isArray(ed.fillers) ? [...ed.fillerHidden] : undefined,
         text: ed.boxes.map((b) => b.value),
@@ -2398,6 +2422,8 @@ function renderCandidates(ed) {
       (row.confidence != null ? " · 置信度 " + row.confidence : "") +
       (impact ? " · 删除后缩短 " + (impact.saving || 0).toFixed(2) + " 秒" +
         (impact.mapped_start != null ? " · 剪后位置 " + impact.mapped_start.toFixed(2) + "–" + impact.mapped_end.toFixed(2) + " 秒" : " · 原话位于已剪区") : "");
+    const cardReview = (ed.cardReviews || []).find(c => c.id === row.id);
+    if (cardReview?.review_reason) info.textContent += " · 卡片待复核：" + cardReview.review_reason;
     const controls = document.createElement("div");
     const selectEl = document.createElement("select");
     for (const [value, text] of [["pending", "未决"], ["accepted", "接受"], ["rejected", "拒绝"]]) {
@@ -2431,7 +2457,14 @@ function renderCandidates(ed) {
       startInput.oninput = () => { row.start = +startInput.value; changed(); };
       const endInput = document.createElement("input");
       endInput.type = "number"; endInput.step = "0.01"; endInput.value = row.end;
-      endInput.oninput = () => { row.end = +endInput.value; changed(); };
+      if (row.type === "highlight") row.evidence_end ??= row.end;
+      endInput.oninput = () => {
+        if (row.type === "highlight" && +endInput.value < row.evidence_end) {
+          endInput.value = row.end;
+          return notice("重点卡片不能早于原话说完的时间。");
+        }
+        row.end = +endInput.value; changed();
+      };
       controls.append(textInput, startInput, endInput);
     }
     card.append(title, quote, info, controls);
@@ -2554,29 +2587,15 @@ const syncTransition = () => {
 $("edit-transition").onchange = $("transition-ms").onchange = syncTransition;
 $("plan-apply").onclick = async () => {
   const ed = state.editor;
-  if (!ed) return;
-  await persistServerDraft(ed);
-  const textChanged = ed.boxes.some((b, i) => b.value !== (ed.originalCues[i]?.text ?? ""));
-  const options = editorOptions();
-  if (textChanged) {
-    notice("文字有改动：将按当前文字重新烧录；剪段/候选改动请先保持文字不动再生成。");
-    submit([{
-      ...reuse(ed.job),
-      ...options,
-      mode: "quick",
-      reburn_task: ed.job.task_id,
-      edited_subtitles: ed.boxes.map((box, i) => ({ ...ed.cues[i], text: box.value })),
-      allow_empty_subtitles: true,
-    }]);
-    return;
-  }
+  if (!ed || state.busy) return;
+  if (!saveDraft() || await persistServerDraft(ed) === false) return;
   submit([{
-    ...reuse(ed.job),
-    ...options,
-    mode: "quick",
-    base_task: ed.job.task_id,
-    candidates: ed.candidates || [],
-    decisions: candidateDecisions(ed),
+    ...reuse(ed.job), ...editorOptions(), mode: "quick", local_review: false,
+    auto_apply: false, base_task: ed.job.task_id,
+    reburn_task: ed.job.task_id, rebuild_plan: true,
+    edited_subtitles: ed.boxes.map((box, i) => ({...ed.cues[i], text: box.value})),
+    candidates: ed.candidates || [], decisions: candidateDecisions(ed),
+    allow_empty_subtitles: true,
   }]);
 };
 $("save-plan").onclick = async () => {
@@ -2584,9 +2603,10 @@ $("save-plan").onclick = async () => {
   if (!ed) return;
   try {
     const plan = await post("/api/jobs/" + ed.job.task_id + "/plans", {
-      label: "方案 " + ((ed.plans || []).length + 1),
+      label: $("plan-label").value.trim() || "方案 " + ((ed.plans || []).length + 1),
       decisions: candidateDecisions(ed),
       options: editorOptions(),
+      snapshot: draftPayload(ed),
     });
     ed.plans = [...(ed.plans || []), plan];
     renderPlans(ed);
@@ -2599,7 +2619,7 @@ $("plan-restore").onclick = async () => {
   if (!ed || !version) return;
   if (ed.dirty && !confirm("恢复所选版本会覆盖当前编辑内容，继续吗？")) return;
   try {
-    const data = await post("/api/jobs/" + ed.job.task_id + "/plans/" + version + "/restore", {});
+    const data = await post("/api/jobs/" + ed.job.task_id + "/plans/" + version + "/restore", {base_version: ed.draftVersion ?? 0});
     if (ed !== state.editor) return;
     ed.decisions = Object.fromEntries((data.plan?.decisions || []).map((d) => [d.id, d.decision]));
     ed.draftVersion = data.draft?.version ?? ed.draftVersion;
@@ -2608,7 +2628,7 @@ $("plan-restore").onclick = async () => {
     $("saved").textContent = "已恢复版本方案 " + version + " · 草稿版本 " + (ed.draftVersion ?? "?");
     renderPlans(ed);
     renderCandidates(ed);
-    notice("已恢复版本方案 " + version + "，文字保持当前草稿。");
+    notice("已恢复版本方案 " + version + " 的文字、候选与剪辑设置。");
   } catch (e) { errorText(e); }
 };
 (() => {
@@ -2713,6 +2733,7 @@ player.addEventListener("play", () => {
   pauseOtherAudio(player);
 });
 function changed(visual, seekTime) {
+  if (state.editor) state.editor.editRevision = (state.editor.editRevision || 0) + 1;
   const ed = state.editor;
   ed.unsaved = ed.dirty = true;
   $("saved").textContent = "修改待生成";
@@ -2868,8 +2889,13 @@ function paint() {
   const margin = Math.ceil(ed.width * (profile.side_margin_ratio ?? template.side_margin_ratio));
   const usable = ed.width - 2 * (margin + pad + Math.ceil(outline));
   let scale = template.scale_x;
-  if (!han.includes(font) || style.subtitle_scale > 100)
-    scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
+  scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
+  const englishLines = sub.textContent.split("\n");
+  if (englishLines.every(line => /[A-Za-z]/.test(line) && !/[\u3400-\u9fff]/.test(line))) {
+    const units = Math.max(...englishLines.map(line => Array.from(line).reduce((sum, char) =>
+      sum + (/\s/.test(char) ? .43 : "MWmw@%".includes(char) ? 1.02 : char.codePointAt(0) < 128 ? .74 : 1.1), 0)));
+    scale = Math.min(scale, Math.floor(100 * usable / Math.max(1, px * units)));
+  }
   drawType(sub, template, font, px, 100 / ed.width, scale);
   const bottom = Math.ceil(ed.height * style.subtitle_bottom / 100) +
     (template.box_opacity ? 0 : pad) + Math.ceil(outline + (template.box_opacity ? 0 : px * .1));
@@ -3094,10 +3120,20 @@ $("reburn").onclick = async () => {
     text: box.value.replace(/\r\n?/g, "\n"),
   }));
   const cuts = mergedClipCuts(ed);
+  if (ed.job.options.rebuild_plan) {
+    const plan = ed.job.result.plan?.segments || [];
+    const sourceAt = time => {
+      const part = plan.find(p => time >= p.out_start - .001 && time <= p.out_end + .001);
+      return part ? part.start + (time - part.out_start) * part.speed : time;
+    };
+    ed.manualCuts = [...(ed.manualCuts || []), ...cuts.map(c => ({start: sourceAt(c.start), end: sourceAt(c.end)}))];
+    $("clip-editor").close(); $("export").close();
+    return $("plan-apply").click();
+  }
   if (cuts.length && ed.duration - cuts.reduce((sum, c) => sum + c.end - c.start, 0) < .2)
     return notice("请至少保留 0.2 秒视频。");
   if (!saveDraft()) return;
-  await persistServerDraft(ed);
+  if (await persistServerDraft(ed) === false) return;
   $("clip-editor").close();
   $("export").close();
   submit([
@@ -3443,3 +3479,19 @@ boot().then(() => {
 window.addEventListener("hashchange", () => {
   if (location.hash === "#refine" && state.page !== "editor") enterRefinement();
 });
+$("plan-open").onclick = () => {
+  $("edit-plan").open = true;
+  $("edit-plan").scrollIntoView({block: "nearest", behavior: "smooth"});
+};
+$("candidate-refresh").onclick = async () => {
+  const ed = state.editor;
+  try {
+    const data = await api("/api/jobs/" + ed.job.task_id + "/candidates");
+    if (state.editor !== ed) return;
+    const old = new Map((ed.candidates || []).map(c => [c.id, c]));
+    ed.candidates = data.candidates.map(c => old.get(c.id) || c);
+    ed.candidateImpact = data.impact || [];
+    renderCandidates(ed);
+    notice(ed.candidates.length ? "已读取 " + ed.candidates.length + " 条候选，默认不应用。" : "未发现有完整原话依据的候选，可继续手动剪辑。");
+  } catch (error) { errorText(error); }
+};

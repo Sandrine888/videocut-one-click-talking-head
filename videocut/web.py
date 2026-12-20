@@ -211,8 +211,18 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     job = manager.snapshot(match[1])
                     if match[2] == "candidates":
                         result = job.get("result") or {}
-                        self.json(dict(candidates=result.get("candidates") or [],
-                                       impact=result.get("candidate_impact") or [],
+                        items = result.get("candidates") or []
+                        impacts = result.get("candidate_impact") or []
+                        content_path = Path(result.get("content_candidates") or "")
+                        if not items and content_path.is_file() and content_path.resolve().is_relative_to(root):
+                            from .candidates import from_content_report, impact
+                            from .editor import SegmentPlan
+                            plans = [SegmentPlan(**p) for p in result.get("plan", {}).get("segments", [])]
+                            duration = (result.get("input_media") or {}).get("duration", 0)
+                            items = from_content_report(json.loads(content_path.read_text(encoding="utf8")), plans, duration)
+                            impacts = impact(items, plans or None, duration)
+                        self.json(dict(candidates=items,
+                                       impact=impacts,
                                        expected_duration=result.get("expected_duration"),
                                        source_preview=result.get("source_preview")))
                     elif match[2] == "plans":
@@ -364,6 +374,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     from .clip_review import suggestions
                     self.json(suggestions(job["result"], refresh=payload.get("refresh") is True))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/edit-draft", path):
+                    manager.snapshot(match[1])
                     if length > 1048576:
                         raise ValueError("草稿过大。")
                     payload = json.loads(self.rfile.read(length))
@@ -375,6 +386,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.json(manager.drafts.save(match[1], payload, base_version=base_version,
                                                  result_task=result_task))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/plans", path):
+                    manager.snapshot(match[1])
                     if length > 262144:
                         raise ValueError("方案过大。")
                     payload = json.loads(self.rfile.read(length))
@@ -383,15 +395,18 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     self.json(manager.drafts.save_plan(
                         match[1], label=payload.get("label", ""),
                         decisions=payload.get("decisions") or [],
-                        options=payload.get("options") or {}))
+                        options=payload.get("options") or {}, snapshot=payload.get("snapshot")))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/plans/(\d+)/restore", path):
-                    self.rfile.read(length)
+                    manager.snapshot(match[1])
+                    payload = json.loads(self.rfile.read(length) or b"{}")
                     plan = manager.drafts.read_plan(match[1], int(match[2]))
                     draft = manager.drafts.read(match[1]) or {}
-                    restored = manager.drafts.save(match[1], dict(
+                    restored_payload = dict(
                         options=plan.get("options") or draft.get("options") or {},
                         text=draft.get("text") or [], cues=draft.get("cues"),
-                        decisions=plan["decisions"], base_task=draft.get("base_task")))
+                        decisions=plan["decisions"], base_task=draft.get("base_task"))
+                    restored_payload.update(plan.get("snapshot") or {})
+                    restored = manager.drafts.save(match[1], restored_payload, base_version=payload.get("base_version", draft.get("version", 0)))
                     self.json({"plan": plan, "draft": restored})
                 elif path == "/api/shutdown":
                     if length > 65536:
@@ -456,6 +471,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     if audio_mode not in (None, 'normalize', 'denoise', 'original'):
                         raise ValueError('无效的音频处理模式。')
                     reburn_task = data.get('reburn_task')
+                    rebuild_plan = data.get('rebuild_plan', False)
+                    if type(rebuild_plan) is not bool or (rebuild_plan and not reburn_task):
+                        raise ValueError('重建方案必须指定原任务。')
                     edited_subtitles = data.get('edited_subtitles')
                     if mode not in ('quick', 'advanced') or type(auto) is not bool or type(local_review) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
                         raise ValueError('无效的剪辑选项。')
@@ -497,7 +515,8 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                         prior = manager.snapshot(reburn_task)
                         if prior["status"] != "completed" or Path(prior["options"]["video"]).resolve() != Path(metadata["media"]["path"]).resolve():
                             raise ValueError("剪辑来源与当前视频不一致。")
-                        duration = prior["result"]["output_media"]["duration"]
+                        if not rebuild_plan:
+                            duration = prior["result"]["output_media"]["duration"]
 
                     def rows(name, limit=200):
                         value = data.get(name, [])
@@ -570,7 +589,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               output_dir=str(root / "results"), trim_silence=trim, mode=mode, auto_apply=auto,
                                               review_task=review, selected_ids=tuple(ids),
                                               target_orientation=target_orientation, fit_mode=fit_mode,
-                                              hotword=hotword, font=font, reburn_task=reburn_task, audio_mode=audio_mode,
+                                              hotword=hotword, font=font, reburn_task=reburn_task, rebuild_plan=rebuild_plan, audio_mode=audio_mode,
                                               reference_file=reference_file,
                                               reference_name=reference_name,
                                               reference_id=reference_id,

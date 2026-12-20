@@ -515,6 +515,26 @@ def test_plan_versions_can_be_saved_listed_and_restored(service):
     assert missing.value.code == 400
 
 
+def test_plan_snapshot_restores_text_and_rejects_stale_restores(service):
+    server, url, client = service
+    task = make_job(server, url, client)
+    plan = json.loads(post(client, url, f"/api/jobs/{task}/plans", dict(
+        label="香蕉方案", decisions=[], options=dict(speed=2),
+        snapshot=dict(text=["香蕉"], cues=[dict(start=0, end=1, text="香蕉")],
+                      candidates=[], decisions=[], options=dict(speed=2)))).read())
+    server.manager.drafts.save(task, dict(text=["橙子"], options=dict(speed=.5)))
+    with pytest.raises(HTTPError) as conflict:
+        post(client, url, f"/api/jobs/{task}/plans/{plan['version']}/restore", {"base_version": 0})
+    assert conflict.value.code == 400
+    assert server.manager.drafts.read(task)["text"] == ["橙子"]
+    restored = json.loads(post(client, url, f"/api/jobs/{task}/plans/{plan['version']}/restore", {"base_version": 1}).read())
+    assert restored["draft"]["text"] == ["香蕉"] and restored["draft"]["options"]["speed"] == 2
+    assert restored["draft"]["cues"][0]["index"] == 1
+    with pytest.raises(HTTPError) as unknown:
+        post(client, url, f"/api/jobs/{'f'*32}/plans", dict(label="孤儿", decisions=[]))
+    assert unknown.value.code == 404
+
+
 def test_music_tracks_expose_an_audition_address(service):
     _, url, client = service
     tracks = json.loads(client.open(url + "/api/music").read())
@@ -605,6 +625,22 @@ def test_candidates_endpoint_reports_impact_and_preview(service):
     assert data["expected_duration"] == 9.5
     assert data["candidates"][0]["preview"]["start"] == 1.0
     assert data["impact"][0]["saving"] == 0.5
+
+
+def test_existing_job_exposes_stored_c_quote_candidates_without_reupload(service):
+    server, url, client = service
+    task = make_job(server, url, client)
+    folder = server.manager.root / "results" / task
+    folder.mkdir(parents=True, exist_ok=True)
+    content = folder / "content_candidates.json"
+    content.write_text(json.dumps(dict(highlights=[dict(start=.1, end=1., text="这是一条完整的重点原话", confidence=.6)], chapters=[])), encoding="utf8")
+    with server.manager._lock:
+        server.manager._jobs[task]["result"].update(content_candidates=str(content), input_media=dict(duration=2))
+    result = json.load(client.open(url+f"/api/jobs/{task}/candidates"))
+    row = result["candidates"][0]
+    assert row["type"] == "highlight" and row["decision"] == "pending" and row["evidence_end"] == 1
+    again = json.load(client.open(url+f"/api/jobs/{task}/candidates"))
+    assert again["candidates"][0]["id"] == row["id"]
 
 
 def test_jobs_validate_new_editing_parameters(service):

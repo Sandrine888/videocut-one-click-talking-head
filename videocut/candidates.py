@@ -22,6 +22,29 @@ def stable_id(kind, start, end):
     return f"{kind}-{float(start):.3f}-{float(end):.3f}"
 
 
+def from_content_report(report, plans, duration):
+    """Expose C's stored quote evidence to the plan editor, including old jobs."""
+    from .editor import SegmentPlan, map_span
+    inverse = [SegmentPlan(p.out_start, p.out_end, speed=1/p.speed,
+        out_start=p.start, out_end=p.end) for p in plans or []]
+    proposed = []
+    for kind, key in (("highlight", "highlights"), ("chapter", "chapters")):
+        for row in report.get(key, []):
+            quote = row.get("text") or row.get("quote") or row.get("evidence", {}).get("start_quote", "")
+            if len(quote) < 8:
+                continue
+            if plans and not any(p.out_start <= row["start"] and p.out_end >= row["end"] for p in plans):
+                # Evidence crossing a deleted region needs fresh recognition;
+                # do not pretend it is one contiguous original quote.
+                continue
+            span = map_span(inverse, row["start"], row["end"]) if inverse else (row["start"], row["end"])
+            if span:
+                proposed.append(dict(type=kind, start=span[0], end=span[1], quote=quote,
+                    text=row.get("label") or quote, source="C", confidence=row.get("confidence"), reason=row.get("reason")))
+    unique = {stable_id(r["type"], r["start"], r["end"]): r for r in proposed}
+    return normalize(list(unique.values()), duration)
+
+
 def _number(value, label, number):
     try:
         result = float(value)
@@ -77,6 +100,11 @@ def normalize(items, duration):
             needs_review=bool(raw.get("needs_review", True)),
             decision="pending",
         ))
+        if kind == "highlight":
+            evidence_end = _number(raw.get("evidence_end", end), "原话结束时间", number)
+            if evidence_end > end + .001 or evidence_end < start:
+                raise CandidateError("重点卡片不能提前到原话说完之前。")
+            rows[-1]["evidence_end"] = evidence_end
     rows.sort(key=lambda row: (row["start"], row["end"], row["id"]))
     return rows
 
@@ -151,6 +179,9 @@ def apply_corrections(segments, rows, plans=None):
         target = next((s for s in segments if s.start < span[1] and s.end > span[0]), None)
         if target is None or quote not in target.text:
             skipped.append(dict(id=row["id"], reason="原话不在当前字幕中，未改动任何文字。"))
+            continue
+        if target.text.count(quote) != 1:
+            skipped.append(dict(id=row["id"], reason="该条字幕中原话重复，无法唯一定位，请手动复核。"))
             continue
         target.text = target.text.replace(quote, text, 1)
         applied.append(dict(id=row["id"], cue=target.index, before=quote, after=text))

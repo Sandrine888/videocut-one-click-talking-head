@@ -220,6 +220,49 @@ def test_recut_intro_tail_uses_current_not_original_duration(real_video, tmp_pat
     assert subs[0]["start"] >= 1.2
 
 
+def test_explicit_empty_subtitle_list_is_not_filled_from_previous_version(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    folder = str(tmp_path / "cleared-manual")
+    original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder))
+    cleared = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder,
+        reburn_task=original["task_id"], edited_subtitles=(), allow_empty_subtitles=True,
+        manual_cuts=({"start": 1, "end": 2},)))
+    assert cleared["visible_subtitles"] == 0
+    assert Path(cleared["srt"]).read_text(encoding="utf8") == ""
+    assert json.loads(Path(cleared["subtitles"]).read_text(encoding="utf8")) == []
+    assert abs(cleared["output_media"]["duration"] - 2) < .1
+
+
+def test_rebuild_plan_preserves_manual_text_and_only_accepts_selected_card(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    folder = str(tmp_path / "advanced-plan")
+    original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder))
+    candidates = (
+        dict(id="chosen-cut", type="cut", start=1.5, end=2, quote="", text=""),
+        dict(id="keep-cut", type="cut", start=.2, end=.5, quote="你", text=""),
+        dict(id="chosen-card", type="highlight", start=.2, end=.9, quote="你好", text="重点内容"),
+        dict(id="keep-card", type="highlight", start=.2, end=.8, quote="你好", text="不该出现"))
+    decisions = tuple(dict(id=key, decision=value) for key, value in (
+        ("chosen-cut", "accepted"), ("keep-cut", "rejected"),
+        ("chosen-card", "accepted"), ("keep-card", "rejected")))
+    edit = ({"index": 1, "start": .2, "end": .9, "text": "香蕉"},)
+    options = dict(video=str(real_video), output_dir=folder, rebuild_plan=True,
+        candidates=candidates, decisions=decisions, speed=1.5,
+        allow_empty_subtitles=True)
+    first = pipeline.generate(pipeline.GenerateOptions(**options, reburn_task=original["task_id"], edited_subtitles=edit))
+    assert abs(first["output_media"]["duration"] - 2.5/1.5) < .1
+    assert "香蕉" in Path(first["srt"]).read_text(encoding="utf8")
+    asset = Path(first["subtitle_asset"]).read_text(encoding="utf8")
+    assert "重点内容" in asset and "不该出现" not in asset
+    report = json.loads(Path(first["card_review"]).read_text(encoding="utf8"))
+    assert report[0]["rendered"] and report[0]["display_start"] >= .6
+    cues = tuple(json.loads(Path(first["subtitles"]).read_text(encoding="utf8")))
+    again = pipeline.generate(pipeline.GenerateOptions(**options, reburn_task=first["task_id"], edited_subtitles=cues))
+    assert abs(again["output_media"]["duration"] - first["output_media"]["duration"]) < .05
+    assert "香蕉" in Path(again["srt"]).read_text(encoding="utf8")
+    run_process([tool("ffmpeg"), "-v", "error", "-i", again["video"], "-f", "null", "-"])
+
+
 def test_speed_and_crossfade_render_matches_the_planned_duration(real_video, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
     fast = pipeline.generate(pipeline.GenerateOptions(

@@ -416,10 +416,12 @@
               <h4>无人声候选</h4>
               <div id="silences"></div>
               <h4>逐项候选（原话 / 建议 / 影响）</h4>
+              <button id="candidate-refresh" type="button">读取 / 刷新重点与章节候选</button>
               <div id="candidates"></div>
               <h4>版本方案</h4>
               <div class="cue-tools">
                 <select id="plans" aria-label="选择已存版本"></select>
+                <input id="plan-label" type="text" maxlength="80" placeholder="方案名称（可选）" aria-label="方案名称" />
                 <button id="save-plan" type="button">保存为新版本</button>
                 <button id="plan-restore" type="button">恢复所选版本</button>
               </div>
@@ -602,6 +604,7 @@
           <div class="row">
             <h2 data-i="audio-lines">时间轴</h2>
             <button id="manual-cut-open" class="primary" data-i="scissors">手动剪片段</button>
+            <button id="plan-open" class="soft">进阶剪辑 / 版本方案</button>
             <button id="clip-review-open" class="soft">剪切建议 <span id="clip-count">待检测</span></button>
             <div class="mono">
               <b id="now">00:00.0</b> / <span id="duration"></span>

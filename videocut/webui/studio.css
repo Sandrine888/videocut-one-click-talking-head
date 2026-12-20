@@ -2119,3 +2119,12 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 .cue-time-panel{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .cue-time-panel button{grid-column:1 / -1}
 }
+#edit-plan { padding: 10px 14px; max-height: 45svh; overflow: auto; flex-shrink: 0; border-top: 1px solid var(--line); }
+#edit-plan > summary { position: sticky; top: -10px; background: var(--card); padding: 8px 0; z-index: 1; }
+#candidates .candidate-row[data-decision="accepted"] { border-color: #668b40; background: rgba(164,220,90,.10); }
+#candidates .candidate-row[data-decision="rejected"] { border-color: #985858; background: rgba(190,90,90,.10); }
+#plan-label { width: 100%; min-width: 0; }
+@media(max-width:600px) { #edit-plan { max-height: 55svh; } #edit-plan .cue-tools label { flex-wrap: wrap; } }
+#edit-plan { flex: 0 1 auto; max-height: min(320px, 40svh); min-height: 50px; }
+.paper #lines { min-height: 90px; }
+#editor .timeline .primary { color: #152008; }

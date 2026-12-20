@@ -32,6 +32,19 @@ def test_concurrent_saves_cannot_overwrite_same_version(tmp_path):
     assert sorted(map(str, results)) == ["2", "conflict"]
 
 
+def test_saved_plan_keeps_an_independent_full_snapshot(tmp_path):
+    store = DraftStore(tmp_path)
+    task = "a" * 32
+    body = dict(text=["香蕉"], cues=[dict(start=0, end=1, text="香蕉")],
+                options=dict(speed=2), candidates=[], decisions=[])
+    plan = store.save_plan(task, label="方案一", decisions=[], options=body["options"], snapshot=body)
+    store.save(task, dict(text=["橙子"], options=dict(speed=.5)))
+    saved = DraftStore(tmp_path).read_plan(task, plan["version"])
+    assert saved["snapshot"]["text"] == ["香蕉"]
+    assert saved["snapshot"]["cues"][0]["index"] == 1
+    assert saved["snapshot"]["options"]["speed"] == 2
+
+
 @pytest.mark.parametrize("start,end", [(float("nan"), 1), (0, float("inf"))])
 def test_invalid_time_does_not_replace_saved_draft(tmp_path, start, end):
     store = DraftStore(tmp_path)

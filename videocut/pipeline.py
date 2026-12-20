@@ -75,6 +75,7 @@ class GenerateOptions:
     reference_format: str = ""
     font: str = ""
     reburn_task: Optional[str] = None
+    rebuild_plan: bool = False
     edited_subtitles: Optional[tuple] = None
     preset: Optional[str] = None
     local_review: bool = False
@@ -280,7 +281,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             values = getattr(options, key)
             if not isinstance(values, (tuple, list)) or any(type(item) is not int for item in values):
                 raise ValueError("语气词逐条隐藏/恢复标识无效。")
-        if bool(options.reburn_task) != bool(options.edited_subtitles):
+        if bool(options.reburn_task) != (options.edited_subtitles is not None):
             raise ValueError("重新烧录字幕必须同时提供原任务标识和修改后的字幕列表。")
         if type(options.allow_empty_subtitles) is not bool:
             raise ValueError("允许空字幕必须是开启或关闭。")
@@ -402,7 +403,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         source_plan = video_plan(media)
         fit_plan, fit_report = None, None
         protection_path = None
-        if options.reburn_task:
+        if options.reburn_task and not options.rebuild_plan:
             previous = options.reburn_task
             if not isinstance(previous, str) or len(previous) != 32 or not previous.isalnum():
                 raise ValueError("重新烧录来源任务无效。")
@@ -460,7 +461,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
                 expected_duration = plan_duration(plans)
                 if expected_duration < .2:
                     raise ValueError("剪辑将删除全部内容，请至少保留 0.2 秒。")
-                source_cues = list(options.edited_subtitles or json.loads(Path(prev_result["subtitles"]).read_text(encoding="utf8")))
+                source_cues = list(options.edited_subtitles if options.edited_subtitles is not None else json.loads(Path(prev_result["subtitles"]).read_text(encoding="utf8")))
                 source_cues = [asdict(s) for s in canonical_segments(source_cues, duration, allow_empty=True)]
                 reburn_segments, origins = remap_edited_cues(source_cues, plans, transcript)
                 layout_rows = template.get("layout_rows", {})
@@ -645,6 +646,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             emit("识别", "completed", "语音识别完成。" +
                  (f"已剪去 {len(deleted)} 处。" if deleted else "保留全部原片内容。"))
 
+        if options.rebuild_plan:
+            from .clip_review import project_plan_subtitles
+            reburn_segments = project_plan_subtitles(options, task_dir.parent, plans, task_dir / "transcript.json")
+
         # C 的“原文 -> 显示文字”独立成层。隐藏语气词和拖音合并只影响
         # 字幕字符，不删音视频；原始转写和映射后的原稿仍分别保存。
         from .speech_tools import build_display_transcript, local_term_suggestions
@@ -736,6 +741,14 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             content_report = content_candidates(display_transcript)
             content_path = task_dir / "content_candidates.json"
             write_json(content_path, content_report)
+            if not options.candidates and not options.reburn_task:
+                candidate_items.extend(candidate_contract.from_content_report(content_report, plans, media["duration"]))
+                proposed = []
+                for row in suggestions:
+                    proposed.append(dict(type="cut", start=row["start"], end=row["end"], quote=row.get("text", ""),
+                        text=row.get("text", ""), reason=row.get("reason", ""), source="C"))
+                unique = {candidate_contract.stable_id(r["type"], r["start"], r["end"]): r for r in proposed}
+                candidate_items.extend(candidate_contract.normalize(list(unique.values()), media["duration"]))
         except Exception as exc:
             warnings.append("重点/章节原话候选未生成：" + str(exc))
 
@@ -876,6 +889,10 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
              else "已准备 A 的静态字幕排版，动效模块尚未接入。")
 
         emit("导出", "running", "正在渲染视频，完成后检查输出文件。")
+        from .plan_cards import prepare as prepare_plan_cards
+        asset, card_items = prepare_plan_cards(asset, candidate_items, deleted, plans,
+            effective_media["duration"], effective_media, task_dir)
+        write_json(card_review, card_items)
         final_path = task_dir / "final.mp4"
         from .framing import avoid_faces
         if asset is None:

@@ -237,10 +237,9 @@ def load_style(width: int, height: int, *, font: str | None = None,
     outline = round(font_px * template["outline_ratio"], 2)
     scale = template["scale_x"]
     # Keep C's approved line breaks even at 125% or with full-em system fonts.
-    if actual not in HAN or template.get("subtitle_scale", 100) > 100:
-        usable = width - 2 * (margin + padding + math.ceil(outline))
-        advance = .90 if actual in HAN else 1.02
-        scale = min(scale, max(1, int(100 * usable / (font_px * preset["max_chars"] * advance))))
+    usable = width - 2 * (margin + padding + math.ceil(outline))
+    advance = .90 if actual in HAN else 1.02
+    scale = min(scale, max(1, int(100 * usable / (font_px * preset["max_chars"] * advance))))
     return SubtitleStyle(
         width=width,
         height=height,
@@ -394,7 +393,7 @@ def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle)
         limit = style.english_max_chars if _is_english_line(line) else style.max_chars
         if count > limit:
             issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": limit})
-        if width > style.text_width_px:
+        if width > style.text_width_px and not _is_english_line(line):
             issues.append({"code": "estimated_width_overflow", "line": number, "actual": width, "limit": style.text_width_px})
     return {
         **({"layout": plan} if plan else {}),
@@ -582,6 +581,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             plain = _styled_text(lines, span, style, source_han=source_han, shadow=True)
             shadow_text = plain if style.box_opacity else rf"{{\blur{shadow_blur}}}" + plain
             face = _styled_text(lines, span, style, source_han=source_han)
+            if lines and all(_is_english_line(line) for line in lines):
+                width = max(estimated_width(line, style) for line in lines)
+                squeeze = min(style.scale_x, int(style.scale_x * style.text_width_px / max(1, width)))
+                prefix = rf"{{\fscx{squeeze}}}"
+                shadow_text, face = prefix + shadow_text, prefix + face
             offset = 0
             if plan := check.get("layout"):
                 offset = style.height - plan["bottom"] - bottom

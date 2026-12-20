@@ -25,7 +25,8 @@ OPTION_FIELDS = ("preset", "font", "subtitle_scale", "subtitle_bottom",
                  "manual_cuts", "speed", "speed_ranges", "transitions", "silence_ids",
                  "trim_silence", "chapters", "speakers", "allow_empty_subtitles",
                  "text_color", "accent_color", "outline_color", "box_color", "box_opacity",
-                 "effects", "hide_fillers", "max_lines", "subtitle_style")
+                 "effects", "hide_fillers", "max_lines", "subtitle_style", "line_mode",
+                 "hidden_filler_ids", "visible_filler_ids")
 
 
 class DraftError(ValueError):
@@ -61,7 +62,7 @@ def _cues(value):
             raise DraftError(f"草稿第 {number} 条时间轴无效。")
         if rows and start < rows[-1]["end"]:
             raise DraftError("草稿字幕时间不能重叠或倒序。")
-        rows.append(dict(start=round(start, 3), end=round(end, 3),
+        rows.append(dict(index=number, start=round(start, 3), end=round(end, 3),
                          text=str(row.get("text", ""))))
     return rows
 
@@ -88,8 +89,17 @@ def normalize(payload):
     decisions = payload.get("decisions") or []
     if not isinstance(decisions, list):
         raise DraftError("草稿的候选决定必须是列表。")
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list) or any(not isinstance(c, dict) for c in candidates):
+        raise DraftError("草稿候选必须是对象列表。")
+    clip_state = {}
+    for key in ("clipCuts", "clipSelected", "clipSuggestions"):
+        value = payload.get(key, [])
+        if not isinstance(value, list):
+            raise DraftError("剪段草稿必须是列表。")
+        clip_state[key] = value
     return dict(options=options, text=_text_rows(payload.get("text", [])),
-                cues=_cues(payload.get("cues")), decisions=decisions, legacy=legacy)
+                cues=_cues(payload.get("cues")), decisions=decisions, candidates=candidates, legacy=legacy, **clip_state)
 
 
 class DraftStore:
@@ -175,13 +185,19 @@ class DraftStore:
                      decisions=row["decisions"], state=row["state"])
                 for row in self._plan_list(task_id)]
 
-    def save_plan(self, task_id, *, label, decisions, options=None, state="draft"):
+    def save_plan(self, task_id, *, label, decisions, options=None, state="draft", snapshot=None):
         """另存一个方案版本；重复点击同名方案只会新增版本，不会重复生效。"""
         task_id = _task_id(task_id)
+        if snapshot is not None:
+            snapshot = normalize(snapshot)
+        with self._lock:
+            return self._save_plan(task_id, label=label, decisions=decisions, options=options, state=state, snapshot=snapshot)
+
+    def _save_plan(self, task_id, *, label, decisions, options=None, state="draft", snapshot=None):
         rows = self._plan_list(task_id)
         record = dict(version=len(rows) + 1, label=str(label or f"方案 {len(rows) + 1}"),
                       decisions=list(decisions or []), options=options or {},
-                      state=state, saved_at=time.time())
+                      state=state, snapshot=snapshot, saved_at=time.time())
         rows.append(record)
         write_json(self._plan_path(task_id), rows)
         return record
