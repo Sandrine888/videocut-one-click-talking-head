@@ -349,3 +349,41 @@ def test_speaker_clustering_leaves_ambiguous_speakers_unknown_and_allows_relabel
     assert rows[0]["label"] == rows[1]["label"] == rows[4]["label"] == "张三"
     assert rows[2]["label"] == "待确认" and rows[3]["label"] == "待确认"
     assert rows[2]["needs_review"] and rows[3]["needs_review"]
+
+# ---------------------------------------------------------------- 进阶版
+def test_summary_cards_slide_is_opt_in(tmp_path):
+    import pysubs2
+    from videocut.render import effects as fx
+    from videocut.studio import summary_cards
+    segs = [dict(index=1, start=0.0, end=5.0, text="第一段内容。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "base.ass")
+    static = summary_cards(asset, [dict(text="滑入卡", start=4.9)], tmp_path)
+    subs = pysubs2.load(str(static["ass"]), encoding="utf-8")
+    assert "\\move" not in [e for e in subs if e.style == "Summary"][0].text
+    moved = summary_cards(asset, [dict(text="滑入卡", start=4.9, duration_ms=2600)],
+                          tmp_path, anim_ms=300)
+    subs = pysubs2.load(str(moved["ass"]), encoding="utf-8")
+    ev = [e for e in subs if e.style == "Summary"][0]
+    assert r"\move(" in ev.text and r"\fad(300,200)" in ev.text
+    assert ev.end - ev.start == 2600
+    assert [m["slide_ms"] for m in moved["meta"]] == [300]
+    assert [m["slide_ms"] for m in static["meta"]] == [0]
+
+
+def test_tracking_multi_face_modes():
+    from videocut.framing import tracking
+    # 每帧两大一小脸：默认拒绝，allow_multi 取最大脸跟踪
+    frames = [[(0.1, 0.1, 0.3, 0.3), (0.5, 0.1, 0.7, 0.3), (0.8, 0.1, 0.85, 0.15)]
+              for _ in range(3)]
+    assert tracking(frames, 1080, 608)[1] == "multiple_faces"
+    path, status = tracking(frames, 1080, 608, allow_multi=True)
+    assert status == "tracked_multi" and len(path) == 3
+
+
+def test_track_direction_summary():
+    from videocut.framing import track_direction
+    assert track_direction([], 600) == "none"
+    assert track_direction([(0, 100), (1, 110)], 600) == "stationary"
+    assert track_direction([(0, 100), (1, 500)], 600) == "left_to_right"
+    assert track_direction([(0, 500), (1, 100)], 600) == "right_to_left"
+

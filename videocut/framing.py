@@ -58,11 +58,22 @@ def detect(video, width, height):
     return frames, "detected" if any(frames) else "no_face"
 
 
-def tracking(frames, width, crop_width):
-    """Require one consistently visible subject. Clamp smoothing to safe face bounds."""
-    valid = [(i, boxes[0]) for i, boxes in enumerate(frames) if len(boxes) == 1]
-    if any(len(boxes) > 1 for boxes in frames):
+def _dominant(boxes):
+    return max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+
+
+def tracking(frames, width, crop_width, *, allow_multi=False):
+    """Require one consistently visible subject. Clamp smoothing to safe face bounds.
+
+    进阶版：allow_multi=True 时多人画面按每帧最大脸（主导主体）跟踪，
+    状态回报为 tracked_multi；默认仍拒绝多人，保持基础版行为不变。
+    """
+    has_multi = any(len(boxes) > 1 for boxes in frames)
+    if has_multi and not allow_multi:
         return [], "multiple_faces"
+    if has_multi:
+        frames = [[_dominant(boxes)] if boxes else [] for boxes in frames]
+    valid = [(i, boxes[0]) for i, boxes in enumerate(frames) if len(boxes) == 1]
     if len(valid) < max(2, len(frames) * .75):
         return [], "low_coverage"
     if valid[0][0] > 1 or len(frames) - valid[-1][0] > 2:
@@ -84,22 +95,34 @@ def tracking(frames, width, crop_width):
         if track and abs(x - track[-1][1]) < crop_width * .025:
             x = max(minimum, min(maximum, track[-1][1]))
         track.append((index / SAMPLES, x))
-    return track, "tracked"
+    return track, ("tracked_multi" if has_multi else "tracked")
+
+
+def track_direction(path, crop_width):
+    """进阶版：给 E 的轨迹方向摘要（stationary/left_to_right/right_to_left/none）。"""
+    if not path:
+        return "none"
+    xs = [x for _, x in path]
+    if max(xs) - min(xs) < crop_width * .15:
+        return "stationary"
+    return "left_to_right" if xs[-1] > xs[0] else "right_to_left"
 
 
 def dynamic_plan(video, plan, source, dest, mode, directory):
     w, h = source
     dw, dh = dest
-    if mode not in ("auto", "crop") or w <= h or dw >= dh:
+    if mode not in ("auto", "crop", "multi") or w <= h or dw >= dh:
         return plan
     frames, status = detect(video, w, h)
     cw = max(2, 2 * round(h * dw / dh / 2))
     path = []
     if status == "detected":
-        path, status = tracking(frames, w, cw)
-    plan["tracking"] = dict(status=status, samples=len(frames), points=len(path))
+        path, status = tracking(frames, w, cw, allow_multi=(mode == "multi"))
+    plan["tracking"] = dict(status=status, samples=len(frames), points=len(path),
+                            direction=track_direction(path, cw),
+                            points_px=[[round(t, 3), x] for t, x in path])
     if not path:
-        if mode == "auto" and status != "disabled" and plan["mode"] != "pad":
+        if mode in ("auto", "multi") and status != "disabled" and plan["mode"] != "pad":
             from .render.effects import crop_plan
             plan.update(crop_plan(w, h, dw, dh, "pad"))
         return plan

@@ -128,6 +128,11 @@ def validate_segments(segments) -> List[Dict]:
             # 15：词级时间（可选）——高亮变色时刻，秒；越界值保留给 build_ass
             # 做保守回退（回退为整条静态高亮），不在校验层丢弃。
             out_seg["highlight_at"] = _num(seg["highlight_at"], "highlight_at", where)
+        if seg.get("quote"):
+            # 进阶版金句标记：True 时该条按模板 quote_ms 上浮淡入一次。
+            if not isinstance(seg["quote"], bool):
+                raise InputError(f"{where}.quote 必须是布尔值，收到 {seg['quote']!r}")
+            out_seg["quote"] = True
         out.append(out_seg)
     return out
 
@@ -178,6 +183,7 @@ DEFAULT_TEMPLATE: Dict = {
     "effects": {
         "fade_in_ms": 100,
         "fade_out_ms": 0,
+        "quote_ms": 0,
         "highlight_max_per_segment": 1,
         "badge": {"enabled": True, "position": "top_right", "shrink_when_speaking": True},
     },
@@ -281,6 +287,17 @@ def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
         tpl["effects"]["fade_out_ms"] = int(clamped)
     else:
         tpl["effects"]["fade_out_ms"] = 0
+    quote_ms = tpl["effects"].get("quote_ms", 0)
+    if isinstance(quote_ms, bool) or not isinstance(quote_ms, (int, float)):
+        raise InputError(f"effects.quote_ms 必须是毫秒数(int, ms)，收到 {quote_ms!r}")
+    if quote_ms:
+        # 进阶版金句上浮：0=关闭；建议 150ms，钳制 80–600ms。
+        clamped = max(80, min(600, quote_ms))
+        if clamped != quote_ms:
+            print(f"[effects] 警告: quote_ms={quote_ms} 越界，钳制为 {clamped}")
+        tpl["effects"]["quote_ms"] = int(clamped)
+    else:
+        tpl["effects"]["quote_ms"] = 0
     short_cue = tpl.get("short_cue_s", tpl["effects"].get("short_cue_s"))
     if short_cue is not None and (isinstance(short_cue, bool)
                                   or not isinstance(short_cue, (int, float))
@@ -300,15 +317,36 @@ def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
     return tpl
 
 
+def _burn_font(name: str) -> str:
+    """A-1：把界面字体名映射为随包字体的内部字族名，保证 libass 烧录命中真实字形。
+
+    未知名称原样透传（系统字体仍可用）；manifest 缺失时同样透传。
+    """
+    try:
+        from videocut.subtitle_style import resolve_bundled_font
+        return resolve_bundled_font(name) or name
+    except Exception:
+        return name
+
+
 # ---------------------------------------------------------------------------
-# 2. pick_highlight_word（PRD F2：术语 -> 数字 -> 不高亮，每条最多 1 个）
+# 2. pick_highlight_word（PRD F2：术语 -> 数字 -> 中文数字量词 -> 不高亮，每条最多 1 个）
 # ---------------------------------------------------------------------------
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?%?")
 
+# D-1（验收 B 清单）：C 未把「十二个社区」规范化为「12个」时，中文数字+量词兜底高亮。
+# 必须带量词才触发，避免「一切 / 是否 / 第一」等误高亮。
+_CN_NUM_RE = re.compile(
+    r"[零〇一二两三四五六七八九十百千万亿]{1,8}"
+    r"[个份段条件种名位次天年月日块句项张台间元秒倍成回轮篇集期档家口]位?")
+
 
 def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Optional[str]:
-    """返回文本中应高亮的词；无命中返回 None。规则机械可验证。"""
+    """返回文本中应高亮的词；无命中返回 None。规则机械可验证。
+
+    优先级：术语表 -> 阿拉伯数字 -> 中文数字+量词（D-1 兜底，见 _CN_NUM_RE）。
+    """
     glossary = SAMPLE_GLOSSARY if glossary is None else glossary
     best: Optional[Tuple[int, int, str]] = None  # (pos, -len, word)
     for term in glossary:
@@ -320,6 +358,9 @@ def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Opti
     if best:
         return best[2]
     m = _NUM_RE.search(text)
+    if m:
+        return m.group(0)
+    m = _CN_NUM_RE.search(text)
     return m.group(0) if m else None
 
 
@@ -475,6 +516,7 @@ def build_ass(
     colors = template["colors"]
     fade_ms = template["effects"]["fade_in_ms"]
     fade_out_ms = template["effects"].get("fade_out_ms", 0)
+    quote_ms = int(template["effects"].get("quote_ms", 0) or 0)
     short_cue_s = template.get("short_cue_s", template["effects"].get("short_cue_s"))
     hl_inline = _inline_color(colors["highlight"])
     pr_inline = _inline_color(colors["primary"])
@@ -487,7 +529,7 @@ def build_ass(
     subs.info["ScaledBorderAndShadow"] = "yes"
 
     subs.styles["Default"] = pysubs2.SSAStyle(
-        fontname=template["font"]["name"],
+        fontname=_burn_font(template["font"]["name"]),
         fontsize=fs,
         primarycolor=colors["primary"],
         secondarycolor=colors["primary"],
@@ -576,6 +618,12 @@ def build_ass(
                 # 关闭（fade_in_ms=0 且无淡出）时动效完整移除，不被钳制重启。
                 events.append(pysubs2.SSAEvent(start=seg_start, end=seg_end,
                                                text=body, style="Default", layer=0))
+            if quote_ms and seg.get("quote"):
+                # 进阶版金句：从约半个字高下方上浮并淡入一次（150ms 建议值）。
+                y1 = h - margin_v
+                events[0].text = (r"{\move(%d,%d,%d,%d,0,%d)\fad(%d,0)}"
+                                  % (w // 2, y1 + fs // 2, w // 2, y1,
+                                     quote_ms, quote_ms)) + events[0].text
         subs.events.extend(events)
 
     # ---- 章节角标事件（仅轻动效版；PRD F3）----
@@ -589,7 +637,7 @@ def build_ass(
         badge_margin_top = int(h * 0.06)
         pos_x = w - margin_lr  # 右上角，锚点在安全区内
         subs.styles["Badge"] = pysubs2.SSAStyle(
-            fontname=template["font"]["name"],
+            fontname=_burn_font(template["font"]["name"]),
             fontsize=badge_fs,
             primarycolor=colors["primary"],
             outlinecolor=colors["outline"],
@@ -1109,18 +1157,24 @@ def auto_chapters(segments: List[Dict], min_s: float = 12.0) -> List[Dict]:
     return chapters
 
 
-TRANSITION_MODES = ("cut", "crossfade")
+TRANSITION_MODES = ("cut", "crossfade", "push", "wipe")
 FADE_MS_MIN, FADE_MS_MAX, FADE_MS_DEFAULT = 120, 250, 200
+# 进阶版：方向推入/遮罩过渡默认 300ms，可调 250–400ms（文档建议区间）。
+MOTION_MS_MIN, MOTION_MS_MAX, MOTION_MS_DEFAULT = 250, 400, 300
+_XFADE_TRANSITION = {"crossfade": "fade", "push": "slideleft", "wipe": "wipeleft"}
 TRANSITION_MIN_SEC = 0.06  # 短于此重叠长度叠化听看不出来，直接退回硬切
 
 
-def transition_plan(durations, mode="cut", fade_ms=FADE_MS_DEFAULT,
+def transition_plan(durations, mode="cut", fade_ms=None,
                     clip_ratio=0.4) -> Dict:
-    """05 协作：按各片段时长算出每个拼接点的**实际**叠化时长（秒）。
+    """05 协作：按各片段时长算出每个拼接点的**实际**重叠时长（秒）。
 
     - `mode="cut"`（默认）：全部硬切，overlaps 恒为 0，时长不缩水。
-    - `mode="crossfade"`：请求时长钳制到 120–250ms；某拼接点两侧片段太短时
-      先缩短（不超过较短侧的 clip_ratio），仍不足 60ms 则该点退回硬切。
+    - `mode="crossfade"`：请求时长钳制到 120–250ms（默认 200ms）。
+    - `mode="push" / "wipe"`（进阶版方向推入/遮罩）：钳制到 250–400ms
+      （默认 300ms），xfade 分别用 slideleft / wipeleft。
+    - 某拼接点两侧片段太短时先缩短（不超过较短侧的 clip_ratio），仍不足
+      60ms 则该点退回硬切。
     - **重叠时长从成片总时长中扣除一次**：B 做变速/时间映射时直接读
       `overlaps` / `total_overlap`，不得再自行扣，避免双重扣时。
 
@@ -1130,6 +1184,9 @@ def transition_plan(durations, mode="cut", fade_ms=FADE_MS_DEFAULT,
     """
     if mode not in TRANSITION_MODES:
         raise InputError(f"转场模式只能为 {'/'.join(TRANSITION_MODES)}。")
+    if fade_ms is None:
+        fade_ms = (MOTION_MS_DEFAULT if mode in ("push", "wipe")
+                   else FADE_MS_DEFAULT)
     if isinstance(fade_ms, bool) or not isinstance(fade_ms, (int, float)):
         raise InputError("fade_ms 必须是数字（毫秒）。")
     try:
@@ -1138,7 +1195,9 @@ def transition_plan(durations, mode="cut", fade_ms=FADE_MS_DEFAULT,
         raise InputError(f"片段时长必须是数字列表: {e}") from e
     if len(durs) < 2 or any(d <= 0 for d in durs):
         raise InputError("crossfade 至少需要 2 个时长为正的片段。")
-    fade = min(FADE_MS_MAX, max(FADE_MS_MIN, float(fade_ms))) / 1000.0
+    lo, hi = ((MOTION_MS_MIN, MOTION_MS_MAX) if mode in ("push", "wipe")
+              else (FADE_MS_MIN, FADE_MS_MAX))
+    fade = min(hi, max(lo, float(fade_ms))) / 1000.0
     overlaps, fallbacks = [], []
     for i in range(len(durs) - 1):
         if mode == "cut":
@@ -1154,10 +1213,11 @@ def transition_plan(durations, mode="cut", fade_ms=FADE_MS_DEFAULT,
             "total_overlap": round(sum(overlaps), 3)}
 
 
-def apply_transitions(clips, out_path, mode="cut", fade_ms=FADE_MS_DEFAULT) -> Dict:
+def apply_transitions(clips, out_path, mode="cut", fade_ms=None) -> Dict:
     """落地执行：把已裁好的片段按 plan 串成一个成片（同画幅/帧率约定）。
 
-    硬切用 concat；叠化用 xfade(视频)+acrossfade(音频) 链，逐拼接点串联。
+    硬切用 concat；crossfade/push/wipe 用 xfade(视频，fade/slideleft/wipeleft)
+    +acrossfade(音频) 链，逐拼接点串联。
     返回 `{"video", "plan", "duration"}`；片段缺失抛 InputError，ffmpeg
     失败抛 RenderError。字幕/时间轴请由调用方按 plan.overlaps 平移。
     """
@@ -1182,7 +1242,8 @@ def apply_transitions(clips, out_path, mode="cut", fade_ms=FADE_MS_DEFAULT) -> D
         else:
             offset = max(0.0, acc - overlap)
             v_out, a_out = f"[vx{i}]", f"[ax{i}]"
-            graph.append(f"[{v_cur}][{v_next}]xfade=transition=fade:"
+            graph.append(f"[{v_cur}][{v_next}]xfade=transition="
+                         f"{_XFADE_TRANSITION[mode]}:"
                          f"duration={overlap:.3f}:offset={offset:.3f}{v_out}")
             graph.append(f"[{a_cur}][{a_next}]acrossfade=d={overlap:.3f}:"
                          f"c1=tri:c2=tri{a_out}")

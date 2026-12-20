@@ -1,4 +1,4 @@
-# D 模块 · 跨模块接口契约 v1.6
+# D 模块 · 跨模块接口契约 v1.7
 
 > 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
@@ -7,6 +7,7 @@
 > v1.4（2026-12-07）：按新版分工说明新增横竖屏缩放/裁切（`crop_plan`/`fit_video`，`render(fit=...)`、CLI `--fit`）。
 > v1.5（2026-12-15）：按下一阶段分工——动效尊重 A 多套预设（`accent_terms` 选词、`chapter_badge_ms` 角标时长封顶）、新增高亮元数据 `highlight_word` 输出，供前端叠加层「预览=成片」同步。
 > v1.6（2026-12-18）：按 01_基础版分工——配乐混音修复与选曲目录（§6）、片段转场（§7）、字幕动效开关（§8）、章节/已讲重点卡片元数据（§9）。
+> v1.7（2026-12-20）：按 02_进阶版与 B 快剪验收清单——随包字体与字体解析（§11，A-1）、中文数字高亮（§12，D-1）、金句上浮/方向推入遮罩/总结卡滑入/多人跟拍（§13）。
 
 ## 1. 输入约定
 
@@ -276,3 +277,56 @@ python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation p
 - 混音可闻性以 `music_report.json` 为准（voice−music < 20dB 判 audible）；实测 bright -27.9 / calm -30.2 / restrained -33.9，半音量、关曲、换曲在预览与导出均可复现。
 - `apply_transitions` 实测 1+2+3s 三片：硬切 6.0s，crossfade 5.6s（0.4s 重叠只扣一次）。
 - 回归命令：`python -m pytest -q tests/test_effects.py tests/test_studio.py tests/test_quality.py tests/test_generate_media.py`。
+
+---
+
+## 11. 随包字体与字体解析（v1.7，A-1 修复）
+
+- `videocut/presets/fonts/` 新增随包字体（全部免费商用，原件未改动随仓库分发）：
+  思源宋体 `SourceHanSerifSC-Regular.otf`、霞鹜文楷 `LXGWWenKai-Regular.ttf`、
+  MiSans `MiSans-Regular.otf`、得意黑 `SmileySans-Oblique.ttf`、
+  猫啃珠圆体 `猫啃珠圆体 MaokenZhuyuanTi.ttf`；授权见 `licenses/` 与 `OFL.txt`。
+- `manifest.json`：`fonts[] = {file, family(内部字族名), display, weight, style, aliases[], license}`。
+  **A/E 字体下拉必须读此清单**，用 `family` 作为烧录值、`display` 作为界面名。
+- `subtitle_style.bundled_fonts()` 返回清单；`resolve_bundled_font(name)` 把
+  「宋体/SimSun→Source Han Serif SC、楷体→霞鶩文楷、圆体/幼圆→猫啃珠圆体、
+  黑体/微软雅黑→Source Han Sans SC、得意黑→Smiley Sans」等映射为内部字族名，
+  未知名称原样透传。`load_style(font=...)` 与 `effects._burn_font`（Default/Badge 样式）
+  已接入，`render_video` 的 fontsdir 覆盖整个目录。
+- 实测（fonts_compare.png）：六种字体烧录字形各不相同，生僻字「饕餮麒麟龘靐齉」
+  无豆腐块（缺字由 libass 逐字回退同目录字体）。
+- 与 A（main@f371cea）整合：`load_style` 仍保留 A 的 `requested_font`（用户原始输入）
+  与 `font_warning`；D 的随包解析下沉在 `resolve_font` 内——命中 manifest 且文件在
+  仓库即返回随包字族（无警告），未命中走 A 原系统字体/回退逻辑；
+  `available_fonts()` 增列 manifest 字体，不再依赖系统安装。
+
+## 12. 中文数字高亮（v1.7，D-1）
+
+- `pick_highlight_word` 优先级：术语表 → 阿拉伯数字 → **中文数字+量词**
+  （`_CN_NUM_RE`，如「十二个」「三十天」；无量词不触发，避免「一切/是否」误高亮）。
+- 默认预设（未配置 `accent_terms`）即生效；`highlight_metadata` 与 ASS 同口径。
+- 与 C 的联动：C 若已规范化为「12个」走数字规则，本兜底保证 C 未转时成片仍有高亮。
+
+## 13. 进阶版动效（v1.7）
+
+- **金句上浮**：`segments[i].quote=true` + 模板 `effects.quote_ms`（默认 0=关闭，
+  建议 150，钳制 80–600）。build_ass 对该条首事件加
+  `{\move(半字高下方→原位)\fad(q,0)}`，上浮淡入各一次；非金句条不受影响。
+  B 注意：quote 条的 `\fad` 首值变为 quote_ms，审阅/重烧透传即可。
+- **方向推入/遮罩过渡**：`TRANSITION_MODES=("cut","crossfade","push","wipe")`；
+  push/wipe 默认 300ms、钳制 250–400ms（`MOTION_MS_*`），xfade 用 slideleft/wipeleft。
+  实测 3+2+3s 三片 push/wipe 均 7.400s（重叠 0.6s 只扣一次，口径同 crossfade）。
+- **总结卡滑入**：`studio.summary_cards(..., anim_ms=300)`（默认 0=静态，兼容基础版）。
+  `meta[].slide_ms` 回传 E。
+- **多人跟拍**：`framing.tracking(..., allow_multi=True)` 取每帧最大脸跟踪，状态
+  `tracked_multi`；`dynamic_plan` 新增 `mode="multi"`；`plan["tracking"]` 增
+  `direction`（stationary/left_to_right/right_to_left/none）与 `points_px`
+  轨迹（[[秒, x], ...]），供 E 复用。默认 auto/crop 行为不变（多人仍回退 pad）。
+
+## 14. v1.7 验收补记
+
+- 回归命令同上；样例在 `样例_v1.7/`：fonts_compare.png（六字体+生僻字）、
+  numeral_quote.mp4（十二个/十二份高亮 + 金句上浮，时码 0.4/2.8/5.2s）、
+  transition_push.mp4、transition_wipe.mp4（均 7.400s）。
+- 待协作：A 前端字体下拉改读 manifest；C 继续推进数字规范化（D 兜底不冲突）；
+  B 透传 quote/audio.music 与转场 mode 参数。

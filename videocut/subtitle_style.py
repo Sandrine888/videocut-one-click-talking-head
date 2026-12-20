@@ -143,6 +143,46 @@ def load_template(overrides: dict | None = None, *, preset: str | None = None) -
     return template
 
 
+_BUNDLED_FONT_MANIFEST = os.path.join(
+    os.path.dirname(__file__), "presets", "fonts", "manifest.json")
+_bundled_font_index = None
+
+
+def bundled_fonts():
+    """Bundled burn-in font catalog from presets/fonts/manifest.json ([] if absent)."""
+    global _bundled_font_index
+    if _bundled_font_index is None:
+        try:
+            with open(_BUNDLED_FONT_MANIFEST, encoding="utf-8") as handle:
+                _bundled_font_index = json.load(handle).get("fonts", [])
+        except (OSError, ValueError):
+            _bundled_font_index = []
+    return _bundled_font_index
+
+
+def _font_key(value):
+    return unicodedata.normalize("NFKC", str(value)).casefold().replace(" ", "")
+
+
+def resolve_bundled_font(value: str | None) -> str:
+    """Map common UI/system font names to a bundled font's internal family name.
+
+    libass matches ASS ``Fontname`` against the font's internal family, so
+    "宋体"/"SimSun" would otherwise silently fall back to the default. Names not
+    covered by the manifest pass through untouched (system fallback still works).
+    """
+    name = normalize_font_name(value)
+    if not name:
+        return name
+    key = _font_key(name)
+    for entry in bundled_fonts():
+        if key == _font_key(entry["family"]):
+            return entry["family"]
+        if any(key == _font_key(alias) for alias in entry.get("aliases", ())):
+            return entry["family"]
+    return name
+
+
 def normalize_font_name(value: str | None) -> str:
     """Validate an optional subtitle font family name.
 
@@ -178,6 +218,10 @@ def available_fonts():
     directory = files("videocut").joinpath("presets", "fonts")
     result = [name for name, weight in zip(HAN, ("Medium", "Bold"))
               if directory.joinpath(f"SourceHanSansSC-{weight}.otf").is_file()]
+    for entry in bundled_fonts():
+        # v1.7（A-1）：随包字体文件在仓库内即恒可用，不再依赖系统安装。
+        if entry["family"] not in result and directory.joinpath(entry["file"]).is_file():
+            result.append(entry["family"])
     if os.name == "nt":
         result.extend(name for name, filename in SYSTEM_FONTS.items()
                       if os.path.isfile(os.path.join(os.environ["WINDIR"], "Fonts", filename)))
@@ -204,6 +248,10 @@ def _custom_font_available(name):
 def resolve_font(request, weight):
     available = available_fonts()
     preferred = HAN[weight == 700] if request in HAN else request
+    bundled = resolve_bundled_font(preferred)
+    if bundled != preferred and bundled in available:
+        # v1.7（A-1）：常见中文字体名优先命中随包字体，烧录字形真实切换。
+        return bundled, weight, ""
     if preferred in available or (preferred not in (*HAN, *SYSTEM_FONTS)
                                   and _custom_font_available(preferred)):
         return preferred, weight, ""
