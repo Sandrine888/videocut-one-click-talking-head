@@ -57,6 +57,8 @@ Thumbs.db
 
 # Project specific
 *.mp4
+# D 验收样例：仓库内保留对照成片（核验清单 #6）
+!样例_v1.7.1/*.mp4
 *.mov
 *.avi
 *.wav

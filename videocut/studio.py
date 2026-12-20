@@ -293,13 +293,15 @@ def cards(asset, raw, duration, folder, shift_ms=0):
 
 
 def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_ms=0):
-    """16「已讲重点」：C 原话结束后的单行总结卡（位置可换；进阶版 anim_ms>0 时滑入一次）。
+    r"""16「已讲重点」：C 原话结束后的单行总结卡（位置可换；进阶版 anim_ms>0 时滑入一次）。
 
     items 每项：{"text": ≤24 字单行, "start": 秒（取 C 该段原话结束时间）,
-    "duration_ms": 默认 1600（进阶版建议 2000–4000，停留 2–4 秒）,
+    "duration_ms": 默认静态 1600 / 滑入 2500（进阶版建议 2000–4000，停留 2–4 秒）,
     "position": top/left/right/auto, "enabled": 默认 True}。
-    anim_ms=0（默认）保持基础版静态卡；>0 时卡片自侧边滑入并淡入一次，
-    钳制 120–600ms。传入 video/info 且有脸检数据时用 framing.card_placement
+    anim_ms=0（默认）保持基础版静态卡（只写 \pos）；>0 时卡片自侧边滑入并淡入一次
+    （只写 \move，不与之冲突），滑入钳制 120–600ms 且 ≤ 卡片时长 1/3。
+    meta 里的 slide_ms/duration_ms 一律是执行后的有效值，可直接对账画面。
+    传入 video/info 且有脸检数据时用 framing.card_placement
     自动避开人脸与字幕区；检测失败一律回退用户指定（或顶部）位置，绝不猜位。
     位置不足抛 ValueError，提示改位或关闭。返回 {"ass", "meta"}。
     """
@@ -333,7 +335,8 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_
         if not text or len(text) > 24 or "\n" in text or r"\N" in text:
             raise ValueError(f"第 {n} 条总结卡必须是 ≤24 字的单行文本。")
         start = float(item.get("start", 0)) + shift_ms / 1000
-        dur = int(item.get("duration_ms", 1600))
+        # 基础版静态卡默认 1600ms；进阶滑入卡默认 2500ms（约定停留 2–4 秒区间中值）。
+        dur = int(item.get("duration_ms", 2500 if anim_ms else 1600))
         if start < 0 or dur <= 0:
             raise ValueError(f"第 {n} 条总结卡时间无效。")
         position = item.get("position", "auto")
@@ -355,16 +358,28 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_
             raise ValueError(f"第 {n} 条总结卡 position 只能是 top/left/right/auto。")
         slide = ""
         if anim_ms:
+            # 滑入时长钳制 120–600ms，且不超过卡片时长的 1/3（短卡不被动画吞掉）。
             ms = max(120, min(600, int(anim_ms)))
+            ms = max(120, min(ms, dur // 3))
             edge = w if align == 9 else 0  # 右锚点从右侧滑入，其余从左侧
+            # libass 中 \pos 与 \move 冲突时 \pos 生效：动态卡只发 \move，
+            # 落点由 \move 终点 + \an 决定，绝不与 \pos 混写。
             slide = rf"{{\move({edge},{pos_y},{pos_x},{pos_y},0,{ms})\fad({ms},200)}}"
-        subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(start * 1000) + dur,
-                                     layer=12, style="Summary",
-                                     text=rf"{{\an{align}\pos({pos_x},{pos_y})}}" + slide
-                                     + _ass_text(text)))
+            subs.append(pysubs2.SSAEvent(start=int(start * 1000),
+                                         end=int(start * 1000) + dur,
+                                         layer=12, style="Summary",
+                                         text=rf"{{\an{align}}}" + slide
+                                         + _ass_text(text)))
+        else:
+            subs.append(pysubs2.SSAEvent(start=int(start * 1000),
+                                         end=int(start * 1000) + dur,
+                                         layer=12, style="Summary",
+                                         text=rf"{{\an{align}\pos({pos_x},{pos_y})}}"
+                                         + _ass_text(text)))
         meta.append(dict(index=n, text=text, start_ms=int(start * 1000),
                          end_ms=int(start * 1000) + dur, position=position,
-                         slide_ms=int(anim_ms) if anim_ms else 0, status="placed"))
+                         slide_ms=ms if anim_ms else 0, duration_ms=dur,
+                         status="placed"))
     output = out_dir / "summaries.ass"
     subs.save(str(output), encoding="utf-8")
     (out_dir / "summaries_meta.json").write_text(json.dumps(dict(

@@ -191,8 +191,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("不能同时生成建议并应用已有建议。")
         if options.target_orientation not in (None, "portrait", "landscape"):
             raise ValueError("目标画幅只能是 portrait、landscape 或留空。")
-        if options.fit_mode not in ("off", "auto", "crop", "pad", "blurpad"):
-            raise ValueError("缩放/裁切模式只能是 off、auto、crop、pad 或 blurpad。")
+        if options.fit_mode not in ("off", "auto", "crop", "pad", "blurpad", "multi"):
+            raise ValueError("缩放/裁切模式只能是 off、auto、crop、pad、blurpad 或 multi（多人跟拍）。")
         if options.fit_mode != "off" and not options.target_orientation:
             raise ValueError("开启缩放/裁切时请指定目标画幅（portrait 或 landscape）。")
         if not isinstance(options.hotword, str) or len(options.hotword) > 1000:

@@ -253,25 +253,77 @@ def test_summary_cards_slide_is_opt_in(tmp_path):
     asset = fx.render_ass(segs, out_path=tmp_path / "base.ass")
     static = summary_cards(asset, [dict(text="滑入卡", start=4.9)], tmp_path)
     subs = pysubs2.load(str(static["ass"]), encoding="utf-8")
-    assert "\\move" not in [e for e in subs if e.style == "Summary"][0].text
+    ev = [e for e in subs if e.style == "Summary"][0]
+    assert "\\move" not in ev.text and r"\pos(" in ev.text  # 静态卡只 pos
+    assert ev.end - ev.start == 1600  # 基础版默认停留
     moved = summary_cards(asset, [dict(text="滑入卡", start=4.9, duration_ms=2600)],
                           tmp_path, anim_ms=300)
     subs = pysubs2.load(str(moved["ass"]), encoding="utf-8")
     ev = [e for e in subs if e.style == "Summary"][0]
     assert r"\move(" in ev.text and r"\fad(300,200)" in ev.text
+    assert r"\pos(" not in ev.text  # 动态卡只 move，避免 libass 定位指令冲突
     assert ev.end - ev.start == 2600
     assert [m["slide_ms"] for m in moved["meta"]] == [300]
     assert [m["slide_ms"] for m in static["meta"]] == [0]
 
 
+def test_summary_cards_effective_meta_and_defaults(tmp_path):
+    import pysubs2
+    from videocut.render import effects as fx
+    from videocut.studio import summary_cards
+    segs = [dict(index=1, start=0.0, end=5.0, text="第一段内容。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "base2.ass")
+    # 请求 900ms 必须回报钳制后的有效值 600，不能与实际画面不一致
+    result = summary_cards(asset, [dict(text="长动画卡", start=1.0)],
+                           tmp_path, anim_ms=900)
+    meta = result["meta"][0]
+    assert meta["slide_ms"] == 600
+    assert meta["duration_ms"] == 2500  # 进阶滑入卡默认停留 2.5s
+    # 短卡片：动画不得超过时长 1/3（下限 120ms），不被动画吞掉
+    short = summary_cards(asset, [dict(text="短卡", start=1.0, duration_ms=300)],
+                          tmp_path / "s", anim_ms=600)
+    assert short["meta"][0]["slide_ms"] == 120
+    subs = pysubs2.load(str(short["ass"]), encoding="utf-8")
+    assert r"\move(" in [e for e in subs if e.style == "Summary"][0].text
+
+
 def test_tracking_multi_face_modes():
     from videocut.framing import tracking
-    # 每帧两大一小脸：默认拒绝，allow_multi 取最大脸跟踪
+    # 每帧两大一小脸：默认拒绝，allow_multi 取主导主体跟踪
     frames = [[(0.1, 0.1, 0.3, 0.3), (0.5, 0.1, 0.7, 0.3), (0.8, 0.1, 0.85, 0.15)]
               for _ in range(3)]
     assert tracking(frames, 1080, 608)[1] == "multiple_faces"
     path, status = tracking(frames, 1080, 608, allow_multi=True)
     assert status == "tracked_multi" and len(path) == 3
+
+
+def test_tracking_multi_identity_lock():
+    """核验清单 #3：检测框大小交替波动不得反复换人；往复横跳回退安全画幅。"""
+    from videocut.framing import tracking
+    a = (0.05, 0.10, 0.35, 0.40)
+    b = (0.55, 0.10, 0.85, 0.40)
+    frames = [[a, (b[0], b[1], b[2] + .006, b[3] + .006)] if i % 2 == 0
+              else [(a[0] - .006, a[1], a[2], a[3] + .006), b] for i in range(8)]
+    path, status = tracking(frames, 1080, 608, allow_multi=True)
+    assert status == "tracked_multi"
+    xs = [x for _, x in path]
+    assert max(xs) - min(xs) < 608 * .05  # 旧实现这里会 80/296 来回翻
+    # 相近大小交替占主导同样不跳
+    f2 = [[a, (b[0], b[1], b[2] + .01, b[3] + .01)] if i % 2 == 0
+          else [(a[0] - .01, a[1], a[2], a[3] + .01), b] for i in range(8)]
+    xs2 = [x for _, x in tracking(f2, 1080, 608, allow_multi=True)[0]]
+    assert xs2 and max(xs2) - min(xs2) < 608 * .05
+    # 主体离开：滞回后一次性平移可接受，但绝不允许往复跳动
+    leave = [[a, b], [a, b], [a, b], [b], [b], [b], [b]]
+    path3, status3 = tracking(leave, 1080, 608, allow_multi=True)
+    assert status3 in ("tracked_multi", "abrupt_motion")
+    if status3 == "tracked_multi":
+        diffs = [path3[i][1] - path3[i - 1][1] for i in range(1, len(path3))]
+        assert sum(1 for x, y in zip(diffs, diffs[1:])
+                   if x * y < 0 and min(abs(x), abs(y)) > 60.8) < 3
+    # 大幅往复振荡：判为不稳定，交回调用方回退 pad
+    osc = [[(0.22, 0.1, 0.52, 0.3)], [(0.5, 0.1, 0.8, 0.3)]] * 4
+    assert tracking(osc, 1080, 608)[1] == "unstable_track"
 
 
 def test_track_direction_summary():
@@ -281,3 +333,41 @@ def test_track_direction_summary():
     assert track_direction([(0, 100), (1, 500)], 600) == "left_to_right"
     assert track_direction([(0, 500), (1, 100)], 600) == "right_to_left"
 
+
+def test_summary_card_slide_renders_real_displacement(tmp_path):
+    """核验清单 #1：用真实 libass 渲染帧验证滑入起点/中点/终点确实位移。"""
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg required for pixel checks")
+    from videocut.media import with_bundled_fonts
+    from videocut.render import effects as fx
+    from videocut.studio import summary_cards
+    segs = [dict(index=1, start=0.0, end=1.0, text="第一段内容。")]
+    asset = fx.render_ass(segs, out_path=tmp_path / "slide_base.ass")
+    res = summary_cards(asset, [dict(text="滑入测试", start=2.0, duration_ms=1000)],
+                        tmp_path, anim_ms=300)
+    w, h = 270, 480  # 1/4 缩放：libass 等比位移，锚点 0→540 映射为 0→135
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=black:s={w}x{h}:r=25:d=3",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(tmp_path / "slide_bg.mp4")], check=True)
+
+    def center(t):  # -copyts 保留原时间戳，libass 才能落在正确 cue 上
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-copyts", "-ss", str(t),
+             "-i", str(tmp_path / "slide_bg.mp4"), "-vf",
+             with_bundled_fonts(f"ass={res['ass'].name}"), "-frames:v", "1",
+             "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+            capture_output=True, check=True, cwd=tmp_path)
+        px = proc.stdout
+        xs = [x for y in range(h) for x in range(w)
+              if abs(px[y * w + x] - px[0]) > 24]
+        assert xs, f"t={t} 无可见像素"
+        return (min(xs) + max(xs)) / 2
+
+    c0, c1, c2, c3 = (center(t) for t in (2.04, 2.16, 2.36, 2.52))
+    assert c1 - c0 > 5, (c0, c1)          # 起段在移动
+    assert c2 - c1 > 5, (c1, c2)          # 中段仍在移动
+    assert abs(c3 - c2) <= 2, (c2, c3)    # 到位后停住
+    assert abs(c2 - 135) <= 2, c2  # 终点即卡片锚点（居中位）

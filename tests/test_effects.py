@@ -776,9 +776,26 @@ def test_quote_float_is_opt_in(tmp_path):
     base = _render_ass_tmp(tmp_path, segs)  # quote_ms 默认 0 → 无 move 标签
     assert "\\move" not in base[0].text
     out = _render_ass_tmp(tmp_path, segs, template={"effects": {"quote_ms": 150}})
-    assert r"\move(" in out[0].text and r"\fad(150,0)" in out[0].text
+    assert r"\move(" in out[0].text and r"\fad(100,0)" in out[0].text
+    assert out[0].text.count("\\fad") == 1 and out[0].text.count("\\move") == 1  # 只一组淡入/上浮
     assert "\\move" not in out[1].text  # 非金句条不受影响
-    assert len(out) == 2 and out[0].text.count("\\move") == 1  # 只上浮一次
+    assert len(out) == 2
+
+
+def test_quote_single_fade_with_highlight_split_and_fade_off(tmp_path):
+    # 金句 + 词级时间：合并为单事件，移动不落在分出的半截事件上
+    segs = [_seg(0, 5, text="FunASR 坚持就是胜利。", quote=True, highlight_at=2.0)]
+    out = _render_ass_tmp(tmp_path, segs, template={"effects": {"quote_ms": 150}})
+    assert len(out) == 1
+    assert out[0].text.count("\\fad") == 1 and out[0].text.count("\\move") == 1
+    # 淡入关闭时金句仍「上浮淡入一次」：借用 quote_ms 作唯一淡入
+    off = _render_ass_tmp(tmp_path, segs,
+                          template={"effects": {"quote_ms": 150, "fade_in_ms": 0}})
+    assert off[0].text.count("\\fad") == 1 and r"\fad(150,0)" in off[0].text
+    # 普通字幕不受影响：仍是原有单组淡入
+    plain = _render_ass_tmp(tmp_path, [_seg(0, 5, text="FunASR 的用法。")],
+                            template={"effects": {"quote_ms": 150, "fade_in_ms": 0}})
+    assert len(plain) == 1 and "\\move" not in plain[0].text and "\\fad" not in plain[0].text
 
 
 def test_quote_ms_clamped_and_validated():

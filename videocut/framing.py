@@ -62,17 +62,64 @@ def _dominant(boxes):
     return max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
 
 
+def _iou(a, b):
+    ix = min(a[2], b[2]) - max(a[0], b[0])
+    iy = min(a[3], b[3]) - max(a[1], b[1])
+    if ix <= 0 or iy <= 0:
+        return 0.0
+    inter = ix * iy
+    union = ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+    return inter / union if union > 0 else 0.0
+
+
+def _subject_series(frames):
+    """多人画面按身份连续性锁定主导主体（IoU 关联 + 换人滞回）。
+
+    每帧只保留一条被跟踪的脸：优先延续上一帧主体（IoU≥.3 视为同一人）；
+    主体被遮挡时沿用旧框占位；只有当另一张脸连续 2 个采样占主导且与当前
+    主体几乎无重叠（IoU<.15）时才换人。检测框大小的轻微交替不会来回切换。
+    注意：这是「视觉主导者」而非「正在讲话的人」，与 C 说话人信息的对应
+    须由上层显式指定，不能默认最大脸=说话人。
+    """
+    series, current, pending, pending_n = [], None, None, 0
+    for boxes in frames:
+        if not boxes:
+            series.append([current] if current else [])  # 遮挡/漏检：沿用旧主体
+            continue
+        if current is None:
+            current = _dominant(boxes)
+            series.append([current])
+            continue
+        best = max(boxes, key=lambda b: _iou(b, current))
+        if _iou(best, current) >= .3:
+            current, pending, pending_n = best, None, 0
+            series.append([best])
+            continue
+        cand = _dominant(boxes)
+        if pending is not None and _iou(cand, pending) >= .3:
+            pending_n += 1
+        else:
+            pending, pending_n = cand, 1
+        if pending_n >= 2 and _iou(cand, current) < .15:
+            current, pending, pending_n = cand, None, 0
+            series.append([current])
+        else:
+            series.append([current])  # 滞回期内维持旧主体，不跟跳
+    return series
+
+
 def tracking(frames, width, crop_width, *, allow_multi=False):
     """Require one consistently visible subject. Clamp smoothing to safe face bounds.
 
-    进阶版：allow_multi=True 时多人画面按每帧最大脸（主导主体）跟踪，
-    状态回报为 tracked_multi；默认仍拒绝多人，保持基础版行为不变。
+    进阶版：allow_multi=True 时多人画面用 _subject_series 身份锁定跟踪主导主体
+    （IoU 关联 + 换人滞回，防检测框大小抖动换人），大幅往复横跳返回
+    unstable_track 由调用方回退安全画幅；默认仍拒绝多人，保持基础版行为不变。
     """
     has_multi = any(len(boxes) > 1 for boxes in frames)
     if has_multi and not allow_multi:
         return [], "multiple_faces"
     if has_multi:
-        frames = [[_dominant(boxes)] if boxes else [] for boxes in frames]
+        frames = _subject_series(frames)
     valid = [(i, boxes[0]) for i, boxes in enumerate(frames) if len(boxes) == 1]
     if len(valid) < max(2, len(frames) * .75):
         return [], "low_coverage"
@@ -95,6 +142,11 @@ def tracking(frames, width, crop_width, *, allow_multi=False):
         if track and abs(x - track[-1][1]) < crop_width * .025:
             x = max(minimum, min(maximum, track[-1][1]))
         track.append((index / SAMPLES, x))
+    diffs = [track[i][1] - track[i - 1][1] for i in range(1, len(track))]
+    swings = sum(1 for a, b in zip(diffs, diffs[1:])
+                 if a * b < 0 and min(abs(a), abs(b)) > crop_width * .1)
+    if swings >= 3:
+        return [], "unstable_track"  # 反复横跳：交回调用方走安全画幅
     return track, ("tracked_multi" if has_multi else "tracked")
 
 
