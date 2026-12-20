@@ -292,14 +292,16 @@ def cards(asset, raw, duration, folder, shift_ms=0):
     return output
 
 
-def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None):
-    """16「已讲重点」：C 原话结束后的单行静态总结卡（无入场动画，位置可换）。
+def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None, anim_ms=0):
+    """16「已讲重点」：C 原话结束后的单行总结卡（位置可换；进阶版 anim_ms>0 时滑入一次）。
 
     items 每项：{"text": ≤24 字单行, "start": 秒（取 C 该段原话结束时间）,
-    "duration_ms": 默认 1600, "position": top/left/right/auto, "enabled": 默认 True}。
-    传入 video/info 且有脸检数据时用 framing.card_placement 自动避开人脸与字幕区；
-    检测失败一律回退用户指定（或顶部）位置，绝不猜位。位置不足抛 ValueError，
-    提示改位或关闭。返回 {"ass": 路径, "meta": 卡片时间列表}。
+    "duration_ms": 默认 1600（进阶版建议 2000–4000，停留 2–4 秒）,
+    "position": top/left/right/auto, "enabled": 默认 True}。
+    anim_ms=0（默认）保持基础版静态卡；>0 时卡片自侧边滑入并淡入一次，
+    钳制 120–600ms。传入 video/info 且有脸检数据时用 framing.card_placement
+    自动避开人脸与字幕区；检测失败一律回退用户指定（或顶部）位置，绝不猜位。
+    位置不足抛 ValueError，提示改位或关闭。返回 {"ass", "meta"}。
     """
     import pysubs2
     from .subtitle_style import _ass_text
@@ -351,12 +353,18 @@ def summary_cards(asset, items, folder, shift_ms=0, video=None, info=None):
             pos_x, pos_y = slot["x"], slot["y"]
         elif position not in {"top", "auto"}:
             raise ValueError(f"第 {n} 条总结卡 position 只能是 top/left/right/auto。")
+        slide = ""
+        if anim_ms:
+            ms = max(120, min(600, int(anim_ms)))
+            edge = w if align == 9 else 0  # 右锚点从右侧滑入，其余从左侧
+            slide = rf"{{\move({edge},{pos_y},{pos_x},{pos_y},0,{ms})\fad({ms},200)}}"
         subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(start * 1000) + dur,
                                      layer=12, style="Summary",
-                                     text=rf"{{\an{align}\pos({pos_x},{pos_y})}}" + _ass_text(text)))
+                                     text=rf"{{\an{align}\pos({pos_x},{pos_y})}}" + slide
+                                     + _ass_text(text)))
         meta.append(dict(index=n, text=text, start_ms=int(start * 1000),
                          end_ms=int(start * 1000) + dur, position=position,
-                         status="placed"))
+                         slide_ms=int(anim_ms) if anim_ms else 0, status="placed"))
     output = out_dir / "summaries.ass"
     subs.save(str(output), encoding="utf-8")
     (out_dir / "summaries_meta.json").write_text(json.dumps(dict(

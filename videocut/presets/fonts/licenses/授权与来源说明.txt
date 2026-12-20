@@ -1,0 +1,111 @@
+﻿商用字体素材包 2026
+============================================================
+
+规模：80 个字体家族 / 287 个字体文件（TTF / OTF 全字库，约 942 MB）
+授权：全部为「可免费商用」字体 —— 开源许可（SIL OFL 1.1 / Apache 2.0）
+      或字体厂商官方免费商用授权（阿里、小米、华为、OPPO、vivo、淘宝等）。
+      个人练手、商业项目（海报 / 包装 / 电商 / 广告 / 视频 / APP / 网页 / 出版）均可使用。
+
+
+一、使用须知（重要）
+------------------------------------------------------------
+1. 任何情况下都不得单独转售、出租或打包贩卖「字体文件本身」；字体用于设计作品、
+   产品、内容变现等均属正常商用场景。
+2. SIL OFL 1.1 字体：可自由使用、修改、再分发。再分发时必须随附原始授权文件与
+   版权声明；若修改了字形，不得继续使用原「保留字体名（Reserved Font Name）」。
+3. 厂商免费商用协议字体（阿里巴巴普惠体、MiSans、HarmonyOS Sans、OPPO Sans、
+   vivo Sans、阿里妈妈系列、淘宝买菜体、猫啃网系列等）：使用前请阅读对应官方协议，
+   常见要求为「不得修改字形、不得单独售卖字体、不得用于商标注册」。
+4. 商标注册 / 品牌 logo 长期使用：建议优先选 OFL 字体，并自行核查目标字体最新条款。
+5. 包内保留了可获取到的原始授权文件（文件名以「授权-」开头）；厂商协议字体未随附
+   文本，请以其官网条款为准。
+
+二、关于「可变字体」
+------------------------------------------------------------
+文件名带方括号（如 Inter[opsz,wght].ttf、Sora[wght].ttf）的是可变字体，
+一个文件包含全部字重。Figma、PS / AI 2023+、Sketch 新版可直接调字重；
+旧版软件只会识别默认字重。Barlow、Poppins、Roboto、Red Hat Display、Spectral、
+Zilla Slab、JetBrains Mono、Cascadia Code、MiSans Latin 等已附完整静态字重。
+
+
+三、字体清单与授权
+------------------------------------------------------------
+【01 黑体】
+字体                              文件数  授权            来源项目
+思源黑体 SC                        7     SIL OFL 1.1     Adobe / Google Source Han Sans
+阿里巴巴普惠体 3.0                  10    厂商免费商用      阿里妈妈 Alibaba PuHuiTi 3.0
+MiSans                            10    厂商免费商用      小米 MiSans
+HarmonyOS Sans SC                  6    厂商免费商用      华为 HarmonyOS Sans
+OPPO Sans 4.0                      1    厂商免费商用      OPPO 官方
+vivo Sans SC                       1    厂商免费商用      vivo 官方
+未来荧黑 Glow Sans SC               9     SIL OFL 1.1     welai/glow-sans
+猫啃什锦黑                          2    免费商用          猫啃网
+
+【02 宋体 / 楷体】
+字体                              文件数  授权            来源项目
+思源宋体 SC                        7     SIL OFL 1.1     Adobe / Google Source Han Serif
+霞鹜文楷 LXGW WenKai               3     SIL OFL 1.1     lxgw/LxgwWenKai（Light/Regular/Medium）
+猫啃网风雅宋                        1    免费商用          猫啃网
+司音宋                             2    免费商用          开源个人项目
+唐现彬宋                            1    免费商用          开源个人项目
+马善政毛笔楷书                       1     SIL OFL 1.1     Google Fonts Ma Shan Zheng
+
+【03 展示 / 手写】
+字体                              文件数  授权            来源项目
+得意黑 Smiley Sans                  2     SIL OFL 1.1     atelier-anchor/smiley-sans
+铁蒺藜体                            2     SIL OFL 1.1     开源项目 TieJinLiTi
+霞鹜漫黑 LXGW Marker Gothic         1     SIL OFL 1.1     lxgw/LxgwMarkerGothic
+猫啃珠圆体                          1    免费商用          猫啃网
+猫啃故障黑                          1    免费商用          猫啃网
+龙藏体 Long Cang                    1     SIL OFL 1.1     Google Fonts
+志莽行书 Zhi Mang Xing              1     SIL OFL 1.1     Google Fonts
+柳建毛草 Liu Jian Mao Cao           1     SIL OFL 1.1     Google Fonts
+辰宇落雁体                          1     SIL OFL 1.1     开源个人项目
+莫顾古风体                          1    免费商用          开源个人项目
+阿里妈妈刀隶体                       1    免费商用          阿里妈妈
+阿里妈妈数黑体                       2    免费商用          阿里妈妈
+阿里妈妈方圆体                       1    免费商用          阿里妈妈（可变字体）
+淘宝买菜体                          1    免费商用          阿里巴巴
+俐方体 11 号 Cubic 11               1     SIL OFL 1.1     开源项目
+目哉像素                            2     SIL OFL 1.1     开源项目
+玲珑黑 WD-XL Lubrifont             1     SIL OFL 1.1     Google Fonts
+
+【04 英文】（除注明外均为 SIL OFL 1.1，来自 Google Fonts）
+无衬线：
+  Inter(2)  Montserrat(2)  Poppins(18)  Manrope(1)  Space Grotesk(1)  DM Sans(2)
+  Outfit(1)  Figtree(2)  Plus Jakarta Sans(2)  Urbanist(2)  Sora(1)  Work Sans(2)
+  Nunito(2)  Rubik(2)  Karla(2)  Josefin Sans(2)  Archivo(2)  Barlow(18)
+  MiSans Latin(10，小米厂商免费商用)  Roboto(20，Apache 2.0)
+  Red Hat Display(20)  Oswald(1)  Anton(1)  Bebas Neue(1)  Syne(1)  Unbounded(1)
+  Bricolage Grotesque(1)
+衬线：
+  Playfair Display(2)  Lora(2)  Merriweather(2)  Cormorant Garamond(2)
+  Libre Baskerville(2)  Zilla Slab(10)  Spectral(14)  EB Garamond(2)
+  Source Serif 4(2)  Instrument Serif(2)  Fraunces(2)
+展示 / 手写：
+  Abril Fatface(1)  Alfa Slab One(1)  Righteous(1)  Pacifico(1)  Great Vibes(1)
+  Dancing Script(1)  Caveat(1)
+等宽（代码 / 表格）：
+  JetBrains Mono(16)  Cascadia Code(12)  Space Mono(4)  Courier Prime(4)
+
+
+四、安装方法
+------------------------------------------------------------
+Windows：全选字体文件 → 右键「安装」（或「为所有用户安装」）；
+         也可复制到 C:\Windows\Fonts。
+macOS：双击字体文件 → 字体册 → 「安装字体」。
+Figma / Sketch：安装到系统后重启软件，即可在字体列表中搜到。
+
+五、网页使用建议
+------------------------------------------------------------
+中文字体全字库动辄 10MB+，直接上网页会很慢。建议用 fonttools / glyphhanger
+按实际用字子集化并转成 WOFF2 后再引用；英文可变字体可直接用 woff2 版本。
+
+
+六、来源与核对
+------------------------------------------------------------
+开源字体：GitHub 对应项目（google/fonts、adobe-fonts、lxgw、atelier-anchor、
+welai 等）。
+厂商字体：阿里妈妈字体平台、小米 MiSans 官网、华为 HarmonyOS 开发者、
+OPPO / vivo 官方设计页面、猫啃网 maoken.com。
+条款可能更新，正式商用前建议再核对一次官方最新授权说明。

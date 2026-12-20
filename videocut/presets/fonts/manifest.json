@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "owner": "D",
+  "note": "烧录字体目录清单。family 为字体内部名（libass/系统按此选字），aliases 为界面与旧模板常见写法。全部免费商用，再分发须随附 licenses/ 授权说明；OFL 字体另见 OFL.txt 与 licenses/LXGW-授权-OFL.txt。",
+  "fonts": [
+    {"file": "SourceHanSansSC-Medium.otf", "family": "Source Han Sans SC", "display": "思源黑体", "weight": "Medium", "style": "黑体/无衬线", "aliases": ["黑体", "微软雅黑", "SimHei", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "sans-serif", "Source Han Sans CN"], "license": "SIL OFL 1.1"},
+    {"file": "SourceHanSansSC-Bold.otf", "family": "Source Han Sans SC", "display": "思源黑体 粗体", "weight": "Bold", "style": "黑体/无衬线", "aliases": [], "license": "SIL OFL 1.1"},
+    {"file": "SourceHanSerifSC-Regular.otf", "family": "Source Han Serif SC", "display": "思源宋体", "weight": "Regular", "style": "宋体/衬线", "aliases": ["宋体", "SimSun", "宋", "Noto Serif SC", "serif", "Source Han Serif CN"], "license": "SIL OFL 1.1"},
+    {"file": "LXGWWenKai-Regular.ttf", "family": "霞鶩文楷", "display": "霞鹜文楷", "weight": "Regular", "style": "楷体", "aliases": ["楷体", "KaiTi", "STKaiti", "LXGW WenKai", "霞鹜文楷"], "license": "SIL OFL 1.1"},
+    {"file": "MiSans-Regular.otf", "family": "MiSans", "display": "小米妙享", "weight": "Regular", "style": "现代无衬线", "aliases": ["小米", "Xiaomi"], "license": "厂商免费商用（不得修改字形/单独售卖）"},
+    {"file": "SmileySans-Oblique.ttf", "family": "Smiley Sans", "display": "得意黑", "weight": "Oblique", "style": "展示/标题", "aliases": ["得意黑"], "license": "SIL OFL 1.1（保留字体名）"},
+    {"file": "猫啃珠圆体 MaokenZhuyuanTi.ttf", "family": "猫啃珠圆体", "display": "猫啃珠圆体", "weight": "Regular", "style": "圆体", "aliases": ["圆体", "幼圆", "YouYuan", "MaokenZhuyuanTi"], "license": "免费商用（猫啃网，不得修改字形/单独售卖）"}
+  ],
+  "coverage_note": "饕餮麒麟龘靐齉 全字覆盖：思源黑体/思源宋体/霞鹜文楷/MiSans；得意黑缺 龘靐、珠圆体缺 龘靐齉，烧录时由 libass 逐字回退到同目录思源黑体，不出现豆腐块。"
+}

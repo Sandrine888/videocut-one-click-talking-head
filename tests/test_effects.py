@@ -729,3 +729,93 @@ def test_effects_off_removes_all_animation(tmp_path):
                         effects_on=False)
     text = pysubs2.load(str(out), encoding="utf-8")[0].text
     assert "\\fad" not in text and "\\1c" not in text
+
+
+# ---------------------------------------------------------------- D-1 中文数字高亮
+def test_pick_highlight_chinese_numeral_with_measure():
+    assert fx.pick_highlight_word("我们走访了十二个社区") == "十二个"
+    assert fx.pick_highlight_word("收回十二份调查材料") == "十二份"
+    assert fx.pick_highlight_word("坚持了三十天") == "三十天"
+
+
+def test_pick_highlight_chinese_numeral_needs_measure():
+    for text in ("一切都会好的", "是否可行", "第三阶段", "一二三四"):
+        assert fx.pick_highlight_word(text) is None, text
+
+
+def test_pick_highlight_digits_beat_chinese_numerals():
+    assert fx.pick_highlight_word("第12个和第 3 项") == "12"
+
+
+def test_pick_highlight_glossary_beats_chinese_numeral():
+    assert fx.pick_highlight_word("十二个社区都用 ASR 转写") == "ASR"
+
+
+def test_chinese_numeral_highlight_in_ass_and_metadata(tmp_path):
+    segs = [_seg(0, 6, text="我们走访了十二个社区。")]
+    events = _render_ass_tmp(tmp_path, segs)
+    assert "十二个" in events[0].text and "\\c&H" in events[0].text
+    meta = fx.highlight_metadata(segs)
+    assert meta[0]["highlight_word"] == "十二个"
+
+
+def test_burn_font_resolves_ui_names(tmp_path):
+    assert fx._burn_font("宋体") == "Source Han Serif SC"
+    assert fx._burn_font("楷体") == "霞鶩文楷"
+    assert fx._burn_font("Arial") == "Arial"
+    out = fx.render_ass([_seg(0, 5)], template={"font": {"name": "宋体"}},
+                        out_path=tmp_path / "f.ass")
+    import pysubs2 as _p
+    subs = _p.load(str(out), encoding="utf-8")
+    assert subs.styles["Default"].fontname == "Source Han Serif SC"
+
+
+# ---------------------------------------------------------------- 进阶版动效
+def test_quote_float_is_opt_in(tmp_path):
+    segs = [_seg(0, 5, text="坚持就是胜利。", quote=True), _seg(6, 10)]
+    base = _render_ass_tmp(tmp_path, segs)  # quote_ms 默认 0 → 无 move 标签
+    assert "\\move" not in base[0].text
+    out = _render_ass_tmp(tmp_path, segs, template={"effects": {"quote_ms": 150}})
+    assert r"\move(" in out[0].text and r"\fad(150,0)" in out[0].text
+    assert "\\move" not in out[1].text  # 非金句条不受影响
+    assert len(out) == 2 and out[0].text.count("\\move") == 1  # 只上浮一次
+
+
+def test_quote_ms_clamped_and_validated():
+    tpl = fx.load_template({"effects": {"quote_ms": 30}})
+    assert tpl["effects"]["quote_ms"] == 80
+    assert fx.load_template({"effects": {"quote_ms": 5000}})["effects"]["quote_ms"] == 600
+    assert fx.load_template({"effects": {"quote_ms": 0}})["effects"]["quote_ms"] == 0
+    with pytest.raises(fx.InputError):
+        fx.load_template({"effects": {"quote_ms": True}})
+    with pytest.raises(fx.InputError):
+        fx.validate_segments([_seg(0, 5, quote="yes")])
+
+
+def test_transition_push_and_wipe_defaults():
+    plan = fx.transition_plan([6, 6, 6], "push")
+    assert plan["mode"] == "push" and plan["fade_ms"] == 300
+    assert plan["overlaps"] == [0.3, 0.3] and plan["total_overlap"] == 0.6
+    plan = fx.transition_plan([6, 6], "wipe", fade_ms=100)  # 钳到下限 250
+    assert plan["fade_ms"] == 250
+    plan = fx.transition_plan([6, 6], "wipe", fade_ms=900)  # 钳到上限 400
+    assert plan["fade_ms"] == 400
+    assert fx.TRANSITION_MODES == ("cut", "crossfade", "push", "wipe")
+
+
+@_SKIP_FFMPEG
+def test_apply_transitions_push_shortens_once(tmp_path):
+    clips = []
+    for i, d in enumerate((2, 3)):
+        c = tmp_path / f"c{i}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        f"testsrc=size=320x240:rate=25:duration={d}",
+                        "-f", "lavfi", "-i", f"sine=frequency={300+i*100}:duration={d}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac",
+                        "-shortest", str(c)], check=True, capture_output=True)
+        clips.append(c)
+    res = fx.apply_transitions(clips, tmp_path / "push.mp4", "push", 300)
+    assert abs(res["duration"] - (5 - 0.3)) < 0.15
+    assert res["plan"]["overlaps"] == [0.3]
+
+

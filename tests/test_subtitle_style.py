@@ -28,7 +28,10 @@ class SubtitleStyleTests(unittest.TestCase):
         self.assertEqual(load_style(1280, 720, template=template).margin_x, 154)
 
     def test_font_name_is_validated_and_applied_to_style(self):
-        self.assertEqual(load_style(720, 1280, font="KaiTi").font, "KaiTi")
+        # A-1：随包可命中的界面字体名解析为内部字族；requested_font 保留用户原始输入
+        self.assertEqual(load_style(720, 1280, font="KaiTi").font, "霞鶩文楷")
+        fancy = load_style(720, 1280, font="FancyFace")
+        self.assertEqual(fancy.requested_font, "FancyFace")
         self.assertEqual(normalize_font_name("  Microsoft YaHei  "), "Microsoft YaHei")
         for bad in ("KaiTi,Red", "KaiTi\nRed", "KaiTi{}", "C:/fonts/kaiti.ttf"):
             with self.subTest(font=bad):
@@ -165,3 +168,48 @@ class SubtitleStyleTests(unittest.TestCase):
             failed = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(failed["failed_cues"], 1)
             self.assertFalse(failed["rendered"])
+
+
+class BundledFontManifestTests(unittest.TestCase):
+    """A-1：随包字体清单与界面字体名→内部字族名解析（烧录端真实换字形）。"""
+
+    def test_manifest_files_exist_and_families_unique(self):
+        from videocut.subtitle_style import bundled_fonts
+        fonts = bundled_fonts()
+        self.assertGreaterEqual(len(fonts), 6)
+        directory = Path(__file__).resolve().parent.parent / "videocut" / "presets" / "fonts"
+        seen = set()
+        for entry in fonts:
+            self.assertTrue((directory / entry["file"]).is_file(), entry["file"])
+            self.assertTrue(entry["family"])
+            self.assertTrue(entry.get("license"))
+            seen.add((entry["family"], entry.get("weight")))
+        self.assertEqual(len(seen), len(fonts))
+
+    def test_common_names_resolve_to_bundled_families(self):
+        from videocut.subtitle_style import resolve_bundled_font
+        cases = {
+            "宋体": "Source Han Serif SC", "SimSun": "Source Han Serif SC",
+            "楷体": "霞鶩文楷", "STKaiti": "霞鶩文楷", "霞鹜文楷": "霞鶩文楷",
+            "圆体": "猫啃珠圆体", "幼圆": "猫啃珠圆体",
+            "黑体": "Source Han Sans SC", "微软雅黑": "Source Han Sans SC",
+            "Microsoft YaHei": "Source Han Sans SC",
+            "得意黑": "Smiley Sans", "MiSans": "MiSans",
+        }
+        for name, family in cases.items():
+            self.assertEqual(resolve_bundled_font(name), family, name)
+
+    def test_unknown_and_empty_pass_through(self):
+        from videocut.subtitle_style import resolve_bundled_font
+        self.assertEqual(resolve_bundled_font("Arial"), "Arial")
+        self.assertEqual(resolve_bundled_font(""), "")
+        self.assertIsNone(resolve_bundled_font(None) or None)
+        with self.assertRaises(ValueError):
+            resolve_bundled_font("C:/fonts/x.ttf")
+
+    def test_load_style_uses_resolved_family(self):
+        style = load_style(960, 544, font="宋体")
+        self.assertEqual(style.font, "Source Han Serif SC")
+        ass, _ = build_ass([SubtitleCue("1", 0, 900, "测试")], style)
+        self.assertIn("Style: RoleA,Source Han Serif SC,", ass)
+
