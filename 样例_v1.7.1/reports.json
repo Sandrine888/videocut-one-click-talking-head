@@ -1,0 +1,345 @@
+{
+  "mover_tracked": {
+    "mode": "crop",
+    "filter": "sendcmd=f=track.txt,crop=404:720:456:0,scale=1080:1920,setsar=1,format=yuv420p",
+    "crop": [
+      456,
+      0,
+      404,
+      720
+    ],
+    "subject_box_px": null,
+    "subject_kept": true,
+    "tracking": {
+      "status": "tracked",
+      "samples": 18,
+      "points": 18,
+      "direction": "right_to_left",
+      "points_px": [
+        [
+          0.0,
+          456
+        ],
+        [
+          0.333,
+          456
+        ],
+        [
+          0.667,
+          430
+        ],
+        [
+          1.0,
+          414
+        ],
+        [
+          1.333,
+          398
+        ],
+        [
+          1.667,
+          380
+        ],
+        [
+          2.0,
+          364
+        ],
+        [
+          2.333,
+          348
+        ],
+        [
+          2.667,
+          334
+        ],
+        [
+          3.0,
+          316
+        ],
+        [
+          3.333,
+          300
+        ],
+        [
+          3.667,
+          282
+        ],
+        [
+          4.0,
+          266
+        ],
+        [
+          4.333,
+          248
+        ],
+        [
+          4.667,
+          232
+        ],
+        [
+          5.0,
+          214
+        ],
+        [
+          5.333,
+          196
+        ],
+        [
+          5.667,
+          196
+        ]
+      ]
+    },
+    "src_res": [
+      980,
+      720
+    ],
+    "dst_res": [
+      1080,
+      1920
+    ],
+    "video": "C:\\Users\\gjx81\\AppData\\Local\\Temp\\coop_d\\样例_v1.7.1\\mover_pad.mp4",
+    "skipped": false
+  },
+  "mover_noface": {
+    "mode": "crop",
+    "filter": "crop=404:720:288:0,scale=1080:1920,format=yuv420p",
+    "crop": [
+      288,
+      0,
+      404,
+      720
+    ],
+    "subject_box_px": [
+      304,
+      101,
+      372,
+      295
+    ],
+    "subject_kept": true,
+    "tracking": {
+      "status": "disabled",
+      "samples": 0,
+      "points": 0,
+      "direction": "none",
+      "points_px": []
+    },
+    "src_res": [
+      980,
+      720
+    ],
+    "dst_res": [
+      1080,
+      1920
+    ],
+    "video": "C:\\Users\\gjx81\\AppData\\Local\\Temp\\coop_d\\样例_v1.7.1\\mover_noface.mp4",
+    "skipped": false
+  },
+  "quote": {
+    "fad_count_on_quote": 2,
+    "move_tags": [
+      "{\\move(540,1656,540,1632,0,150)}{\\fad(100,0)}坚持就是胜利。"
+    ]
+  },
+  "card": {
+    "slide_meta": [
+      {
+        "index": 1,
+        "text": "已讲重点：走访十二社区",
+        "start_ms": 2600,
+        "end_ms": 5200,
+        "position": "auto",
+        "slide_ms": 300,
+        "duration_ms": 2600,
+        "status": "placed"
+      }
+    ],
+    "static_meta": [
+      {
+        "index": 1,
+        "text": "已讲重点：走访十二社区",
+        "start_ms": 2600,
+        "end_ms": 5200,
+        "position": "auto",
+        "slide_ms": 0,
+        "duration_ms": 2600,
+        "status": "placed"
+      }
+    ]
+  },
+  "duet": {
+    "detect": "detected",
+    "track": "tracked_multi",
+    "points": 18,
+    "xs": [
+      160,
+      160,
+      160,
+      160,
+      146,
+      146,
+      128,
+      150,
+      162,
+      162,
+      162,
+      162,
+      162,
+      162,
+      162,
+      162,
+      162,
+      162
+    ]
+  },
+  "duet_fit": {
+    "mode": "crop",
+    "filter": "sendcmd=f=track.txt,crop=404:720:160:0,scale=1080:1920,setsar=1,format=yuv420p",
+    "crop": [
+      160,
+      0,
+      404,
+      720
+    ],
+    "subject_box_px": null,
+    "subject_kept": true,
+    "tracking": {
+      "status": "tracked_multi",
+      "samples": 18,
+      "points": 18,
+      "direction": "stationary",
+      "points_px": [
+        [
+          0.0,
+          160
+        ],
+        [
+          0.333,
+          160
+        ],
+        [
+          0.667,
+          160
+        ],
+        [
+          1.0,
+          160
+        ],
+        [
+          1.333,
+          146
+        ],
+        [
+          1.667,
+          146
+        ],
+        [
+          2.0,
+          130
+        ],
+        [
+          2.333,
+          150
+        ],
+        [
+          2.667,
+          162
+        ],
+        [
+          3.0,
+          162
+        ],
+        [
+          3.333,
+          162
+        ],
+        [
+          3.667,
+          162
+        ],
+        [
+          4.0,
+          162
+        ],
+        [
+          4.333,
+          162
+        ],
+        [
+          4.667,
+          162
+        ],
+        [
+          5.0,
+          162
+        ],
+        [
+          5.333,
+          162
+        ],
+        [
+          5.667,
+          162
+        ]
+      ]
+    },
+    "src_res": [
+      1280,
+      720
+    ],
+    "dst_res": [
+      1080,
+      1920
+    ],
+    "video": "C:\\Users\\gjx81\\AppData\\Local\\Temp\\coop_d\\样例_v1.7.1\\duet_multi.mp4",
+    "skipped": false
+  },
+  "transition_push_left": {
+    "mode": "push",
+    "fade_ms": 300,
+    "direction": "left",
+    "overlaps": [
+      0.3,
+      0.3
+    ],
+    "fallbacks": [],
+    "total_overlap": 0.6,
+    "duration": 7.2
+  },
+  "transition_push_right": {
+    "mode": "push",
+    "fade_ms": 300,
+    "direction": "right",
+    "overlaps": [
+      0.3,
+      0.3
+    ],
+    "fallbacks": [],
+    "total_overlap": 0.6,
+    "duration": 7.2
+  },
+  "transition_wipe_left": {
+    "mode": "wipe",
+    "fade_ms": 300,
+    "direction": "left",
+    "overlaps": [
+      0.3,
+      0.3
+    ],
+    "fallbacks": [],
+    "total_overlap": 0.6,
+    "duration": 7.2
+  },
+  "transition_wipe_right": {
+    "mode": "wipe",
+    "fade_ms": 300,
+    "direction": "right",
+    "overlaps": [
+      0.3,
+      0.3
+    ],
+    "fallbacks": [],
+    "total_overlap": 0.6,
+    "duration": 7.2
+  }
+}

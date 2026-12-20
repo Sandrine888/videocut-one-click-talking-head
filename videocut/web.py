@@ -477,7 +477,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     edited_subtitles = data.get('edited_subtitles')
                     if mode not in ('quick', 'advanced') or type(auto) is not bool or type(local_review) is not bool or not isinstance(ids, list) or any(type(i) is not int for i in ids):
                         raise ValueError('无效的剪辑选项。')
-                    if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad', 'blurpad'):
+                    if target_orientation not in (None, 'portrait', 'landscape') or fit_mode not in ('off', 'auto', 'crop', 'pad', 'blurpad', 'multi'):
                         raise ValueError('无效的画幅缩放/裁切选项。')
                     if fit_mode != 'off' and not target_orientation:
                         raise ValueError('开启缩放/裁切时请指定目标画幅。')

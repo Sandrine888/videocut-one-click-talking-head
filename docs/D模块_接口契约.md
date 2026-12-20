@@ -1,4 +1,4 @@
-# D 模块 · 跨模块接口契约 v1.7
+# D 模块 · 跨模块接口契约 v1.7.1
 
 > 目的：D（视频动效）与 A（模板配置）/ B（剪辑）/ C（字幕断句）/ E（合成导出）配对。
 > 实现位置：`videocut/render/effects.py`（Python）；CLI：`python -m videocut.render.effects`。
@@ -330,3 +330,30 @@ python -m videocut.render.effects --video 横片.mp4 --srt x.srt --orientation p
   transition_push.mp4、transition_wipe.mp4（均 7.400s）。
 - 待协作：A 前端字体下拉改读 manifest；C 继续推进数字规范化（D 兜底不冲突）；
   B 透传 quote/audio.music 与转场 mode 参数。
+
+## 15. v1.7.1 返修（对应《D进阶版核验_2026-12-20》）
+
+- **#1 总结卡滑入**：动态卡只写 `\move`、静态卡只写 `\pos`（libass 中二者冲突时
+  \pos 生效导致假滑入）。新增真实渲染位移单测（2.04/2.16/2.36/2.52s 像素包围盒
+  中心 17.5→72→135→135）。进阶滑入卡默认停留 2500ms（约定 2–4s），滑入时长另受
+  ≤卡片时长 1/3 约束（短卡不被动画吞掉）。
+- **#2 金句单组淡入**：金句事件不再前置第二个 `ad`——整事件仅一组 `\move` +
+  一组 `ad`；淡入关闭时借用 quote_ms 作为唯一淡入；金句段禁用词级 split，
+  避免移动落在半截事件上。单测严格断言标签数量。
+- **#3 多人跟拍身份锁定**：`_subject_series`（IoU≥.3 关联、换人需连续 2 采样主导
+  且 IoU<.15 滞回、遮挡沿用旧框）替代每帧最大脸；往复横跳返回 `unstable_track`
+  由 dynamic_plan 回退 pad。**multi 跟的是视觉主导人物，不是说话人**，与 C 说话人
+  的对应必须上层显式传入。
+- **#4 贯通推进**：`fit_mode=multi` 已入 pipeline.py / web.py / CLI / 页面下拉白名单；
+  push/wipe 新增 `direction="left"/"right"`（xfade slideleft/right、wipeleft/right，
+  plan 回传生效 direction），不再是固定向左。**剩余缺口在 B**：网页任务字段
+  transition.mode/direction/fade_ms、quote 标记、quote_ms、summary anim_ms 的
+  API→任务持久化→草稿恢复透传，需 B 适配层联调（字段名以本契约为准）。
+- **#5 元数据一致性**：`meta[].slide_ms`/`duration_ms` 一律输出执行后有效值
+  （请求 900 → 回报 600）；B/E 可直接对账画面。
+- **#6 样例**：仓库内 `样例_v1.7.1/`（README_样例说明.md + gen_samples.py +
+  reports.json + 全部对照成片），覆盖单人移动、多人交叉、字幕+总结卡+转场混合、
+  四方向转场、字体对照图。
+
+回归：`python -m pytest tests/ -q`（v1.7.1 共 402 passed，1 个既有的环境用例失败与
+D 无关）。真实人脸样例需本机装 opencv（`pip install opencv-python-headless`）。

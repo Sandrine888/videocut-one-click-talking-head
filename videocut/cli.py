@@ -72,9 +72,9 @@ def cut(video: str, output: str, skip_ai: bool):
 @click.option("--auto-apply", is_flag=True, help="在进阶模式中自动应用可定位的删减建议。")
 @click.option("--target-orientation", type=click.Choice(["portrait", "landscape"]), default=None,
               help="横竖屏互转目标画幅（不填保持原画幅）。")
-@click.option("--fit", "fit_mode", type=click.Choice(["off", "auto", "crop", "pad", "blurpad"]),
+@click.option("--fit", "fit_mode", type=click.Choice(["off", "auto", "crop", "pad", "blurpad", "multi"]),
               default="off", show_default=True,
-              help="横竖屏缩放/裁切策略（auto 优先保头肩，放不下回退黑边；blurpad 模糊背景保完整画面）。")
+              help="横竖屏缩放/裁切策略（auto 优先保头肩，放不下回退黑边；blurpad 模糊背景保完整画面；multi 多人跟拍，失败回退黑边）。")
 @click.option("--hotword", default="", help="本地识别热词，空格分隔专名或易错词（如 '生芽 寒溪 惜花怜草'）。")
 @click.option("--reference-text-file", type=click.Path(exists=True, dir_okay=False),
               default=None, help="可选参考文稿（Word/PDF/图片/RTF/ODT/PPTX/XLSX/HTML/文本）。"

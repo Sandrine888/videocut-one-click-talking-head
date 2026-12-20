@@ -597,9 +597,14 @@ def build_ass(
                 cap = int((seg["end"] - seg["start"]) * 300)  # ≤30% 时长
                 fi, fo = min(fi, cap), min(fo, cap)
             at = seg.get("highlight_at")
+            quote = bool(quote_ms and seg.get("quote"))
             split = (hl_word and hl_done and at is not None and effects_on
                      and not isinstance(at, bool) and isinstance(at, (int, float))
                      and seg["start"] < float(at) < seg["end"])
+            if quote:
+                # 金句整条只做一次「上浮+淡入」，词级分事件会让移动落在半截事件上，
+                # 因此金句段禁用 split，保留整条静态高亮。
+                split = False
             if split:
                 # 词级时间可靠时：变色只发生在读到该词的一刻（一个前色后色的
                 # 连续事件对）；时间缺失/越界则维持整条静态高亮（保守回退）。
@@ -609,21 +614,24 @@ def build_ass(
                     text=("{\\fad(%d,0)}" % fi if fi else "") + "\\N".join(final_lines)))
                 events.append(pysubs2.SSAEvent(start=cut, end=seg_end,
                                                text=body, style="Default", layer=0))
-            elif fi or fo:
+            elif fi or fo or quote:
+                # 金句段全事件只允许一组淡入标签：\move 与 \fad 各一次，
+                # 淡入关闭时借用 quote_ms 保证「上浮淡入一次」而非两次。
+                tag = ""
+                if quote:
+                    tag += (r"{\move(%d,%d,%d,%d,0,%d)}"
+                            % (w // 2, h - margin_v + fs // 2, w // 2, h - margin_v,
+                               quote_ms))
+                fi_eff = fi or (quote_ms if quote else 0)
+                if fi_eff or fo:
+                    tag += "{\\fad(%d,%d)}" % (fi_eff, fo)
                 events.append(pysubs2.SSAEvent(
-                    start=seg_start, end=seg_end,
-                    text="{\\fad(%d,%d)}" % (fi, fo) + body,
+                    start=seg_start, end=seg_end, text=tag + body,
                     style="Default", layer=0))
             else:
-                # 关闭（fade_in_ms=0 且无淡出）时动效完整移除，不被钳制重启。
+                # 关闭（fade_in_ms=0 且无淡出、非金句）时动效完整移除，不被钳制重启。
                 events.append(pysubs2.SSAEvent(start=seg_start, end=seg_end,
                                                text=body, style="Default", layer=0))
-            if quote_ms and seg.get("quote"):
-                # 进阶版金句：从约半个字高下方上浮并淡入一次（150ms 建议值）。
-                y1 = h - margin_v
-                events[0].text = (r"{\move(%d,%d,%d,%d,0,%d)\fad(%d,0)}"
-                                  % (w // 2, y1 + fs // 2, w // 2, y1,
-                                     quote_ms, quote_ms)) + events[0].text
         subs.events.extend(events)
 
     # ---- 章节角标事件（仅轻动效版；PRD F3）----
@@ -999,7 +1007,9 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
       crop    —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
       pad     —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
       blurpad —— 等比缩到画幅内，背景铺满柔和模糊原画（人物必然不裁，观感优于纯黑边）；
-      auto    —— 保守区放得下用 crop，放不下自动回退 pad。
+      auto    —— 保守区放得下用 crop，放不下自动回退 pad；
+      multi   —— 进阶版多人跟拍入口：静态口径同 auto，动态由 framing.dynamic_plan
+                 （身份锁定轨迹）决定，跟踪失败同样回退 pad。
     返回 {"mode", "filter"(ffmpeg -vf), "crop"(x,y,w,h|None),
           "subject_box_px", "subject_kept"}。非法参数抛 InputError。
     """
@@ -1007,8 +1017,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
                     ("dst_w", dst_w), ("dst_h", dst_h)):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
             raise InputError(f"crop_plan: {name} 必须是正数，收到 {v!r}")
-    if mode not in ("crop", "pad", "blurpad", "auto"):
-        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto，收到 {mode!r}")
+    if mode not in ("crop", "pad", "blurpad", "auto", "multi"):
+        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto/multi，收到 {mode!r}")
 
     bx0, by0 = SUBJECT_BOX[0] * src_w, SUBJECT_BOX[1] * src_h
     bx1, by1 = SUBJECT_BOX[2] * src_w, SUBJECT_BOX[3] * src_h
@@ -1065,7 +1075,7 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
             kept = y <= by0 and y + ch >= by1
         x = 0
 
-    if mode == "pad" or (mode == "auto" and not kept):
+    if mode == "pad" or (mode in ("auto", "multi") and not kept):
         return _pad()
     return {"mode": "crop",
             "filter": f"crop={cw}:{ch}:{x}:{y},scale={dst_w}:{dst_h},format=yuv420p",
@@ -1158,32 +1168,42 @@ def auto_chapters(segments: List[Dict], min_s: float = 12.0) -> List[Dict]:
 
 
 TRANSITION_MODES = ("cut", "crossfade", "push", "wipe")
+TRANSITION_DIRECTIONS = ("left", "right")
 FADE_MS_MIN, FADE_MS_MAX, FADE_MS_DEFAULT = 120, 250, 200
 # 进阶版：方向推入/遮罩过渡默认 300ms，可调 250–400ms（文档建议区间）。
 MOTION_MS_MIN, MOTION_MS_MAX, MOTION_MS_DEFAULT = 250, 400, 300
-_XFADE_TRANSITION = {"crossfade": "fade", "push": "slideleft", "wipe": "wipeleft"}
+_XFADE_TRANSITION = {"crossfade": "fade", "push": "slide", "wipe": "wipe"}
 TRANSITION_MIN_SEC = 0.06  # 短于此重叠长度叠化听看不出来，直接退回硬切
 
 
+def _xfade_name(mode, direction="left"):
+    """crossfade→fade；push/wipe 按用户方向取 slideleft/right、wipeleft/right。"""
+    base = _XFADE_TRANSITION[mode]
+    return base if base == "fade" else base + direction
+
+
 def transition_plan(durations, mode="cut", fade_ms=None,
-                    clip_ratio=0.4) -> Dict:
+                    clip_ratio=0.4, direction="left") -> Dict:
     """05 协作：按各片段时长算出每个拼接点的**实际**重叠时长（秒）。
 
     - `mode="cut"`（默认）：全部硬切，overlaps 恒为 0，时长不缩水。
     - `mode="crossfade"`：请求时长钳制到 120–250ms（默认 200ms）。
     - `mode="push" / "wipe"`（进阶版方向推入/遮罩）：钳制到 250–400ms
-      （默认 300ms），xfade 分别用 slideleft / wipeleft。
+      （默认 300ms），`direction` 选 "left"/"right"（新内容自左/右推入），
+      xfade 分别用 slideleft/slideright、wipeleft/wiperight。
     - 某拼接点两侧片段太短时先缩短（不超过较短侧的 clip_ratio），仍不足
       60ms 则该点退回硬切。
     - **重叠时长从成片总时长中扣除一次**：B 做变速/时间映射时直接读
       `overlaps` / `total_overlap`，不得再自行扣，避免双重扣时。
 
     durations 为秒的正数列表（≥2 项），非法抛 InputError。返回
-    `{"mode", "fade_ms", "overlaps": [float], "fallbacks": [int], "total_overlap"}`，
-    fallbacks 记录退回硬切的拼接点下标。
+    `{"mode", "fade_ms", "direction", "overlaps": [float], "fallbacks": [int],
+    "total_overlap"}`，fallbacks 记录退回硬切的拼接点下标。
     """
     if mode not in TRANSITION_MODES:
         raise InputError(f"转场模式只能为 {'/'.join(TRANSITION_MODES)}。")
+    if direction not in TRANSITION_DIRECTIONS:
+        raise InputError("转场方向只能为 left/right。")
     if fade_ms is None:
         fade_ms = (MOTION_MS_DEFAULT if mode in ("push", "wipe")
                    else FADE_MS_DEFAULT)
@@ -1209,15 +1229,17 @@ def transition_plan(durations, mode="cut", fade_ms=None,
             fallbacks.append(i)
         overlaps.append(round(want, 3))
     return {"mode": mode, "fade_ms": round(fade * 1000),
+            "direction": direction if mode in ("push", "wipe") else None,
             "overlaps": overlaps, "fallbacks": fallbacks,
             "total_overlap": round(sum(overlaps), 3)}
 
 
-def apply_transitions(clips, out_path, mode="cut", fade_ms=None) -> Dict:
+def apply_transitions(clips, out_path, mode="cut", fade_ms=None,
+                      direction="left") -> Dict:
     """落地执行：把已裁好的片段按 plan 串成一个成片（同画幅/帧率约定）。
 
-    硬切用 concat；crossfade/push/wipe 用 xfade(视频，fade/slideleft/wipeleft)
-    +acrossfade(音频) 链，逐拼接点串联。
+    硬切用 concat；crossfade/push/wipe 用 xfade(视频，fade/slide*/wipe*)
+    +acrossfade(音频) 链，逐拼接点串联；push/wipe 方向由 direction 决定。
     返回 `{"video", "plan", "duration"}`；片段缺失抛 InputError，ffmpeg
     失败抛 RenderError。字幕/时间轴请由调用方按 plan.overlaps 平移。
     """
@@ -1228,7 +1250,7 @@ def apply_transitions(clips, out_path, mode="cut", fade_ms=None) -> Dict:
         if not Path(clip).exists():
             raise InputError(f"片段不存在: {clip}")
     durs = [_ffprobe_duration(c) for c in clips]
-    plan = transition_plan(durs, mode, fade_ms)
+    plan = transition_plan(durs, mode, fade_ms, direction=direction)
     inputs, v_cur, a_cur = [], "0:v", "0:a"
     graph: List[str] = []
     acc = durs[0]
@@ -1243,7 +1265,7 @@ def apply_transitions(clips, out_path, mode="cut", fade_ms=None) -> Dict:
             offset = max(0.0, acc - overlap)
             v_out, a_out = f"[vx{i}]", f"[ax{i}]"
             graph.append(f"[{v_cur}][{v_next}]xfade=transition="
-                         f"{_XFADE_TRANSITION[mode]}:"
+                         f"{_xfade_name(mode, plan['direction'] or 'left')}:"
                          f"duration={overlap:.3f}:offset={offset:.3f}{v_out}")
             graph.append(f"[{a_cur}][{a_next}]acrossfade=d={overlap:.3f}:"
                          f"c1=tri:c2=tri{a_out}")
