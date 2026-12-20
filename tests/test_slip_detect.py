@@ -9,6 +9,11 @@ from videocut.slip_detect import (
     detect_silences,
     detect_slips_simple,
     detect_all,
+    detect_local_suggestions,
+    protected_repetition_rules,
+    filter_protected_suggestions,
+    filler_candidates,
+    speech_protection_report,
     SlipType,
     DeleteTask
 )
@@ -236,3 +241,72 @@ class TestDeleteTask:
         md = task.to_markdown(1)
         assert "静音" in md
         assert "1.5s" in md
+
+
+def _timed(text, step=0.2, gaps=None):
+    gaps = gaps or {}
+    chars, t = [], 0.0
+    for index, char in enumerate(text):
+        chars.append(CharTimestamp(char, round(t, 3), round(t + step, 3)))
+        t += step + gaps.get(index, 0.0)
+    return TranscriptResult("sample.mp4", text, round(t + .3, 3), chars)
+
+
+def test_legal_reduplication_and_cross_word_duplicate_are_not_suggested_or_filtered():
+    transcript = _timed("真真切切宣传部部长")
+    texts = [row["text"] for row in detect_local_suggestions(transcript)]
+    assert texts == []
+    rules = protected_repetition_rules(transcript.chars)
+    assert {rule["kind"] for rule in rules} >= {"legal_reduplication", "word_boundary"}
+    word_rule = next(rule for rule in rules if rule["kind"] == "word_boundary")
+    accepted, rejected = filter_protected_suggestions([{
+        "id": 1, "start": word_rule["start"], "end": word_rule["end"],
+        "text": "部", "kind": "重复", "reason": "模型误判",
+    }], transcript.chars)
+    assert accepted == [] and rejected and rejected[0]["protected_by"]
+    # Genuine rapid repetition must still be available as a suggestion.
+    stutter = detect_local_suggestions(_timed("就是就是"))
+    assert [row["text"] for row in stutter] == ["就是"]
+
+
+def test_elongated_fillers_and_retell_across_them_are_suggested():
+    text = "这个项目分成了呃呃分成了几个模块"
+    durations = {7: .6, 8: .6}
+    chars, cursor = [], 0.0
+    for index, char in enumerate(text):
+        duration = durations.get(index, .18)
+        chars.append(CharTimestamp(char, round(cursor, 3), round(cursor + duration, 3)))
+        cursor += duration + .01
+    transcript = TranscriptResult("sample.mp4", text, round(cursor + .3, 3), chars)
+    rows = detect_local_suggestions(transcript)
+    pairs = [(row["kind"], row["text"]) for row in rows]
+    assert ("重说", "分成了") in pairs
+    assert pairs.count(("语气词", "呃")) == 2
+    retell = next(row for row in rows if row["kind"] == "重说")
+    assert retell["start"] < retell["end"] < 1.4
+    # No false positives when the same character is part of a real word.
+    assert detect_local_suggestions(_timed("额度是多少")) == []
+    assert detect_local_suggestions(_timed("他说呃逆很麻烦")) == []
+
+
+def test_filler_candidates_keep_answer_like_en_and_allow_restore():
+    transcript = _timed("嗯我知道了", step=.2)
+    # Give the reply a clear pause before/after “嗯”.
+    transcript.chars[0].start = 0.4
+    transcript.chars[0].end = 0.55
+    transcript.chars[1].start = 0.95
+    candidates = filler_candidates(transcript.chars, duration=transcript.duration)
+    assert candidates[0]["text"] == "嗯"
+    assert candidates[0]["answer_like"] and not candidates[0]["default_hidden"]
+    assert candidates[0]["hideable"]
+
+
+def test_protection_report_offers_tail_next_char_and_quiet_speech_interfaces():
+    transcript = _timed("你好呃我是")
+    report = speech_protection_report(
+        transcript, [{"start": .4, "end": .6, "text": "呃"}], analyze_audio=False)
+    assert report["previous_tail"][0]["text"] == "好"
+    assert report["previous_tail"][0]["end"] == 0.4
+    assert report["next_character"][0]["text"] == "我"
+    assert report["next_character"][0]["start"] == 0.6
+    assert "quiet_speech" in report and "audio_analysis" in report

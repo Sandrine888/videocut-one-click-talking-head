@@ -160,8 +160,13 @@ def read_srt(path):
         stamps = _TIME_RE.findall(block[position])
         if len(stamps) < 2:
             continue
-        entries.append({"index": len(entries) + 1, "start": _stamp(stamps[0]),
-                        "end": _stamp(stamps[1]),
+        number = None
+        for line in block[:position]:
+            if line.strip().isdigit():
+                number = int(line.strip())
+                break
+        entries.append({"index": len(entries) + 1, "number": number,
+                        "start": _stamp(stamps[0]), "end": _stamp(stamps[1]),
                         "text": "\n".join(block[position + 1:]).strip()})
     return entries
 
@@ -267,6 +272,7 @@ def read_ass(path):
 
 def _ass_delivery_problems(events, manifest):
     problems = []
+    manifest = _visible_rows(manifest)
     if len(events) != len(manifest):
         problems.append(f"条数不一致：ASS {len(events)} 条、清单 {len(manifest)} 条")
     for event, row in zip(events, manifest):
@@ -284,6 +290,7 @@ def _ass_delivery_problems(events, manifest):
 
 
 def _reburn_delivery_problems(edited, manifest):
+    """重烧字幕：主动隐藏的空条不进入 SRT/ASS，但必须与编辑清单逐条对应。"""
     problems = []
     if len(edited) != len(manifest):
         problems.append(f"条数不一致：编辑清单 {len(edited)} 条、字幕清单 {len(manifest)} 条")
@@ -291,6 +298,13 @@ def _reburn_delivery_problems(edited, manifest):
         label = right.get("index", "?")
         if not isinstance(left, dict):
             problems.append(f"第 {label} 条编辑内容不是可解析的条目")
+            continue
+        left_visible = bool(str(left.get("text") or "").strip())
+        right_visible = bool(str(right.get("text") or "").strip())
+        if left_visible != right_visible:
+            problems.append(f"第 {label} 条主动隐藏状态与编辑内容不一致")
+            continue
+        if not left_visible:
             continue
         if "".join(str(left.get("text") or "").split()) != "".join(str(right.get("text") or "").split()):
             problems.append(f"第 {label} 条文本与编辑内容不一致")
@@ -303,6 +317,20 @@ def _reburn_delivery_problems(edited, manifest):
         if len(problems) >= 8:
             break
     return problems
+
+
+def _visible_rows(rows):
+    """只保留真正要烧录/交付的字幕；空文本是用户主动隐藏。"""
+    return [row for row in (rows or [])
+            if isinstance(row, dict) and str(row.get("text") or "").strip()]
+
+
+def _srt_number_problems(entries):
+    numbers = [entry.get("number") for entry in entries]
+    expected = list(range(1, len(entries) + 1))
+    if numbers == expected:
+        return []
+    return [f"SRT 编号不连续：期望 1..{len(entries)}，实际 {numbers[:8]}"]
 
 
 def _multi_preset_layout(ctx):
@@ -381,6 +409,13 @@ def _collect(result):
     layout = _read_json(result.get("layout_report"))
     c_report = _read_json(result.get("subtitle_report"))
     d_report = _read_json(result.get("effect_report"))
+    card_review = _read_json(result.get("card_review"))
+    if not isinstance(card_review, list):
+        card_review = None
+    cards_meta = _read_json(task_dir / "cards_meta.json")
+    cards_meta = cards_meta.get("cards") if isinstance(cards_meta, dict) else None
+    if not isinstance(cards_meta, list):
+        cards_meta = None
 
     output_info, output_error = (None, "成片文件缺失")
     if video and video.is_file():
@@ -405,6 +440,7 @@ def _collect(result):
     edited = options.get("edited_subtitles")
     edited = edited if isinstance(edited, list) and edited else None
     reburn = bool(options.get("reburn_task"))
+    allow_empty = bool(options.get("allow_empty_subtitles") or edited)
     style = None
     if isinstance(layout, dict) and isinstance(layout.get("style"), dict):
         style = dict(layout["style"])
@@ -441,6 +477,8 @@ def _collect(result):
         "layout": layout if isinstance(layout, dict) else None,
         "c_report": c_report if isinstance(c_report, dict) else None,
         "d_report": d_report if isinstance(d_report, dict) else None,
+        "card_review": card_review,
+        "cards_meta": cards_meta,
         "input_info": input_info,
         "input_error": input_error,
         "output_info": output_info,
@@ -451,6 +489,9 @@ def _collect(result):
         "config": config,
         "reburn": reburn,
         "edited": edited,
+        "options": options,
+        "allow_empty": allow_empty,
+        "visible_manifest": _visible_rows(manifest),
         "ass": ass,
     }
 
@@ -527,35 +568,111 @@ def _check_subtitles(result, ctx):
     items = []
     srt_items = ctx["srt_entries"]
     manifest = ctx["manifest"]
+    visible = ctx["visible_manifest"]
     if ctx["srt_error"]:
         items.append(_item("SRT 可解析", "failed", ctx["srt_error"]))
+    elif not srt_items and ctx["allow_empty"] and not visible:
+        hidden = len(manifest)
+        items.append(_item("SRT 可解析", "passed",
+                           f"SRT 为空，主动隐藏了 {hidden} 条字幕（允许空字幕）"))
     elif not srt_items:
         items.append(_item("SRT 可解析", "failed", "SRT 里没有解析出任何一条字幕"))
     else:
         items.append(_item("SRT 可解析", "passed", f"SRT 可解析，共 {len(srt_items)} 条"))
 
-    if srt_items and manifest:
+    if visible and ctx["srt"] and ctx["srt"].is_file():
         problems = []
-        if len(srt_items) != len(manifest):
-            problems.append(f"条数不一致：SRT {len(srt_items)} 条、清单 {len(manifest)} 条")
-        for left, right in zip(srt_items, manifest):
+        if len(srt_items) != len(visible):
+            problems.append(f"条数不一致：SRT {len(srt_items)} 条、可见清单 {len(visible)} 条")
+        for left, right in zip(srt_items, visible):
             text_left = "".join(str(left["text"]).split())
             text_right = "".join(str(right.get("text") or "").split())
             if text_left != text_right:
                 problems.append(f"第 {left['index']} 条文本与清单不同")
                 if len(problems) >= 4:
                     break
+        problems.extend(_srt_number_problems(srt_items)[:2])
         if problems:
             items.append(_item("SRT 与清单一致", "failed", "；".join(problems)))
         else:
             items.append(_item("SRT 与清单一致", "passed",
-                               f"{len(srt_items)} 条文本逐条一致"))
+                               f"{len(srt_items)} 条可见字幕文本逐条一致"
+                               + (f"（另有 {len(manifest) - len(visible)} 条主动隐藏）"
+                                  if len(manifest) != len(visible) else "")))
+    elif ctx["srt"] and ctx["srt"].is_file() and ctx["allow_empty"] and not visible:
+        if srt_items:
+            items.append(_item("SRT 与清单一致", "failed",
+                               f"全部字幕已隐藏，但 SRT 仍有 {len(srt_items)} 条"))
+        else:
+            items.append(_item("SRT 与清单一致", "passed",
+                               f"{len(manifest)} 条字幕全部主动隐藏，SRT 为空"))
     elif srt_items:
         items.append(_item("SRT 与清单一致", "not_tested", "没有 subtitles.json 可对照"))
     else:
         items.append(_item("SRT 与清单一致", "not_tested", "SRT 没解析出内容"))
 
     # 文件一致只说明"交付的是一套东西"，不等于听对了：专名、数字、否定词要人耳核。
+    candidates = result.get("candidates")
+    if isinstance(candidates, list):
+        corrections = [row for row in candidates if isinstance(row, dict)
+                       and row.get("type") == "correction"]
+        cuts = [row for row in candidates if isinstance(row, dict) and row.get("type") == "cut"]
+        applied = result.get("applied_corrections")
+        deleted = result.get("deletions")
+        if corrections:
+            if not isinstance(applied, list):
+                items.append(_item("纠字应用范围", "not_tested",
+                                   "候选记录缺少 applied_corrections，应用范围未核"))
+            else:
+                applied_ids = {str(row.get("id")) for row in applied if isinstance(row, dict)}
+                rejected = [row for row in corrections if row.get("decision") == "rejected"]
+                accepted = [row for row in corrections if row.get("decision") == "accepted"]
+                problems = []
+                for row in rejected:
+                    if str(row.get("id")) in applied_ids:
+                        problems.append(f"已拒绝纠字 {row.get('id')} 仍被应用")
+                missing = [row for row in accepted if str(row.get("id")) not in applied_ids]
+                if problems:
+                    items.append(_item("纠字应用范围", "failed", "；".join(problems[:4])))
+                elif missing:
+                    items.append(_item("纠字应用范围", "partial",
+                                       f"接受 {len(accepted)} 项，实际应用 {len(applied)} 项；"
+                                       f"未应用的 {len(missing)} 项需核对原话是否被剪"))
+                else:
+                    items.append(_item("纠字应用范围", "passed",
+                                       f"接受 {len(accepted)} 项、拒绝 {len(rejected)} 项；"
+                                       f"实际应用 {len(applied)} 项，拒绝项未被应用"))
+        if cuts:
+            accepted = [row for row in cuts if row.get("decision") == "accepted"]
+            rejected = [row for row in cuts if row.get("decision") == "rejected"]
+            rows = deleted if isinstance(deleted, list) else []
+            deleted_ids = {str(row.get("candidate_id")) for row in rows
+                           if isinstance(row, dict) and row.get("candidate_id")}
+            problems = []
+            for row in rejected:
+                start, end = _num(row.get("start")), _num(row.get("end"))
+                if start is None or end is None:
+                    continue
+                for span in rows:
+                    if not isinstance(span, dict):
+                        continue
+                    left, right = _num(span.get("start")), _num(span.get("end"))
+                    if left is None or right is None:
+                        continue
+                    if start < right - TIME_TOLERANCE and end > left + TIME_TOLERANCE:
+                        problems.append(f"已拒绝剪段 {row.get('id')} 所在区间仍被剪掉")
+                        break
+            missing = [row for row in accepted if str(row.get("id")) not in deleted_ids]
+            if problems:
+                items.append(_item("剪段应用范围", "failed", "；".join(problems[:4])))
+            elif missing:
+                items.append(_item("剪段应用范围", "partial",
+                                   f"接受 {len(accepted)} 段，实际按候选剪掉 {len(deleted_ids)} 段；"
+                                   f"未生效的 {len(missing)} 段需核对是否受保护或被其他入口处理"))
+            else:
+                items.append(_item("剪段应用范围", "passed",
+                                   f"接受 {len(accepted)} 段、拒绝 {len(rejected)} 段；"
+                                   f"接受项已按候选剪掉，拒绝区间未被剪"))
     items.append(_item("与原音逐句核对", "not_tested",
                        "专名、数字、否定词的听对需人工或统计核验，本工具未替你做"))
     return _category("字幕准确", items)
@@ -659,9 +776,12 @@ def _check_timeline(result, ctx):
     items = []
     entries = ctx["srt_entries"]
     manifest = ctx["manifest"]
-    if entries and manifest:
+    visible = ctx["visible_manifest"]
+    if entries and visible:
         problems = []
-        for left, right in zip(entries, manifest):
+        if len(entries) != len(visible):
+            problems.append(f"条数不一致：SRT {len(entries)} 条、可见清单 {len(visible)} 条")
+        for left, right in zip(entries, visible):
             start, end = _num(right.get("start")), _num(right.get("end"))
             if start is None or end is None:
                 problems.append(f"第 {left['index']} 条清单缺时间")
@@ -675,9 +795,26 @@ def _check_timeline(result, ctx):
             items.append(_item("SRT 与清单时间一致", "failed", "；".join(problems)))
         else:
             items.append(_item("SRT 与清单时间一致", "passed",
-                               f"{len(entries)} 条起止时间与清单一致（±{TIME_TOLERANCE}s）"))
+                               f"{len(entries)} 条可见字幕起止时间与清单一致（±{TIME_TOLERANCE}s）"))
+    elif ctx["allow_empty"] and ctx["srt"] and ctx["srt"].is_file() and not entries and not visible:
+        items.append(_item("SRT 与清单时间一致", "passed",
+                           f"{len(manifest)} 条字幕全部主动隐藏，SRT 为空"))
+    elif ctx["allow_empty"] and not visible:
+        items.append(_item("SRT 与清单时间一致", "failed", "字幕全部主动隐藏，但 SRT 缺失"))
     else:
         items.append(_item("SRT 与清单时间一致", "not_tested", "缺 SRT 或清单，无法对照"))
+
+    if ctx["srt"] and ctx["srt"].is_file():
+        number_problems = _srt_number_problems(entries)
+        if number_problems:
+            items.append(_item("SRT 编号连续", "failed", "；".join(number_problems)))
+        elif entries or (ctx["allow_empty"] and not visible):
+            items.append(_item("SRT 编号连续", "passed",
+                               f"共 {len(entries)} 条，编号从 1 连续递增"))
+        else:
+            items.append(_item("SRT 编号连续", "not_tested", "SRT 为空"))
+    else:
+        items.append(_item("SRT 编号连续", "not_tested", "SRT 缺失，编号未核"))
 
     rows = manifest or entries
     if rows:
@@ -714,6 +851,42 @@ def _check_timeline(result, ctx):
 
     items.append(_item("音画同步抽检", "not_tested",
                        "头/中/尾的画面与人声对齐需人工抽看，本工具未替你看"))
+    plan = result.get("plan") if isinstance(result.get("plan"), dict) else None
+    segments = plan.get("segments") if plan else None
+    expected = _num(result.get("expected_duration"))
+    if isinstance(segments, list) and segments and expected is not None:
+        total, problems = 0.0, []
+        previous = None
+        for number, row in enumerate(segments, 1):
+            if not isinstance(row, dict):
+                problems.append(f"第 {number} 段不是对象")
+                continue
+            start, end = _num(row.get("start")), _num(row.get("end"))
+            out_start, out_end = _num(row.get("out_start")), _num(row.get("out_end"))
+            if None in (start, end, out_start, out_end):
+                problems.append(f"第 {number} 段缺少剪后起止时间")
+                continue
+            total = max(total, out_end)
+            allowed_overlap = 0.0
+            if row.get("cut_before") is True and row.get("transition") == "xfade":
+                transition_ms = _num(row.get("transition_ms"))
+                if transition_ms is None or transition_ms <= 0:
+                    problems.append(f"第 {number} 段 xfade 缺少有效转场时长")
+                else:
+                    allowed_overlap = transition_ms / 1000.0
+            if previous is not None and out_start < previous - allowed_overlap - TIME_TOLERANCE:
+                problems.append(f"第 {number} 段剪后时间与上一段重叠")
+            previous = out_end
+        if problems:
+            items.append(_item("剪后时间轴一致", "failed", "；".join(problems[:4])))
+        elif abs(total - expected) > 0.05:
+            items.append(_item("剪后时间轴一致", "failed",
+                               f"剪后时间轴末段 {total:.3f}s 与任务记录 {expected:.3f}s 不一致"))
+        else:
+            items.append(_item("剪后时间轴一致", "passed",
+                               f"{len(segments)} 段，剪后末段 {total:.3f}s 与任务记录一致"))
+    else:
+        items.append(_item("剪后时间轴一致", "not_tested", "无速度/剪段计划，按原时间轴核验"))
     return _category("同步与时间轴", items)
 
 
@@ -761,6 +934,84 @@ def _check_visual(result, ctx):
 
     items.append(_item("画面观感（挡脸、贴边、花屏）", "not_tested",
                        "需要人看一遍成片，本工具未替你看"))
+    reviews = ctx.get("card_review")
+    chapters = result.get("chapters")
+    cards_meta = ctx.get("cards_meta")
+    if reviews or chapters or cards_meta:
+        problems = []
+        warnings = []
+        for row in reviews or []:
+            if isinstance(row, dict) and row.get("needs_review") and row.get("review_reason"):
+                problems.append(f"卡片 {row.get('id') or row.get('text')}：{row.get('review_reason')}")
+        cards = chapters if isinstance(chapters, list) else []
+        if not cards and isinstance(cards_meta, list):
+            cards = [
+                dict(label=row.get("label"),
+                     start=(_num(row.get("start_ms")) or 0.0) / 1000.0,
+                     end=(_num(row.get("end_ms")) or 0.0) / 1000.0)
+                for row in cards_meta
+                if isinstance(row, dict)
+            ]
+        output_time = _num((ctx["output_info"] or {}).get("duration"))
+        previous = None
+        for number, row in enumerate(cards, 1):
+            if not isinstance(row, dict):
+                continue
+            at = _num(row.get("start"))
+            if at is None or at < 0:
+                problems.append(f"第 {number} 张卡时间无效")
+            elif previous is not None and at < previous - TIME_TOLERANCE:
+                problems.append(f"第 {number} 张卡早于上一张")
+            elif output_time is not None and at > output_time + 0.05:
+                problems.append(f"第 {number} 张卡超出成片时长")
+            previous = at
+        # 对照原配置里的章节时间和剪后计划，检查 D 是否把章节卡映射到剪后时间。
+        raw_chapters = (ctx.get("options") or {}).get("chapters")
+        plan = result.get("plan") if isinstance(result.get("plan"), dict) else None
+        segments = plan.get("segments") if plan else None
+        if (cards_meta and isinstance(raw_chapters, str) and raw_chapters.strip()
+                and isinstance(segments, list) and segments):
+            chunks = []
+            for line in raw_chapters.strip().splitlines():
+                match = re.fullmatch(r"(\d+):([0-5]\d)(?:\.(\d{1,3}))?\s+(.{1,12})", line.strip())
+                if match:
+                    seconds = int(match[1]) * 60 + int(match[2])
+                    if match[3]:
+                        seconds += int(match[3]) / (10 ** len(match[3]))
+                    chunks.append((seconds, match[4]))
+            intro = 1.2 if ctx.get("visible_manifest") and any(t == 0 for t, _ in chunks) else 0.0
+            if len(chunks) == len(cards):
+                for number, ((original, label), card) in enumerate(zip(chunks, cards), 1):
+                    if original == 0:
+                        expected = 0.0
+                    else:
+                        expected = None
+                        for segment in segments:
+                            start = _num(segment.get("start"))
+                            end = _num(segment.get("end"))
+                            out_start = _num(segment.get("out_start"))
+                            speed = _num(segment.get("speed")) or 1.0
+                            if None in (start, end, out_start):
+                                continue
+                            if start <= original < end:
+                                expected = out_start + (original - start) / speed
+                                break
+                        if expected is not None:
+                            expected += intro
+                    actual = _num(card.get("start"))
+                    if expected is not None and actual is not None and abs(actual - expected) > 0.25:
+                        warnings.append(
+                            f"第 {number} 张卡「{label}」在 {actual:.2f}s，按剪后计划应在 {expected:.2f}s")
+        if problems:
+            items.append(_item("卡片时间与关联", "partial" if reviews else "failed",
+                               "；".join(problems[:4])))
+        elif warnings:
+            items.append(_item("卡片时间与关联", "partial", "；".join(warnings[:4])))
+        else:
+            items.append(_item("卡片时间与关联", "passed",
+                               f"{len(cards)} 张卡片时间递增、在成片范围内且与剪后计划一致，无待复核卡片"))
+    else:
+        items.append(_item("卡片时间与关联", "not_tested", "没有章节卡或卡片复核记录"))
     return _category("视觉与动效", items)
 
 
@@ -770,13 +1021,20 @@ def _check_output(result, ctx):
     missing = []
     if not (video and video.is_file() and video.stat().st_size):
         missing.append("成片 MP4 缺失或为空")
-    if not (srt and srt.is_file() and srt.stat().st_size):
+    srt_empty_allowed = bool(ctx["allow_empty"] and not ctx["visible_manifest"])
+    if not (srt and srt.is_file()) or (not srt.stat().st_size and not srt_empty_allowed):
         missing.append("SRT 缺失或为空")
     if missing:
         items.append(_item("成片与字幕文件", "failed", "；".join(missing)))
     else:
-        items.append(_item("成片与字幕文件", "passed",
-                           f"成片 {video.stat().st_size / 1048576:.1f}MB、SRT 均存在非空"))
+        visible = ctx["visible_manifest"]
+        if srt.stat().st_size:
+            items.append(_item("成片与字幕文件", "passed",
+                               f"成片 {video.stat().st_size / 1048576:.1f}MB、SRT 存在非空"))
+        else:
+            items.append(_item("成片与字幕文件", "passed",
+                               f"成片 {video.stat().st_size / 1048576:.1f}MB、SRT 存在且为空"
+                               f"（{len(ctx['manifest'])} 条字幕全部主动隐藏）"))
 
     info, error = ctx["output_info"], ctx["output_error"]
     if info is None:
@@ -824,19 +1082,14 @@ def _check_output(result, ctx):
                            f"原片不可探测，无法比对（{ctx['input_error']}）"))
 
     removed, spans = _union_removed(result.get("deletions"))
-    expected = None
-    if source:
-        base = _num(source.get("duration"))
-        if base is not None:
-            expected = max(0.0, base - removed)
+    expected, expected_reason = _expected_output_duration(result, ctx, source, removed, spans)
     actual = _num(info.get("duration"))
     if expected is None or actual is None:
         items.append(_item("时长与删段一致", "not_tested", "缺原片或成片时长"))
     else:
         fps = _num(info.get("fps")) or _num(source.get("fps")) or 0
         tolerance = max(2.0 / fps, 0.1) if fps else 0.2
-        detail = (f"原片 {expected + removed:.3f}s 减去 {removed:.3f}s（{spans} 段）"
-                  f"= {expected:.3f}s，成片 {actual:.3f}s")
+        detail = f"{expected_reason} = {expected:.3f}s，成片 {actual:.3f}s"
         ok = abs(actual - expected) <= tolerance
         items.append(_item("时长与删段一致", "passed" if ok else "failed",
                            detail + (f"，相差 {abs(actual - expected):.3f}s 在 {tolerance:.3f}s 容差内"
@@ -845,13 +1098,21 @@ def _check_output(result, ctx):
     status, detail = _decode_media(video, actual)
     items.append(_item("整片可解码", status, detail))
 
-    if ctx["srt_entries"] and ctx["manifest"]:
+    visible = ctx["visible_manifest"]
+    if visible:
         problems = _srt_delivery_problems(ctx["srt_entries"], ctx["manifest"])
         if problems:
             items.append(_item("SRT 可交付", "failed", "；".join(problems[:4])))
         else:
             items.append(_item("SRT 可交付", "passed",
-                               f"{len(ctx['srt_entries'])} 条可解析，条数、文本与起止时间都与清单一致"))
+                               f"{len(ctx['srt_entries'])} 条可解析，编号连续、文本与起止时间都与可见清单一致"))
+    elif ctx["allow_empty"] and srt and srt.is_file():
+        if ctx["srt_entries"]:
+            items.append(_item("SRT 可交付", "failed",
+                               f"全部字幕已主动隐藏，但 SRT 仍有 {len(ctx['srt_entries'])} 条"))
+        else:
+            items.append(_item("SRT 可交付", "passed",
+                               f"全部 {len(ctx['manifest'])} 条字幕主动隐藏，SRT 为空、无残留条目"))
     else:
         items.append(_item("SRT 可交付", "failed", ctx["srt_error"] or "SRT 与清单无法对齐"))
 
@@ -865,9 +1126,12 @@ def _check_output(result, ctx):
                 problems = _ass_delivery_problems(events, ctx["manifest"])
                 if problems:
                     items.append(_item("ASS 字幕可交付", "failed", "；".join(problems[:4])))
+                elif not visible and not events:
+                    items.append(_item("ASS 字幕可交付", "passed",
+                                       "全部字幕主动隐藏，ASS 未烧录任何可见字幕"))
                 else:
                     items.append(_item("ASS 字幕可交付", "passed",
-                                       f"ASS 正文层 {len(events)} 条，正文与起止时间与清单一致"))
+                                       f"ASS 正文层 {len(events)} 条，正文与起止时间与可见清单一致"))
             else:
                 items.append(_item("ASS 字幕可交付", "not_tested", "缺少字幕清单，无法对照"))
     else:
@@ -884,14 +1148,34 @@ def _check_output(result, ctx):
         else:
             items.append(_item("编辑重烧字幕一致", "not_tested",
                                "重烧任务未见编辑内容（edited_subtitles），无法比对"))
+    base_task = result.get("base_task") or (ctx.get("options") or {}).get("base_task")
+    if base_task:
+        valid = isinstance(base_task, str) and len(base_task) == 32 and base_task.isalnum()
+        problems = []
+        if not valid:
+            problems.append("base_task 不是 32 位任务标识")
+        if result.get("base_task") and ctx.get("options") and ctx["options"].get("base_task") \
+                and result["base_task"] != ctx["options"]["base_task"]:
+            problems.append("结果与原任务记录的 base_task 不一致")
+        if ctx.get("reburn") and not ctx.get("edited"):
+            problems.append("重烧任务缺少编辑字幕")
+        if problems:
+            items.append(_item("重生成关联", "failed", "；".join(problems)))
+        elif result.get("expected_duration") is None and not result.get("plan"):
+            items.append(_item("重生成关联", "partial", "关联原任务存在，但没有剪后计划或预计时长"))
+        else:
+            items.append(_item("重生成关联", "passed",
+                               "关联原任务已保留，剪后计划/预计时长齐全"))
     return _category("输出完整", items)
 
 
 def _srt_delivery_problems(entries, manifest):
     """交付用的一致性比对：条数、文本、起止时间任一不一致都要报出来。"""
     problems = []
+    manifest = _visible_rows(manifest)
     if len(entries) != len(manifest):
         problems.append(f"条数不一致：SRT {len(entries)} 条、清单 {len(manifest)} 条")
+    problems.extend(_srt_number_problems(entries))
     for left, right in zip(entries, manifest):
         label = left["index"]
         if "".join(str(left["text"]).split()) != "".join(str(right.get("text") or "").split()):
@@ -905,6 +1189,53 @@ def _srt_delivery_problems(entries, manifest):
         if len(problems) >= 8:
             break
     return problems
+
+
+def _expected_output_duration(result, ctx, source, removed, spans=0):
+    """按剪后时间轴（变速/转场/章节开场）计算预期时长。"""
+    options = ctx.get("options") or {}
+    visible = ctx.get("visible_manifest") or []
+    intro = 0.0
+    try:
+        from .studio import has_opening_chapter
+        # B 的开场章节卡只在有可见字幕、确实生成 asset 时才垫 1.2s；
+        # 全部字幕主动隐藏时 asset 为空，不会垫开场，不能把 1.2s 算进预期。
+        if visible and has_opening_chapter(options.get("chapters")):
+            intro = 1.2
+    except Exception:  # noqa: BLE001 - 章节模块缺失时按无开场处理
+        intro = 0.0
+    plan = result.get("plan") if isinstance(result.get("plan"), dict) else None
+    segments = plan.get("segments") if plan else None
+    if isinstance(segments, list) and segments:
+        last = _num(segments[-1].get("out_end"))
+        if last is not None:
+            detail = f"剪后时间轴 {last:.3f}s"
+            if intro:
+                detail += f" + 开场章节卡 {intro:.3f}s"
+            return max(0.0, last + intro), detail
+    if ctx.get("reburn") and result.get("clean_source"):
+        clean = Path(str(result["clean_source"]))
+        if clean.is_file():
+            info, _error = _probe_media(clean)
+            duration = _num(info.get("duration")) if isinstance(info, dict) else None
+            if duration is not None:
+                if clean.name == "intro_padded.mp4":
+                    # 上次成片的素材已经含 1.2s 开场；重烧时不再重复垫开场。
+                    return duration, f"重烧输入素材 {clean.name} 已含开场，时长 {duration:.3f}s"
+                if intro:
+                    return duration + intro, (
+                        f"重烧输入素材 {clean.name} 时长 {duration:.3f}s + 开场章节卡 {intro:.3f}s")
+                return duration, f"重烧输入素材 {clean.name} 时长 {duration:.3f}s"
+    planned = _num(result.get("expected_duration"))
+    if planned is not None:
+        detail = f"任务记录的剪后时长 {planned:.3f}s"
+        if intro:
+            detail += f" + 开场章节卡 {intro:.3f}s"
+        return max(0.0, planned + intro), detail
+    base = _num(source.get("duration")) if source else None
+    if base is not None:
+        return max(0.0, base - removed), f"原片 {base:.3f}s 减去 {removed:.3f}s（{spans} 段）"
+    return None, ""
 
 
 def _check_speed(result, ctx):

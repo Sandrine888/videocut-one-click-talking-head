@@ -20,13 +20,18 @@ const fmt = (t) =>
   [Math.floor(t / 60), Math.floor(t % 60)]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
+const fmtTenth = CueTime.formatTenth;
+const fmtSecondsTenth = CueTime.formatSecondsTenth;
 const pressed = (el, yes) => el.setAttribute("aria-pressed", yes);
 const checked = (id, yes) => $(id).setAttribute("aria-checked", !!yes);
 const on = (id) => $(id).getAttribute("aria-checked") === "true";
 const pickValue = (id) =>
   document.querySelector("#" + id + " [aria-pressed=true]")?.value;
-const select = (id, value) =>
-  all("#" + id + " button").forEach((b) => pressed(b, b.value === value));
+const select = (id, value) => {
+  const element = $(id);
+  if (element?.tagName === "SELECT") element.value = String(value);
+  else all("#" + id + " button").forEach((b) => pressed(b, b.value === value));
+};
 const player = $("player");
 const state = {
   features: {},
@@ -42,6 +47,9 @@ const state = {
   editor: null,
   returnTo: "home",
   watch: null,
+  fonts: [],
+  fontMeta: {},
+  reference: null,
 };
 let toastTimer,
   refreshTimer,
@@ -81,6 +89,433 @@ const post = (path, data) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+function fontEntry(choice) {
+  const value = String(choice || "").trim();
+  if (!value) return null;
+  if (value.startsWith("pack:")) {
+    return state.fonts.find((item) => item.id === value.slice(5)) || null;
+  }
+  const folded = value.toLowerCase();
+  return (
+    state.fonts.find((item) => {
+      const names = [
+        item.family,
+        item.label,
+        item.ass_family,
+        ...(item.faces || []).map((face) => face.full_name || face.gdi_family),
+      ];
+      return names.some((name) => name && String(name).toLowerCase() === folded);
+    }) || null
+  );
+}
+function ensureFontFaces(entry) {
+  const alias = "vc-font-" + entry.id;
+  const id = "vc-font-faces-" + entry.id;
+  if (document.getElementById(id)) return alias;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = (entry.faces || [])
+    .map((face) => {
+      const type = String(face.file || "").toLowerCase().endsWith(".otf")
+        ? "opentype"
+        : "truetype";
+      const weight = face.variable ? "100 900" : String(face.weight || 400);
+      return (
+        '@font-face{font-family:"' +
+        alias +
+        '";src:url("/api/fonts/face/' +
+        entry.id +
+        "/" +
+        face.face_id +
+        '") format("' +
+        type +
+        '");font-weight:' +
+        weight +
+        ";font-style:" +
+        (face.italic ? "italic" : "normal") +
+        ";font-display:swap}"
+      );
+    })
+    .join("\n");
+  document.head.append(style);
+  return alias;
+}
+function fontFamilyFor(choice, fallback) {
+  const entry = fontEntry(choice);
+  if (entry) {
+    return '"' + ensureFontFaces(entry) + '", "Microsoft YaHei", "Source Han Sans SC", sans-serif';
+  }
+  const raw = String(choice || fallback || "Source Han Sans SC");
+  const family = raw
+    .replaceAll("Source Han Sans SC Medium", "Source Han Sans SC")
+    .replaceAll('"', '\\"');
+  return '"' + family + '", "Source Han Sans SC", "Microsoft YaHei", sans-serif';
+}
+function fillFontSelect(select, emptyLabel = "跟随字幕样式") {
+  const previous = select.value;
+  const builtins = ["Source Han Sans SC", "Microsoft YaHei", "SimHei"];
+  select.replaceChildren(new Option(emptyLabel, ""));
+  for (const family of builtins) select.add(new Option(family, family));
+  for (const [label, family] of Object.entries(state.fontAliases || {})) {
+    if (!builtins.includes(family)) select.add(new Option(label + ((state.styleFonts || []).includes(family) ? "" : "（未安装）"), family));
+  }
+  const groups = new Map();
+  for (const entry of state.fonts) {
+    const category = entry.category || "其他";
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(entry);
+  }
+  const order = ["01_黑体", "02_宋体楷体", "03_展示手写", "04_英文", "其他"];
+  const sorted = [...groups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  for (const category of sorted) {
+    const group = document.createElement("optgroup");
+    group.label = category;
+    for (const entry of groups.get(category)) {
+      const suffix = entry.has_cjk === false ? "（缺中文）" : "";
+      group.append(new Option((entry.label || entry.family) + suffix, "pack:" + entry.id));
+    }
+    select.append(group);
+  }
+  if (previous && ![...select.options].some((option) => option.value === previous)) {
+    select.add(new Option(previous.replace(/^pack:/, "字体包 · "), previous));
+  }
+  select.value = previous;
+}
+function setFonts(payload) {
+  state.fonts = Array.isArray(payload?.families) ? payload.families : [];
+  state.fontMeta = payload || {};
+  fillFontSelect($("font"));
+  fillFontSelect($("edit-font"), "跟随字幕样式");
+  const count = state.fonts.length;
+  $("font-library").textContent = count
+    ? "已载入 " + count + " 个字体家族 / " + (state.fontMeta.face_count || 0) + " 个文件"
+    : state.fontMeta.archive
+      ? "尚未导入，点击按钮读取素材包"
+      : "未找到字体素材包 ZIP";
+  $("import-fonts").textContent = count ? "重新导入字体素材包" : "导入字体素材包";
+}
+async function loadFonts() {
+  try {
+    setFonts(await api("/api/fonts"));
+  } catch (error) {
+    $("font-library").textContent = "字体素材库暂不可用：" + error.message;
+  }
+}
+async function importFonts() {
+  $("import-fonts").disabled = true;
+  $("font-library").textContent = "正在读取并建立字体索引…";
+  try {
+    let result;
+    try {
+      result = await post("/api/fonts/import", {});
+    } catch (error) {
+      const path = prompt(
+        "没有自动找到字体素材包。请输入本机 ZIP 文件的完整路径（留空取消）：",
+      );
+      if (!path) throw error;
+      result = await post("/api/fonts/import", { path });
+    }
+    setFonts(result);
+    notice(
+      "已导入 " + result.family_count + " 个字体家族，可在字体下拉框中选择。",
+    );
+    if (state.editor) paint();
+  } catch (error) {
+    $("font-library").textContent = error.message;
+    notice(error.message);
+  } finally {
+    $("import-fonts").disabled = false;
+  }
+}
+async function loadFillerAudit(ed) {
+  try {
+    const data = await api(ed.base + "/display_edits");
+    if (state.editor !== ed) return;
+    ed.fillers = Array.isArray(data.fillers) ? data.fillers : [];
+    ed.fillerHidden = new Set(data.hidden_filler_ids || []);
+  } catch {
+    if (state.editor === ed) {
+      ed.fillers = [];
+      ed.fillerHidden = new Set();
+    }
+  }
+}
+function fillerOptionLists(ed) {
+  if (!ed || !Array.isArray(ed.fillers)) {
+    return { hidden_filler_ids: [], visible_filler_ids: [] };
+  }
+  const hideByDefault = $("edit-hide-fillers").checked;
+  const hidden = [], visible = [];
+  for (const item of ed.fillers) {
+    const desired = ed.fillerHidden?.has(item.id);
+    const byDefault = hideByDefault && item.default_hidden;
+    if (desired && !byDefault) hidden.push(item.id);
+    else if (!desired && byDefault) visible.push(item.id);
+  }
+  return { hidden_filler_ids: hidden, visible_filler_ids: visible };
+}
+function grammarLocation(ed, item) {
+  const index = ed.cues.findIndex((cue) => cue.index === item.cue_from);
+  const box = ed.boxes[index];
+  if (!box) return null;
+  const lines = box.value.split("\n");
+  const row = (item.row_from || 1) - 1;
+  const column = item.column;
+  if (
+    row < 0 ||
+    row >= lines.length ||
+    !Number.isInteger(column) ||
+    column < 0 ||
+    column >= lines[row].length
+  )
+    return null;
+  return { index, box, lines, row, column };
+}
+function setGrammarStatus(item, action) {
+  const ed = state.editor;
+  if (!ed) return;
+  const failure = document.querySelector("#local-review-dialog .failure");
+  const location = grammarLocation(ed, item);
+  ed.grammarStatus = ed.grammarStatus || {};
+  if (action === "reject") {
+    if (location) {
+      if (
+        ed.grammarStatus[item.id] === "accepted" &&
+        location.lines[location.row][location.column] === item.after
+      ) {
+        location.lines[location.row] =
+          location.lines[location.row].slice(0, location.column) +
+          item.before +
+          location.lines[location.row].slice(location.column + 1);
+        location.box.value = location.lines.join("\n");
+        fitBox(location.box);
+        ed.cues[location.index].text = location.box.value;
+        changed(true);
+      }
+    }
+    ed.grammarStatus[item.id] = "rejected";
+    failure.textContent = "";
+    renderGrammarItems();
+    return;
+  }
+  if (!location) {
+    failure.textContent = "字幕文本已变化，无法定位这个字；请还原成片后再试。";
+    return;
+  }
+  const current = location.lines[location.row][location.column];
+  if (action === "undo") {
+    if (current !== item.before && current !== item.after) {
+      failure.textContent = "该位置文字已被手动修改，无法撤销这条建议。";
+      return;
+    }
+    if (current === item.after) {
+      location.lines[location.row] =
+        location.lines[location.row].slice(0, location.column) +
+        item.before +
+        location.lines[location.row].slice(location.column + 1);
+      location.box.value = location.lines.join("\n");
+      fitBox(location.box);
+      ed.cues[location.index].text = location.box.value;
+      changed(true);
+    }
+    ed.grammarStatus[item.id] = "pending";
+    failure.textContent = "";
+    renderGrammarItems();
+    return;
+  }
+  // action === "accept"
+  if (current !== item.before && current !== item.after) {
+    failure.textContent = "该位置文字已被手动修改，请改回后再采用。";
+    return;
+  }
+  if (current === item.before) {
+    location.lines[location.row] =
+      location.lines[location.row].slice(0, location.column) +
+      item.after +
+      location.lines[location.row].slice(location.column + 1);
+    location.box.value = location.lines.join("\n");
+    fitBox(location.box);
+    ed.cues[location.index].text = location.box.value;
+    changed(true);
+  }
+  ed.grammarStatus[item.id] = "accepted";
+  failure.textContent = "";
+  renderGrammarItems();
+}
+function renderGrammarItems() {
+  const ed = state.editor;
+  const host = $("local-grammar");
+  if (!ed || !host) return;
+  host.replaceChildren();
+  const items = ed.grammarItems || [];
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "help";
+    p.textContent = "没有本地“的/地/得”校对建议。";
+    host.append(p);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "grammar-row";
+    const info = document.createElement("div");
+    info.className = "grammar-info";
+    info.textContent =
+      "第 " +
+      item.cue_from +
+      " 条 · " +
+      item.before +
+      " → " +
+      item.after +
+      " · " +
+      (ed.grammarStatus?.[item.id] || "pending");
+    const sentence = document.createElement("small");
+    sentence.textContent =
+      (item.sentence || "").trim() +
+      (item.reason ? "　" + item.reason : "") +
+      (item.char_start != null
+        ? "　字级时间：" + item.char_start.toFixed(2) + "–" + item.char_end.toFixed(2) + " 秒"
+        : "");
+    info.append(document.createElement("br"), sentence);
+    const actions = document.createElement("div");
+    actions.className = "grammar-actions";
+    for (const [action, label] of [
+      ["accept", "采用"],
+      ["reject", "拒绝"],
+      ["undo", "撤销"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "soft";
+      b.textContent = label;
+      b.onclick = () => setGrammarStatus(item, action);
+      actions.append(b);
+    }
+    row.append(info, actions);
+    host.append(row);
+  }
+}
+function renderFillerItems() {
+  const ed = state.editor;
+  const host = $("local-fillers");
+  if (!ed || !host) return;
+  host.replaceChildren();
+  const items = ed.fillers || [];
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "help";
+    p.textContent = "没有语气词处理记录。";
+    host.append(p);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("label");
+    row.className = "switch";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = ed.fillerHidden?.has(item.id) || false;
+    input.onchange = () => {
+      if (input.checked) ed.fillerHidden?.add(item.id);
+      else ed.fillerHidden?.delete(item.id);
+      changed(false);
+    };
+    const span = document.createElement("span");
+    span.textContent =
+      item.text +
+      "　" +
+      (item.context || "") +
+      (item.answer_like ? "　（可能为答复，默认保留）" : "");
+    row.append(input, span);
+    host.append(row);
+  }
+}
+async function loadLocalReview() {
+  const ed = state.editor;
+  if (!ed) return;
+  const failure = document.querySelector("#local-review-dialog .failure");
+  failure.textContent = "";
+  $("local-grammar").textContent = "正在读取本地校对建议…";
+  $("local-fillers").textContent = "正在读取语气词记录…";
+  $("local-terms").textContent = "正在读取本地术语建议…";
+  try {
+    const [review, edits, terms] = await Promise.all([
+      api(ed.base + "/text_review").catch(() => ({ grammar: [] })),
+      ed.fillers ? Promise.resolve(null) : api(ed.base + "/display_edits").catch(() => null),
+      api(ed.base + "/term_suggestions").catch(() => ({ suggestions: [] })),
+    ]);
+    if (ed !== state.editor) return;
+    if (edits) {
+      ed.fillers = Array.isArray(edits.fillers) ? edits.fillers : [];
+      ed.fillerHidden = new Set(edits.hidden_filler_ids || []);
+    }
+    ed.grammarItems = review.grammar || [];
+    ed.grammarStatus = ed.grammarStatus || {};
+    for (const item of ed.grammarItems)
+      if (!(item.id in ed.grammarStatus)) ed.grammarStatus[item.id] = "pending";
+    ed.termItems = Array.isArray(terms) ? terms : terms.suggestions || [];
+    ed.termStatus = ed.termStatus || {};
+    for (const item of ed.termItems)
+      if (!(item.id in ed.termStatus)) ed.termStatus[item.id] = "pending";
+    renderGrammarItems();
+    renderFillerItems();
+    renderTermItems();
+  } catch (error) {
+    failure.textContent = error.message;
+  }
+}
+function termLocation(ed, item, expected) {
+  const candidates = [];
+  for (const [index, cue] of ed.cues.entries()) {
+    if (item.start < cue.start - .1 || item.end > cue.end + .1) continue;
+    const box = ed.boxes[index], position = box.value.indexOf(expected);
+    if (position >= 0 && box.value.indexOf(expected, position + 1) < 0)
+      candidates.push({box, index, position});
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+function setTermStatus(item, action) {
+  const ed = state.editor, status = ed.termStatus[item.id] || "pending";
+  const undo = action === "undo" || (action === "reject" && status === "accepted");
+  const before = undo ? item.after : item.before, after = undo ? item.before : item.after;
+  if (action !== "reject" || status === "accepted") {
+    const match = termLocation(ed, item, before);
+    if (!match) {
+      $("local-review-dialog").querySelector(".failure").textContent = "该术语已被修改、重复出现或跨字幕条，无法唯一定位，请手动核对。";
+      return;
+    }
+    match.box.value = match.box.value.slice(0, match.position) + after + match.box.value.slice(match.position + before.length);
+    ed.cues[match.index].text = match.box.value;
+    fitBox(match.box); changed(true);
+  }
+  ed.termStatus[item.id] = action === "accept" ? "accepted" : action === "reject" ? "rejected" : "pending";
+  $("local-review-dialog").querySelector(".failure").textContent = "";
+  renderTermItems();
+}
+function renderTermItems() {
+  const ed = state.editor, host = $("local-terms");
+  host.replaceChildren();
+  if (!ed.termItems.length) host.textContent = "没有待确认的术语建议。";
+  for (const item of ed.termItems) {
+    const row = document.createElement("div"), info = document.createElement("div"), actions = document.createElement("div");
+    row.className = "grammar-row"; info.className = "grammar-info"; actions.className = "grammar-actions";
+    const title = document.createElement("b"), reason = document.createElement("small");
+    title.textContent = `${fmt(item.start)} · ${item.before} → ${item.after} · ${{accepted: "已采用", rejected: "已保留", pending: "待确认"}[ed.termStatus[item.id] || "pending"]}`;
+    reason.textContent = item.reason || "同音术语候选，需核对原声";
+    info.append(title, reason);
+    for (const [action, label] of [["accept", "采用"], ["reject", "保留原文"], ["undo", "撤销"]]) {
+      const button = document.createElement("button"); button.className = "soft"; button.textContent = label;
+      button.disabled = action === "accept" && ed.termStatus[item.id] === "accepted";
+      if (action === "undo") button.disabled = ed.termStatus[item.id] !== "accepted";
+      button.onclick = () => setTermStatus(item, action); actions.append(button);
+    }
+    const jump = document.createElement("button"); jump.className = "soft"; jump.textContent = "定位原句";
+    jump.onclick = () => { closeModal(); seek(item.start); };
+    actions.append(jump); row.append(info, actions); host.append(row);
+  }
+}
 function closeModal() {
   document.querySelector("dialog[open]")?.close();
 }
@@ -192,15 +627,29 @@ function updateControls() {
     icon("wand-sparkles") +
     (busy
       ? "正在处理…"
-      : pro && !$("auto").checked
+      : (pro && !$("auto").checked) || (!pro && $("local-review").checked)
         ? "生成精简建议"
         : files.length > 1
           ? "生成 " + files.length + " 条成片"
           : "生成成片");
   const sense = $("asr").value === "sensevoice";
-  $("hotword").disabled = sense;
+  // SenseVoice has no hotword prompt, but C still uses the entered terms for
+  // offline, context-checked suggestions; never discard the user's term list.
+  $("hotword").disabled = false;
+  if ($("asr-hint")) {
+    $("asr-hint").textContent = state.features.lite
+      ? "当前为轻量版，仅内置 SenseVoice；如需 Paraformer 热词识别，请使用完整版。"
+      : sense
+        ? "SenseVoice 速度较快；如需热词直接增强识别，请切换到 Paraformer。"
+        : "Paraformer 支持直接热词增强，专名与易错词识别更准。";
+  }
+  if ($("hotword-hint")) {
+    $("hotword-hint").textContent = sense
+      ? "SenseVoice 不直接支持模型热词；显示层仅纠正有依据的近音字，常用词保留原文，可在本地校对中确认。"
+      : "空格分隔专名或易错词（如：拾言），Paraformer 识别时会直接优先匹配。";
+  }
   $("model-info").textContent =
-    (sense ? "SenseVoice" : "Paraformer") +
+    (sense ? "SenseVoice · 热词用于本地近音纠写" : "Paraformer") +
     ($("punctuation").checked ? " · 模型补标点" : " · 自动分行");
   $("sound-info").textContent = {
     normalize: "统一响度",
@@ -236,6 +685,47 @@ function updateControls() {
         "</button></div>",
     )
     .join("");
+  updateReference();
+}
+const referenceFormatLabels = {
+  text: "文本",
+  docx: "Word",
+  docm: "Word",
+  doc: "Word",
+  pdf: "PDF",
+  "pdf-ocr": "PDF·OCR",
+  rtf: "RTF",
+  odt: "ODT",
+  pptx: "PPTX",
+  xlsx: "XLSX",
+  html: "HTML",
+  "image-ocr": "图片·OCR",
+  word: "Word",
+  libreoffice: "Office/LibreOffice",
+  antiword: "Word",
+};
+function updateReference() {
+  const reference = state.reference;
+  const pick = $("reference-pick");
+  const clear = $("reference-clear");
+  if (reference) {
+    const format = reference.format
+      ? referenceFormatLabels[reference.format] || reference.format.toUpperCase()
+      : "";
+    $("reference-info").textContent =
+      "已选择：" + reference.name + (format ? " · " + format : "") +
+      " · " + Number(reference.chars || 0) +
+      " 字；同音按文稿校正，其余以人声为准";
+    pick.textContent = "更换 ›";
+    clear.hidden = false;
+  } else {
+    $("reference-info").textContent =
+      "可选：支持 Word、PDF、图片和常见文档；同音按文稿校正，其余以人声为准";
+    pick.textContent = "选择 ›";
+    clear.hidden = true;
+  }
+  pick.disabled = clear.disabled = state.busy;
+  $("reference-file").disabled = state.busy;
 }
 function busy(v) {
   state.busy = v;
@@ -291,6 +781,42 @@ async function importFiles(files) {
   $("message").textContent = problems.join("　");
   busy(false);
 }
+async function uploadReference(file) {
+  if (!file || state.busy) return;
+  try {
+    if (!file.size) throw Error("参考文稿文件为空。");
+    const limit = Number(state.features.reference_text?.max_bytes || 20 * 1024 * 1024);
+    if (file.size > limit) throw Error("参考文稿文件不能超过 20 MB。");
+    busy(true);
+    $("reference-info").textContent = "正在提取 " + file.name + " 的文字…";
+    const result = await api("/api/reference", {
+      method: "POST",
+      headers: {
+        "X-Filename": encodeURIComponent(file.name),
+        "Content-Type": "application/octet-stream",
+      },
+      body: file,
+    });
+    state.reference = result;
+    notice("参考文稿已加载；同音按文稿校正，文稿与声音不同处仍以人声为准。");
+  } catch (e) {
+    errorText(e);
+  } finally {
+    busy(false);
+  }
+}
+$("reference-pick").onclick = () => $("reference-file").click();
+$("reference-file").onchange = () => {
+  const file = $("reference-file").files[0];
+  $("reference-file").value = "";
+  if (file) uploadReference(file);
+};
+$("reference-clear").onclick = () => {
+  state.reference = null;
+  $("reference-file").value = "";
+  updateReference();
+  notice("已移除参考文稿；这次生成将只按人声识别。");
+};
 function orientation(value) {
   select("target-orient", value);
   $("fit-mode-wrap").hidden = !value;
@@ -304,6 +830,27 @@ $("settings").onchange =
   $("settings").onclose =
   $("auto").onchange =
     updateControls;
+$("import-fonts").onclick = importFonts;
+$("line-mode").onchange = updateControls;
+$("hide-fillers").onchange = updateControls;
+$("edit-line-mode").onchange = () => changed(false);
+$("edit-hide-fillers").onchange = () => {
+  const ed = state.editor;
+  if (ed && Array.isArray(ed.fillers)) {
+    ed.fillerHidden = new Set(
+      $("edit-hide-fillers").checked
+        ? ed.fillers.filter((item) => item.default_hidden).map((item) => item.id)
+        : [],
+    );
+    renderFillerItems();
+  }
+  changed(false);
+};
+$("local-review-open").onclick = async () => {
+  if (!state.editor) return;
+  openModal("local-review-dialog");
+  await loadLocalReview();
+};
 $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
 async function mode(pro, announce = false) {
@@ -365,14 +912,18 @@ $("save-settings").onclick = async () => {
   }
 };
 $("reset").onclick = () => {
-  $("audio-mode").value = "normalize";
+  $("audio-mode").value = "denoise";
   $("asr").value = state.features.lite ? "sensevoice" : "paraformer-zh";
   $("hotword").value = $("chapters").value = "";
+  state.reference = null;
+  $("reference-file").value = "";
   $("preset").value = "default";
   $("local-review").checked = false;
   $("font").value = "";
   for (const id of ["auto", "music", "punctuation", "speakers"])
     $(id).checked = false;
+  $("hide-fillers").checked = false;
+  $("line-mode").value = "double";
   checked("trim", false);
   orientation("");
   $("fit-mode").value = "blurpad";
@@ -389,13 +940,17 @@ $("generate").onclick = () => {
     fit_mode: orient ? $("fit-mode").value : "off",
     asr: $("asr").value,
     hotword: $("hotword").disabled ? "" : $("hotword").value.trim(),
+    reference_id: state.reference?.reference_id || "",
     audio_mode: $("audio-mode").value,
     punctuation: $("punctuation").checked,
     speakers: $("speakers").checked,
     music: $("music").checked,
+    ...($("music").checked ? {music_track: $("music-track").value, music_volume: +$("music-volume").value / 100} : {}),
     chapters: $("chapters").value,
     preset: $("preset").value,
     font: $("font").value,
+    hide_fillers: $("hide-fillers").checked,
+    line_mode: $("line-mode").value,
     local_review: !state.pro && $("local-review").checked,
   };
   submit(
@@ -410,17 +965,23 @@ function reuse(job) {
     mode: "quick",
     asr: o.model_name,
     hotword: o.hotword,
+    reference_id: o.reference_id || "",
     trim_silence: o.trim_silence,
     fit_mode: o.fit_mode,
     target_orientation: o.target_orientation,
     speakers: o.speakers || false,
     music: o.music || false,
+    ...(o.music ? {music_track: o.music_track || "bright", music_volume: o.music_volume ?? 1} : {}),
     chapters: o.chapters || "",
     audio_mode: o.audio_mode,
     punctuation: o.punctuation || false,
     preset: o.preset,
     subtitle_style: o.subtitle_style || {},
     font: o.font || "",
+    hide_fillers: o.hide_fillers || false,
+    line_mode: o.line_mode || "double",
+    hidden_filler_ids: o.hidden_filler_ids || [],
+    visible_filler_ids: o.visible_filler_ids || [],
     subtitle_scale: o.subtitle_scale || 100,
     subtitle_bottom: o.subtitle_bottom,
   };
@@ -743,21 +1304,31 @@ async function openJob(id) {
       $("log").href = "/files/" + id + "/log";
       $("fallback").hidden =
         job.status !== "failed" || job.options.mode !== "advanced";
-      $("fallback").onclick = () => submit([reuse(job)]);
+      $("fallback").onclick = () => {
+        const preserved = {};
+        for (const key of ["manual_cuts", "speed", "speed_ranges", "transitions", "silence_ids", "candidates", "decisions", "reburn_task", "rebuild_plan", "edited_subtitles", "allow_empty_subtitles"])
+          if (job.options[key] != null) preserved[key] = job.options[key];
+        submit([{...reuse(job), ...preserved, mode: "quick", auto_apply: false,
+          base_task: job.options.base_task || job.options.reburn_task || job.task_id}]);
+      };
       openModal("detail");
       return;
     }
     const base = "/files/" + id;
-    const [cues, checks] = await Promise.all([
+    const [cues, checks, draftInfo, candidates, plans, cardReviews] = await Promise.all([
       api(base + "/subtitles").catch(() => []),
       api(base + "/checks").catch(() => null),
+      api("/api/jobs/" + id + "/edit-draft").catch(() => ({ draft: null })),
+      api("/api/jobs/" + id + "/candidates").catch(() => ({ candidates: [], impact: [] })),
+      api("/api/jobs/" + id + "/plans").catch(() => ({ plans: [] })),
+      job.result.card_review ? api(base + "/card_review").catch(() => []) : Promise.resolve([]),
     ]);
     if (n !== editorIndex) return;
     state.returnTo = state.page;
     go("editor", true);
     const name =
       state.jobs.find((j) => j.task_id === id)?.video_name || "口播成片";
-    state.editor = {
+    const editor = {
       job,
       cues,
       base,
@@ -766,19 +1337,36 @@ async function openJob(id) {
       index: -1,
       boxes: [],
       name,
+      draftVersion: draftInfo?.draft?.version ?? null,
+      serverDraft: draftInfo?.draft || null,
+      candidates: candidates?.candidates || [],
+      cardReviews: cardReviews || [],
+      candidateImpact: candidates?.impact || [],
+      plans: plans?.plans || [],
+      decisions: {},
+      manualCuts: Array.isArray(job.options?.manual_cuts) ? job.options.manual_cuts.map((c) => ({ ...c })) : [],
+      silenceIds: Array.isArray(job.options?.silence_ids) ? [...job.options.silence_ids] : [],
+      speed: job.options?.speed || 1,
+      transitions: Array.isArray(job.options?.transitions) ? [...job.options.transitions] : [],
+      saveState: "ready",
+      undo: [],
     };
+    state.editor = editor;
+    await loadFillerAudit(editor);
+    if (n !== editorIndex || state.editor !== editor) return;
     setupEditor(checks);
   } catch (e) {
     errorText(e);
   }
 }
-$("back").onclick = () => {
-  if (
-    state.editor.dirty &&
-    !saveDraft() &&
-    !confirm("草稿未能保存，仍要离开吗？")
-  )
-    return;
+$("back").onclick = async () => {
+  if (state.editor.dirty) {
+    if (!saveDraft()) {
+      if (!confirm("草稿未能保存，仍要离开吗？")) return;
+    } else {
+      await persistServerDraft(state.editor);
+    }
+  }
   go(state.returnTo, true);
 };
 $("quit").onclick = async () => {
@@ -825,10 +1413,22 @@ function setupEditor(report) {
     "speaker-file": "speakers",
     "checks-download": "checks",
     "text-review-download": "text_review",
+    "transcript-download": "transcript",
+    "mapped-transcript-download": "mapped_transcript",
+    "display-transcript-download": "display_transcript",
+    "display-edits-download": "display_edits",
+    "reference-text-download": "reference_text",
+    "reference-alignment-download": "reference_alignment",
+    "term-suggestions-download": "term_suggestions",
+    "content-candidates-download": "content_candidates",
+    "speech-protections-download": "speech_protections",
+    "speaker-report-download": "speaker_report",
   })) {
-    $(id).href = base + "/" + key;
-    $(id).hidden = !r[key];
+    const link = $(id);
+    link.href = base + "/" + key;
+    link.hidden = !r[key];
   }
+  $("reference-report").hidden = !(r.reference_text || r.reference_alignment);
   ed.originalCues = structuredClone(cues);
   if (r.layout_report && ["interview", "steps", "quote"].includes(job.options?.preset))
     api(base + "/layout_report").then(data => {
@@ -853,25 +1453,33 @@ function setupEditor(report) {
   $("query").hidden = true;
   $("query").value = "";
   renderCueRows(ed);
-  $("review").hidden = r.mode !== "advanced" && r.action !== "review";
+  const noiseRows = (r.silence_candidates || []).map(s => ({...s, silence: true, text: s.kind, reason: s.protect_reason || "请试听前后文，确认无人声后勾选"}));
+  const reviewRows = [...(r.suggestions || []), ...noiseRows];
+  $("review").hidden = r.mode !== "advanced" && r.action !== "review" && !noiseRows.length;
   $("review").textContent =
     r.action === "review" ? "审阅精简建议" : "查看精简记录";
   $("suggestions").replaceChildren();
-  $("apply").disabled = true;
-  $("apply").hidden = r.action !== "review" || !r.suggestions?.length;
-  if (!r.suggestions?.length)
+  const syncApply = () => {
+    const n = document.querySelectorAll("#suggestions input:checked").length;
+    $("apply").disabled = !n;
+    $("apply").textContent = n
+      ? "应用所选建议并生成（已选 " + n + " 项）"
+      : "请先勾选上方建议后再生成";
+  };
+  syncApply();
+  $("apply").hidden = !reviewRows.length || (r.action !== "review" && !noiseRows.length);
+  if (!reviewRows.length)
     $("suggestions").textContent = "没有可精简的原话。";
-  for (const s of r.suggestions || []) {
+  for (const s of reviewRows) {
     const label = document.createElement("label"),
-      review = r.action === "review";
+      review = s.silence || r.action === "review";
     if (review) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.value = s.id;
-      box.onchange = () =>
-        ($("apply").disabled = !document.querySelector(
-          "#suggestions input:checked",
-        ));
+      box.dataset.silence = s.silence ? "true" : "false";
+      box.disabled = s.silence && !s.deletable;
+      box.onchange = syncApply;
       label.append(box);
     }
     label.append(
@@ -899,6 +1507,7 @@ function setupEditor(report) {
     listen.onclick = (e) => {
       e.preventDefault();
       const audio = $("review-audio");
+      pauseOtherAudio(audio);
       audio.onloadedmetadata = null;
       const play = () => {
         audio.currentTime = Math.max(0, s.start - 1);
@@ -920,7 +1529,9 @@ function setupEditor(report) {
   ed.width = meta.width;
   ed.height = meta.height;
   $("dimensions").textContent = meta.width + " × " + meta.height;
-  $("duration").textContent = fmt(ed.duration);
+  $("duration").textContent = fmtTenth(ed.duration);
+  $("duration-seconds").textContent =
+    "（总 " + fmtSecondsTenth(ed.duration) + " 秒）";
   $("scrub").max = ed.duration;
   document.querySelector(".ticks").innerHTML = Array.from(
     { length: 9 },
@@ -951,30 +1562,240 @@ function setupEditor(report) {
   sync(0);
   showSource(false, 0);
   drawReel(base + "/video", ed.duration);
-  let draft = null;
+  ed.decisions = Object.fromEntries(
+    (ed.candidates || []).map((row) => [row.id, row.decision || "pending"]),
+  );
+  renderPlanEditor(ed);
+  renderSilences(ed);
+  renderCandidates(ed);
+  renderPlans(ed);
+  let draft = ed.serverDraft;
+  let fromServer = Boolean(draft);
   try {
-    draft = JSON.parse(localStorage.getItem("studio-" + job.task_id));
+    const localDraft = JSON.parse(localStorage.getItem("studio-" + job.task_id));
+    if (!draft || (localDraft?.saved_at || 0) > (draft.saved_at || 0)) {
+      draft = localDraft || draft;
+      fromServer = !localDraft;
+    }
   } catch {}
-  if (draft?.cues?.length && draft.cues.length === draft.text?.length) {
-    ed.cues = draft.cues;
+  if (draft) {
+    restoreDraft(ed, draft);
+    $("saved").textContent = fromServer ? "已恢复草稿 · 版本 " + draft.version : "已恢复旧本机草稿";
+    notice(fromServer ? "已恢复服务器草稿，可继续编辑。" : "已恢复旧本机草稿，保存后将迁移到本机服务。");
+    if (!fromServer) saveDraft();
+  } else {
+    ed.saveState = "ready";
+  }
+  if ((r.action === "review" && r.suggestions?.length) || noiseRows.length) openModal("suggest");
+  ed.clipCuts = draft?.clipCuts || [];
+  ed.clipSelected = new Set(draft?.clipSelected || []);
+  ed.clipSuggestions = draft?.clipSuggestions || [];
+  ed.clipUndo = [];
+  ed.clipReady = false;
+  renderClipReview();
+  loadClipReview(ed);
+}
+function restoreDraft(ed, draft) {
+  if (Array.isArray(draft.candidates)) ed.candidates = structuredClone(draft.candidates);
+  if (draft.cues?.length && draft.cues.length === draft.text?.length) {
+    ed.cues = structuredClone(draft.cues);
     ed.retimed = true;
     renderCueRows(ed);
+  } else if (draft.cues?.length) {
+    renderCueRows(ed);
   }
-  if (draft?.text?.length === ed.cues.length) {
-    setEditorOptions(draft);
+  if (Array.isArray(draft.text) && draft.text.length === ed.cues.length) {
     ed.boxes.forEach((b, i) => {
-      b.value = draft.text[i];
+      b.value = draft.text[i] == null ? "" : String(draft.text[i]);
       fitBox(b);
     });
-    changed(true);
-    $("saved").textContent = "已恢复草稿";
-    notice("已恢复本机草稿，可用右上角重置按钮还原。");
   }
-  if (r.action === "review" && r.suggestions?.length) openModal("suggest");
+  const legacyKeys = ["preset", "font", "subtitle_scale", "subtitle_bottom", "subtitle_style",
+    "manual_cuts", "silence_ids", "speed", "speed_ranges", "transitions", "music", "music_track",
+    "music_volume", "audio_mode"];
+  const options = draft.options ||
+    (legacyKeys.some((key) => key in draft) ? draft : null);
+  if (options) {
+    setEditorOptions(options);
+    if (Array.isArray(draft.fillerHidden)) {
+      ed.fillerHidden = new Set(draft.fillerHidden);
+    } else if (Array.isArray(ed.fillers)) {
+      const hidden = $("edit-hide-fillers").checked
+        ? ed.fillers.filter((item) => item.default_hidden).map((item) => item.id)
+        : [];
+      const next = new Set(hidden);
+      for (const id of options.visible_filler_ids || []) next.delete(id);
+      for (const id of options.hidden_filler_ids || []) next.add(id);
+      ed.fillerHidden = next;
+    }
+    renderFillerItems();
+    if (Array.isArray(options.manual_cuts)) ed.manualCuts = options.manual_cuts.map((c) => ({ ...c }));
+    if (Array.isArray(options.silence_ids)) ed.silenceIds = [...options.silence_ids];
+    if (options.speed) ed.speed = options.speed;
+    if (Array.isArray(options.transitions)) ed.transitions = [...options.transitions];
+  }
+  if (Array.isArray(draft.decisions)) {
+    for (const row of draft.decisions) {
+      if (row && row.id) ed.decisions[row.id] = row.decision;
+    }
+  } else if (draft.decisions && typeof draft.decisions === "object") {
+    ed.decisions = { ...ed.decisions, ...draft.decisions };
+  }
+  const hadChange = (draft.text?.length === ed.cues.length);
+  if (hadChange || draft.cues || draft.options) {
+    ed.dirty = true;
+    ed.unsaved = false;
+    paint();
+    renderPlanEditor(ed);
+    renderSilences(ed);
+    renderCandidates(ed);
+  }
 }
+// Manual deletion and review use the current clean video's time axis.
+function mergedClipCuts(ed) {
+  const rows = [...(ed.clipCuts || []), ...(ed.clipSuggestions || [])
+    .filter(s => s.deletable && ed.clipSelected?.has(s.id))]
+    .map(s => ({start: +s.start, end: +s.end})).sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const row of rows) {
+    const last = merged.at(-1);
+    if (last && row.start <= last.end) last.end = Math.max(last.end, row.end);
+    else merged.push({...row});
+  }
+  return merged;
+}
+const clipTime = t => fmt(t) + "." + String(Math.round((t % 1) * 100)).padStart(2, "0");
+function clipCheckpoint(ed) {
+  ed.clipUndo.push({cuts: structuredClone(ed.clipCuts), selected: [...ed.clipSelected]});
+  if (ed.clipUndo.length > 100) ed.clipUndo.shift();
+}
+function clipChanged() {
+  state.editor.dirty = state.editor.unsaved = true;
+  $("saved").textContent = "剪切待生成";
+  renderClipReview();
+}
+function clipListen(start, end) {
+  const video = $("clip-player");
+  video.currentTime = Math.max(0, start - .6);
+  video.ontimeupdate = () => { if (video.currentTime >= end + .6) video.pause(); };
+  video.play().catch(() => notice("视频正在加载，请点击播放器播放。"));
+}
+function renderClipReview() {
+  const ed = state.editor;
+  if (!ed) return;
+  $("clip-ranges").replaceChildren();
+  for (const [i, cut] of (ed.clipCuts || []).entries()) {
+    const row = document.createElement("div");
+    row.className = "clip-item";
+    const text = document.createElement("span");
+    text.textContent = `${clipTime(cut.start)}–${clipTime(cut.end)} · ${(cut.end - cut.start).toFixed(2)} 秒`;
+    const listen = document.createElement("button"), restore = document.createElement("button");
+    listen.textContent = "试听"; listen.className = restore.className = "soft";
+    listen.onclick = () => clipListen(cut.start, cut.end);
+    restore.textContent = "恢复保留";
+    restore.onclick = () => { clipCheckpoint(ed); ed.clipCuts.splice(i, 1); clipChanged(); };
+    row.append(text, listen, restore);
+    $("clip-ranges").append(row);
+  }
+  if (!ed.clipCuts?.length) $("clip-ranges").textContent = "尚未手动选段。播放到起点和终点分别标记，然后加入删除列表。";
+  $("clip-suggestions").replaceChildren();
+  for (const suggestion of ed.clipSuggestions || []) {
+    const row = document.createElement("div"), label = document.createElement("label");
+    row.className = "clip-item";
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.checked = ed.clipSelected.has(suggestion.id);
+    box.disabled = !suggestion.deletable;
+    box.onchange = () => {
+      clipCheckpoint(ed);
+      if (box.checked) ed.clipSelected.add(suggestion.id); else ed.clipSelected.delete(suggestion.id);
+      clipChanged();
+    };
+    const text = document.createElement("span"), why = document.createElement("small");
+    text.textContent = `${clipTime(suggestion.start)}–${clipTime(suggestion.end)} · ${suggestion.kind || "待确认"} ${suggestion.text || ""}`;
+    why.textContent = suggestion.reason + (suggestion.deletable ? " · 待你确认" : " · 已保护，不删除");
+    label.append(box, text, why);
+    const listen = document.createElement("button");
+    listen.className = "soft"; listen.textContent = "试听前后文";
+    listen.onclick = () => clipListen(suggestion.start, suggestion.end);
+    row.append(label, listen);
+    $("clip-suggestions").append(row);
+  }
+  const cuts = mergedClipCuts(ed), removed = cuts.reduce((sum, c) => sum + c.end - c.start, 0);
+  $("clip-impact").textContent = `待删除 ${cuts.length} 段（重叠已合并），预计缩短 ${removed.toFixed(2)} 秒；生成后约 ${Math.max(0, ed.duration - removed).toFixed(2)} 秒。`;
+  $("clip-submit").disabled = !cuts.length || ed.duration - removed < .2;
+  $("clip-submit").textContent = cuts.length ? `应用剪切并生成 · 缩短 ${removed.toFixed(2)} 秒` : "请选择要删除的片段";
+  $("clip-undo").disabled = !ed.clipUndo?.length;
+  const count = (ed.clipSuggestions || []).filter(s => s.deletable).length;
+  $("clip-count").textContent = ed.clipReady ? `${count} 条` : ed.clipLoading ? "检测中…" : "待检测";
+  $("clip-overview").replaceChildren();
+  const summary = document.createElement("b");
+  summary.textContent = ed.clipReady ? `剪切建议 ${count} 条 · 已选 ${ed.clipSelected.size} 条` : ed.clipLoading ? "正在检测语气词、重复与疑似无人声…" : "剪切建议未完成检测 · 点击查看或重试";
+  $("clip-overview").append(summary);
+  for (const item of (ed.clipSuggestions || []).filter(s => s.deletable).slice(0, 3)) {
+    const button = document.createElement("button");
+    button.className = "soft";
+    button.textContent = `${clipTime(item.start)} ${item.kind || "待确认"} · 查看建议`;
+    button.onclick = () => openClipEditor(true);
+    $("clip-overview").append(button);
+  }
+}
+async function loadClipReview(ed, refresh = false) {
+  if (ed.clipLoading) return;
+  ed.clipLoading = true;
+  $("clip-detect").disabled = true;
+  $("clip-review-status").textContent = "正在本机检测语气词、重说和疑似无人声，原片不会被自动修改…";
+  renderClipReview();
+  try {
+    const report = await post(`/api/jobs/${ed.job.task_id}/cut-suggestions`, {refresh});
+    if (state.editor !== ed) return;
+    ed.clipSuggestions = report.suggestions;
+    ed.clipReady = true;
+    const ids = new Set(report.suggestions.filter(s => s.deletable).map(s => s.id));
+    ed.clipSelected = new Set([...ed.clipSelected].filter(id => ids.has(id)));
+    $("clip-review-status").textContent = report.suggestions.length ? report.note : "本地检测未发现可靠候选。仍可手动剪段；语义废话建议需配置进阶 API。";
+  } catch (error) {
+    if (state.editor === ed) $("clip-review-status").textContent = "建议检测未完成：" + error.message + "。可重试，也可以手动选段。";
+  } finally {
+    ed.clipLoading = false;
+    if (state.editor === ed) { $("clip-detect").disabled = false; renderClipReview(); }
+  }
+}
+function openClipEditor(review = false) {
+  const ed = state.editor, video = $("clip-player");
+  player.pause();
+  const url = ed.base + "/clean_source";
+  if (video.getAttribute("src") !== url) {
+    video.src = url;
+    video.onloadedmetadata = () => { video.currentTime = Math.min(player.currentTime, video.duration); };
+  } else video.currentTime = player.currentTime;
+  $("clip-feedback").textContent = "可手动输入秒数，或用播放器定位后标记。字幕清空只隐藏文字；此处会剪掉音画。";
+  $("clip-start").max = $("clip-end").max = ed.duration;
+  openModal("clip-editor");
+  if (review) $("clip-review-status").scrollIntoView({block: "nearest"});
+}
+$("manual-cut-open").onclick = () => openClipEditor();
+$("clip-review-open").onclick = () => openClipEditor(true);
+$("clip-mark-start").onclick = () => { $("clip-start").value = $("clip-player").currentTime.toFixed(2); };
+$("clip-mark-end").onclick = () => { $("clip-end").value = $("clip-player").currentTime.toFixed(2); };
+$("clip-add").onclick = () => {
+  const ed = state.editor, start = +$("clip-start").value, end = +$("clip-end").value;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < .02 || end > ed.duration)
+    return $("clip-feedback").textContent = "起点必须早于终点，至少选择 0.02 秒，并且不能超出片长。";
+  clipCheckpoint(ed); ed.clipCuts.push({start, end}); clipChanged();
+  $("clip-feedback").textContent = "已加入删除列表；点击下方“应用剪切并生成”才会生效。";
+};
+$("clip-undo").onclick = () => {
+  const ed = state.editor, previous = ed.clipUndo.pop();
+  if (previous) { ed.clipCuts = previous.cuts; ed.clipSelected = new Set(previous.selected); clipChanged(); }
+};
+$("clip-detect").onclick = () => loadClipReview(state.editor, true);
+$("clip-submit").onclick = () => $("reburn").click();
+$("clip-editor").addEventListener("close", () => { $("clip-player").pause(); });
+
 function renderCueRows(ed) {
   const cues = ed.cues;
   ed.boxes = [];
+  ed.caret = null;
   $("count").textContent = cues.length;
   $("lines").replaceChildren();
   $("lines").scrollTop = 0;
@@ -991,12 +1812,22 @@ function renderCueRows(ed) {
     box.rows = c.text.split("\n").length;
     box.spellcheck = false;
     box.setAttribute("aria-label", "字幕 " + (i + 1));
+    const rememberCaret = () => {
+      if (state.editor !== ed) return;
+      ed.caret = { index: i, position: box.selectionStart };
+    };
+    box.addEventListener("focus", rememberCaret);
+    box.addEventListener("click", rememberCaret);
+    box.addEventListener("keyup", rememberCaret);
+    box.addEventListener("select", rememberCaret);
+    box.addEventListener("blur", rememberCaret);
     box.onfocus = () => {
       player.pause();
       if (ed.index !== i) seek(c.start + 0.01, false);
     };
     box.oninput = () => {
       fitBox(box);
+      rememberCaret();
       changed(true);
     };
     ed.boxes.push(box);
@@ -1004,6 +1835,18 @@ function renderCueRows(ed) {
     $("lines").append(row);
   }
   ed.boxes.forEach(fitBox);
+  setCueTimeFields();
+}
+function setCueTimeFields() {
+  const ed = state.editor;
+  const cue = ed?.cues?.[ed.index];
+  const start = $("cue-start"),
+    end = $("cue-end"),
+    apply = $("cue-apply");
+  if (!start || !end || !apply) return;
+  start.disabled = end.disabled = apply.disabled = !cue;
+  start.value = cue ? cue.start.toFixed(2) : "";
+  end.value = cue ? cue.end.toFixed(2) : "";
 }
 function fitBox(b) {
   b.style.height = "auto";
@@ -1055,7 +1898,7 @@ function changeChoice(key, value) {
 }
 function initSubtitlePanel(styles) {
   state.palettes = styles.palettes;
-  state.fonts = styles.fonts;
+  state.styleFonts = styles.fonts;
   state.fontAliases = styles.font_aliases;
   state.fontRatios = styles.font_ratios;
   for (const id of ["font", "edit-font"]) {
@@ -1063,7 +1906,7 @@ function initSubtitlePanel(styles) {
     for (const [label, family] of Object.entries(state.fontAliases)) {
       const existing = Array.from(menu.options).find(o => o.value === family);
       const option = existing || new Option(label, family);
-      option.textContent = label + (state.fonts.includes(family) ? "" : "（未安装）");
+      option.textContent = label + (state.styleFonts.includes(family) ? "" : "（未安装）");
       if (!existing) menu.add(option);
     }
   }
@@ -1125,44 +1968,165 @@ function initSubtitlePanel(styles) {
   };
 }
 function setEditorOptions(o) {
+  $("edit-line-mode").value = o.line_mode || "double";
+  $("edit-hide-fillers").checked = !!o.hide_fillers;
   writeSubtitlePanel(o);
   checked("normalize", o.audio_mode !== "original");
   checked("denoise", o.audio_mode === "denoise");
   checked("bgm", o.music);
+  if (o.music_track) select("edit-music-track", o.music_track === "deep" ? "restrained" : o.music_track);
+  if (o.music_volume != null) $("edit-music-volume").value = Math.round((o.music_volume ?? 1) * 100);
+  if (o.speed) select("edit-speed", String(o.speed));
+  const ed = state.editor;
+  if (Array.isArray(o.manual_cuts)) {
+    ed.manualCuts = o.manual_cuts.map((c) => ({ start: +c.start, end: +c.end }));
+  }
+  ed.speedRanges = Array.isArray(o.speed_ranges)
+    ? o.speed_ranges
+        .filter((r) => r && Number.isFinite(+r.start) && Number.isFinite(+r.end))
+        .map((r) => ({ start: +r.start, end: +r.end, speed: +r.speed || 1 }))
+    : [];
+  if (Array.isArray(o.silence_ids)) ed.silenceIds = [...o.silence_ids];
+  if (Array.isArray(o.transitions)) ed.transitions = o.transitions.map((t) => ({ ...t }));
+  const first = ed.transitions?.[0];
+  select("edit-transition", first?.kind || "hard");
+  select("transition-ms", String(first?.duration_ms || 180));
+  renderPlanEditor(ed);
+  renderSilences(ed);
   paint();
 }
 function editorOptions() {
+  const ed = state.editor;
+  const cuts = ed?.manualCuts || [];
+  const kind = $("edit-transition")?.value || "hard";
+  const ms = +$("transition-ms")?.value || 180;
+  const transitions = cuts.map((c) => ({ at: +c.end, kind, duration_ms: kind === "xfade" ? ms : 0 }));
+  if (ed) ed.transitions = transitions;
+  const filler = fillerOptionLists(ed);
   return {
     ...readSubtitlePanel(),
+    hide_fillers: $("edit-hide-fillers").checked,
+    line_mode: $("edit-line-mode").value,
+    hidden_filler_ids: filler.hidden_filler_ids,
+    visible_filler_ids: filler.visible_filler_ids,
     audio_mode: on("denoise")
       ? "denoise"
       : on("normalize")
         ? "normalize"
         : "original",
     music: on("bgm"),
+    ...(on("bgm") ? {
+      music_track: $("edit-music-track")?.value || "calm",
+      music_volume: Number($("edit-music-volume")?.value ?? 100) / 100,
+    } : {music_track: null, music_volume: null}),
+    manual_cuts: cuts.map((c) => ({ start: +c.start, end: +c.end })),
+    speed: +(ed?.speed || 1),
+    speed_ranges: (ed?.speedRanges || []).map((r) => ({
+      start: +r.start, end: +r.end, speed: +r.speed,
+    })),
+    transitions,
+    silence_ids: [...(ed?.silenceIds || [])],
+    trim_silence: Boolean(ed?.job.options.trim_silence || ed?.silenceIds?.length),
+    allow_empty_subtitles: true,
   };
 }
-function saveDraft() {
+function draftPayload(ed) {
+  const baseTask = ed.job.result?.base_task || ed.job.options?.reburn_task || ed.job.task_id;
+  const regenerated = Boolean(ed.job.result?.base_task || ed.job.options?.reburn_task);
+  return {
+    base_version: ed.draftVersion ?? 0,
+    base_task: baseTask,
+    ...(regenerated ? { result_task: ed.job.task_id } : {}),
+    text: ed.boxes.map((b) => b.value),
+    cues: ed.cues,
+    candidates: structuredClone(ed.candidates || []),
+    clipCuts: ed.clipCuts || [],
+    clipSelected: [...(ed.clipSelected || [])],
+    clipSuggestions: ed.clipSuggestions || [],
+    options: editorOptions(),
+    decisions: Object.entries(ed.decisions || {})
+      .filter(([, d]) => d && d !== "pending")
+      .map(([id, decision]) => ({ id, decision })),
+  };
+}
+async function persistServerDraft(ed) {
+  if (!ed || ed !== state.editor) return null;
+  if (ed.saveInFlight) {
+    ed.saveAgain = true;
+    return ed.saveInFlight;
+  }
+  const run = async () => {
+    const revision = ed.editRevision || 0;
+    ed.saveState = "saving";
+    $("saved").textContent = "正在保存草稿…";
+    try {
+      const saved = await post("/api/jobs/" + ed.job.task_id + "/edit-draft", draftPayload(ed));
+      if (ed !== state.editor) return;
+      ed.serverDraft = saved;
+      ed.draftVersion = saved.version;
+      ed.saveState = saved.result_task ? "result" : "saved";
+      ed.unsaved = (ed.editRevision || 0) !== revision;
+      if (ed.unsaved) ed.saveAgain = true;
+      $("saved").textContent =
+        (saved.result_task ? "已保存 · 成片版本 " : "已保存草稿 · 尚未重新生成，版本 ") +
+        saved.version;
+      $("draft-note").textContent = saved.base_task
+        ? "原任务 " + saved.base_task.slice(0, 8) + "…"
+        : "";
+    } catch (e) {
+      if (ed !== state.editor) return;
+      ed.saveState = /草稿已被更新/.test(e.message) ? "conflict" : "failed";
+      ed.unsaved = true;
+      $("saved").textContent = ed.saveState === "conflict" ? "草稿冲突，请刷新" : "服务器保存失败";
+      notice("草稿保存到服务器失败：" + e.message + "。本机浏览器副本仍保留，请勿关闭页面。");
+    }
+  };
+  ed.saveInFlight = (async () => {
+    try {
+      do {
+        ed.saveAgain = false;
+        await run();
+      } while (ed.saveAgain && ed === state.editor);
+      return !["failed", "conflict"].includes(ed.saveState);
+    } finally {
+      ed.saveInFlight = null;
+    }
+  })();
+  return ed.saveInFlight;
+}
+let draftTimer = null;
+function queueServerDraft(ed) {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => persistServerDraft(ed), 500);
+}
+function saveDraft(quiet = true) {
   const ed = state.editor;
   try {
     localStorage.setItem(
       "studio-" + ed.job.task_id,
       JSON.stringify({
+        saved_at: Date.now() / 1000,
         ...editorOptions(),
+        fillerHidden: Array.isArray(ed.fillers) ? [...ed.fillerHidden] : undefined,
         text: ed.boxes.map((b) => b.value),
         cues: ed.retimed ? ed.cues : undefined,
+        decisions: ed.decisions,
+        clipCuts: ed.clipCuts || [],
+        clipSelected: [...(ed.clipSelected || [])],
+        clipSuggestions: ed.clipSuggestions || [],
       }),
     );
-    $("saved").textContent = "已存本机草稿";
-    ed.unsaved = false;
-    return true;
   } catch {
     notice("浏览器没有可用草稿空间。请重新生成以保留修改。");
     return false;
   }
+  ed.unsaved = true;
+  if (quiet) queueServerDraft(ed);
+  else persistServerDraft(ed);
+  return true;
 }
 $("save").onclick = () => {
-  if (saveDraft()) notice("草稿已保存到当前浏览器");
+  if (saveDraft(false)) notice("正在保存草稿到服务器…");
 };
 window.addEventListener("beforeunload", (e) => {
   if (state.page === "editor" && state.editor?.unsaved && !saveDraft()) {
@@ -1174,12 +2138,20 @@ $("revert").onclick = () => {
   const ed = state.editor;
   if (
     ed.dirty &&
-    !confirm("恢复此成片的字幕和设置，并移除当前浏览器中该成片的草稿？")
+    !confirm("恢复此成片的字幕和设置，并移除当前服务器和浏览器中的草稿？")
   )
     return;
   try {
     localStorage.removeItem("studio-" + ed.job.task_id);
   } catch {}
+  api("/api/jobs/" + ed.job.task_id + "/edit-draft", { method: "DELETE" })
+    .then(() => {
+      if (ed === state.editor) {
+        ed.draftVersion = null;
+        ed.serverDraft = null;
+      }
+    })
+    .catch(() => {});
   ed.cues = structuredClone(ed.originalCues);
   ed.retimed = false;
   ed.index = -1;
@@ -1189,18 +2161,585 @@ $("revert").onclick = () => {
     fitBox(b);
   });
   ed.dirty = ed.unsaved = false;
+  ed.decisions = Object.fromEntries(
+    (ed.candidates || []).map((row) => [row.id, row.decision || "pending"]),
+  );
+  ed.manualCuts = [];
+  ed.silenceIds = [];
+  ed.speed = 1;
+  ed.transitions = [];
+  ed.clipCuts = [];
+  ed.clipSelected = new Set();
+  ed.clipUndo = [];
+  renderClipReview();
   setEditorOptions(ed.job.options);
-  $("saved").textContent = "已生成";
+  renderCandidates(ed);
+  $("saved").textContent = "已生成 · 草稿已清除";
   showSource(false);
   $("query").value = "";
   $("query").oninput();
 };
-function changed(visual) {
+const candidateLabels = {
+  cut: "剪段",
+  correction: "纠字",
+  chapter: "章节卡",
+  highlight: "重点项",
+  speaker: "说话人",
+};
+function sourceDuration(ed) {
+  return ed?.job.result?.input_media?.duration || ed?.duration || 0;
+}
+function playSourceRange(start, end) {
+  const ed = state.editor;
+  if (!ed) return;
+  pauseOtherAudio($("review-audio"));
+  player.pause();
+  const audio = $("review-audio");
+  const url = ed.base + "/source_video";
+  const begin = () => {
+    audio.currentTime = Math.max(0, start);
+    audio.ontimeupdate = () => {
+      if (audio.currentTime >= end) {
+        audio.pause();
+        audio.ontimeupdate = null;
+      }
+    };
+    audio.play().catch(() => notice("原声暂时无法播放"));
+  };
+  if (audio.getAttribute("src") !== url) {
+    audio.onloadedmetadata = begin;
+    audio.src = url;
+  } else begin();
+}
+function pauseOtherAudio(except) {
+  for (const node of [
+    player, $("review-audio"), $("music-preview"),
+    $("compare-source"), $("compare-final"),
+  ]) {
+    if (node && node !== except && !node.paused) node.pause();
+  }
+}
+function renderPlanEditor(ed) {
+  const box = $("cuts");
+  if (!box) return;
+  ed.sourceDuration = sourceDuration(ed);
+  select("edit-speed", String(ed.speed || 1));
+  const cuts = [...(ed.manualCuts || [])].sort((a, b) => a.start - b.start);
+  box.replaceChildren();
+  if (!cuts.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "还没有手动剪段。可在时间轴上拖动选区，或输入原片起止秒数后加入。";
+    box.append(p);
+  }
+  cuts.forEach((cut, index) => {
+    const row = document.createElement("div");
+    row.className = "candidate-row";
+    const span = document.createElement("span");
+    span.textContent =
+      "剪段 " + (index + 1) + " · " + cut.start.toFixed(2) + "–" + cut.end.toFixed(2) +
+      " 秒（缩短 " + (cut.end - cut.start).toFixed(2) + " 秒）";
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "soft";
+    listen.textContent = "听前后";
+    listen.onclick = () => playSourceRange(Math.max(0, cut.start - 1), cut.end + 1);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "soft";
+    del.textContent = "删除";
+    del.onclick = () => {
+      pushUndo(ed);
+      ed.manualCuts = ed.manualCuts.filter((c) => c !== cut);
+      changed();
+      renderPlanEditor(ed);
+    };
+    row.append(span, listen, del);
+    box.append(row);
+  });
+  renderSpeedRanges(ed);
+  const selected = ed.selection;
+  const marker = $("selection");
+  if (marker) {
+    const total = ed.sourceDuration || ed.duration || 1;
+    if (selected && selected[1] > selected[0]) {
+      marker.hidden = false;
+      marker.style.left = (100 * selected[0]) / total + "%";
+      marker.style.width = (100 * (selected[1] - selected[0])) / total + "%";
+    } else marker.hidden = true;
+  }
+}
+function renderSpeedRanges(ed) {
+  const box = $("speed-ranges");
+  if (!box) return;
+  box.replaceChildren();
+  const rows = ed.speedRanges || [];
+  if (!rows.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "还没有选段变速。可先在时间轴拖选或填写起止秒数，再选择倍速后加入。";
+    box.append(p);
+    return;
+  }
+  rows.forEach((range, index) => {
+    const row = document.createElement("div");
+    row.className = "candidate-row";
+    const span = document.createElement("span");
+    span.textContent =
+      "变速 " + (index + 1) + " · " + range.start.toFixed(2) + "–" + range.end.toFixed(2) +
+      " 秒 · " + range.speed + "×（预计 " +
+      ((range.end - range.start) / (range.speed || 1)).toFixed(2) + " 秒）";
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "soft";
+    listen.textContent = "听前后";
+    listen.onclick = () => playSourceRange(Math.max(0, range.start - 1), range.end + 1);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "soft";
+    del.textContent = "删除";
+    del.onclick = () => {
+      pushUndo(ed);
+      ed.speedRanges = (ed.speedRanges || []).filter((r) => r !== range);
+      changed();
+      renderPlanEditor(ed);
+    };
+    row.append(span, listen, del);
+    box.append(row);
+  });
+}
+function pushUndo(ed) {
+  ed.undo = ed.undo || [];
+  ed.undo.push({
+    cuts: structuredClone(ed.manualCuts || []),
+    silences: [...(ed.silenceIds || [])],
+    speedRanges: structuredClone(ed.speedRanges || []),
+    speed: ed.speed || 1,
+    transitions: structuredClone(ed.transitions || []),
+  });
+  if (ed.undo.length > 50) ed.undo.shift();
+}
+function renderSilences(ed) {
+  const box = $("silences");
+  if (!box) return;
+  const rows = ed.job.result?.silence_candidates || [];
+  const applied = new Set(ed.job.result?.applied_silences || []);
+  box.replaceChildren();
+  if (!rows.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = ed.job.options.trim_silence
+      ? "这个任务没有检测到可剪的无人声片段。"
+      : "这个任务未开启精简停顿；候选需要重新生成并开启无人声审阅。";
+    box.append(p);
+    return;
+  }
+  const summary = document.createElement("p");
+  summary.className = "hint";
+  const selected = rows.filter((r) => ed.silenceIds?.includes(r.id) && r.deletable);
+  const predicted = selected.reduce((sum, r) => sum + (r.saving ?? (r.end - r.start)), 0);
+  const orig = ed.job.result?.input_media?.duration;
+  const out = ed.job.result?.output_media?.duration;
+  const cutsTotal = (ed.manualCuts || []).reduce((sum, c) => sum + (c.end - c.start), 0);
+  const actualShorten = orig && out ? Math.max(0, orig - out) : null;
+  const predictedTotal = predicted + cutsTotal;
+  summary.textContent =
+    "候选 " + rows.length + " 处；可剪 " + rows.filter((r) => r.deletable).length +
+    " 处；当前勾选停顿预计缩短 " + predicted.toFixed(2) + " 秒、手动剪段 " +
+    cutsTotal.toFixed(2) + " 秒，合计预计 " + predictedTotal.toFixed(2) + " 秒（未含变速/转场）" +
+    (actualShorten != null
+      ? "；上次成片实际缩短 " + actualShorten.toFixed(2) + " 秒（原片 " +
+        orig.toFixed(2) + " → 成片 " + out.toFixed(2) + " 秒）" +
+        "，与预计差 " + (predictedTotal - actualShorten).toFixed(2) + " 秒"
+      : "");
+  box.append(summary);
+  for (const row of rows) {
+    const card = document.createElement("div");
+    card.className = "candidate-row";
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = selected.includes(row);
+    check.disabled = !row.deletable;
+    check.onchange = () => {
+      pushUndo(ed);
+      const set = new Set(ed.silenceIds || []);
+      if (check.checked) set.add(row.id);
+      else set.delete(row.id);
+      ed.silenceIds = [...set];
+      changed();
+      renderSilences(ed);
+    };
+    label.append(check, document.createTextNode(
+      " " + row.start.toFixed(2) + "–" + row.end.toFixed(2) + " 秒 · " + (row.kind || "停顿") +
+      " · 时长 " + (row.duration ?? row.end - row.start).toFixed(2) + " 秒 · 可缩短 " +
+      (row.saving ?? row.end - row.start).toFixed(2) + " 秒" +
+      (applied.has(row.id) ? " · 上次已剪" : ""),
+    ));
+    const why = document.createElement("small");
+    why.textContent = row.deletable
+      ? "可删除（确认后才会剪）"
+      : "受保护，不能删除：" + (row.protect_reason || "保护规则");
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "soft";
+    listen.textContent = "听前后";
+    listen.onclick = () => playSourceRange(Math.max(0, row.start - 1), row.end + 1);
+    card.append(label, why, listen);
+    box.append(card);
+  }
+}
+function renderCandidates(ed) {
+  const box = $("candidates");
+  if (!box) return;
+  box.replaceChildren();
+  const rows = ed.candidates || [];
+  if (!rows.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "这个任务没有候选方案。";
+    box.append(p);
+    return;
+  }
+  const impactById = Object.fromEntries((ed.candidateImpact || []).map((r) => [r.id, r]));
+  for (const row of rows) {
+    const card = document.createElement("div");
+    card.className = "candidate-row";
+    const decision = ed.decisions?.[row.id] || row.decision || "pending";
+    card.dataset.decision = decision;
+    const title = document.createElement("b");
+    title.textContent =
+      (candidateLabels[row.type] || row.type) + " · " + row.start.toFixed(2) + "–" + row.end.toFixed(2) + " 秒";
+    const quote = document.createElement("div");
+    quote.textContent =
+      "原话：" + (row.quote || row.text || "（无原话文本）") +
+      (row.type === "correction" ? " → 建议：" + (row.text || "") : "");
+    const impact = impactById[row.id];
+    const info = document.createElement("small");
+    info.textContent =
+      (row.reason ? row.reason + " · " : "") +
+      "来源 " + (row.source || "model") +
+      (row.confidence != null ? " · 置信度 " + row.confidence : "") +
+      (impact ? " · 删除后缩短 " + (impact.saving || 0).toFixed(2) + " 秒" +
+        (impact.mapped_start != null ? " · 剪后位置 " + impact.mapped_start.toFixed(2) + "–" + impact.mapped_end.toFixed(2) + " 秒" : " · 原话位于已剪区") : "");
+    const cardReview = (ed.cardReviews || []).find(c => c.id === row.id);
+    if (cardReview?.review_reason) info.textContent += " · 卡片待复核：" + cardReview.review_reason;
+    const controls = document.createElement("div");
+    const selectEl = document.createElement("select");
+    for (const [value, text] of [["pending", "未决"], ["accepted", "接受"], ["rejected", "拒绝"]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      if (value === decision) option.selected = true;
+      selectEl.append(option);
+    }
+    selectEl.onchange = () => {
+      ed.decisions = ed.decisions || {};
+      ed.decisions[row.id] = selectEl.value;
+      card.dataset.decision = selectEl.value;
+      changed();
+      saveDraft();
+    };
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "soft";
+    listen.textContent = "听原话";
+    listen.onclick = () => playSourceRange(Math.max(0, row.start - 0.8), row.end + 0.8);
+    controls.append(selectEl, listen);
+    if (row.type === "chapter" || row.type === "highlight" || row.type === "speaker") {
+      const textInput = document.createElement("input");
+      textInput.type = "text";
+      textInput.value = row.text || "";
+      textInput.placeholder = "卡片/说话人文字";
+      textInput.oninput = () => { row.text = textInput.value; changed(); };
+      const startInput = document.createElement("input");
+      startInput.type = "number"; startInput.step = "0.01"; startInput.value = row.start;
+      startInput.oninput = () => { row.start = +startInput.value; changed(); };
+      const endInput = document.createElement("input");
+      endInput.type = "number"; endInput.step = "0.01"; endInput.value = row.end;
+      if (row.type === "highlight") row.evidence_end ??= row.end;
+      endInput.oninput = () => {
+        if (row.type === "highlight" && +endInput.value < row.evidence_end) {
+          endInput.value = row.end;
+          return notice("重点卡片不能早于原话说完的时间。");
+        }
+        row.end = +endInput.value; changed();
+      };
+      controls.append(textInput, startInput, endInput);
+    }
+    card.append(title, quote, info, controls);
+    box.append(card);
+  }
+}
+function renderPlans(ed) {
+  const list = $("plans");
+  if (!list) return;
+  list.replaceChildren();
+  for (const plan of ed.plans || []) {
+    const option = document.createElement("option");
+    option.value = String(plan.version);
+    option.textContent =
+      "版本 " + plan.version + " · " + plan.label +
+      (plan.state === "regenerated" ? "（已成片）" : "（草稿）");
+    list.append(option);
+  }
+  if (!(ed.plans || []).length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "还没有保存的版本方案";
+    list.append(option);
+  }
+  $("plan-restore").disabled = !(ed.plans || []).length;
+}
+function candidateDecisions(ed) {
+  return Object.entries(ed.decisions || {})
+    .filter(([, d]) => d && d !== "pending")
+    .map(([id, decision]) => ({ id, decision }));
+}
+function addManualCut() {
+  const ed = state.editor;
+  const start = +$("cut-start").value, end = +$("cut-end").value;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    return errorText(Error("剪段起止无效：请填写 0 到原片时长之间的起止秒数。"));
+  }
+  if (end > sourceDuration(ed) + 0.05) {
+    return errorText(Error("剪段终点不能超过原片时长 " + sourceDuration(ed).toFixed(2) + " 秒。"));
+  }
+  pushUndo(ed);
+  ed.manualCuts = [...(ed.manualCuts || []), { start, end }];
+  changed();
+  renderPlanEditor(ed);
+}
+$("cut-add").onclick = addManualCut;
+$("cut-undo").onclick = () => {
+  const ed = state.editor;
+  const last = (ed.undo || []).pop();
+  if (!last) return notice("没有可撤销的剪段操作。");
+  ed.manualCuts = last.cuts;
+  ed.silenceIds = last.silences;
+  if (Array.isArray(last.speedRanges)) ed.speedRanges = last.speedRanges;
+  if (last.speed) ed.speed = last.speed;
+  if (Array.isArray(last.transitions)) ed.transitions = last.transitions;
+  select("edit-speed", String(ed.speed || 1));
+  changed();
+  renderPlanEditor(ed);
+  renderSilences(ed);
+};
+$("cut-clear").onclick = () => {
+  const ed = state.editor;
+  if (!(ed.manualCuts || []).length) return;
+  pushUndo(ed);
+  ed.manualCuts = [];
+  changed();
+  renderPlanEditor(ed);
+};
+function applySelectionFromInputs() {
+  const ed = state.editor;
+  const start = +$("cut-start").value, end = +$("cut-end").value;
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+    ed.selection = [start, end];
+  }
+  renderPlanEditor(ed);
+}
+$("cut-start").oninput = $("cut-end").oninput = applySelectionFromInputs;
+function addSpeedRange() {
+  const ed = state.editor;
+  if (!ed) return;
+  const start = +$("cut-start").value, end = +$("cut-end").value;
+  const speed = +$("range-speed").value;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    return errorText(Error("变速选区起止无效：请先选区或填写原片起止秒数。"));
+  }
+  if (end > sourceDuration(ed) + 0.05) {
+    return errorText(Error("变速选区终点不能超过原片时长 " + sourceDuration(ed).toFixed(2) + " 秒。"));
+  }
+  if (![0.5, 1, 1.5, 2].includes(speed)) {
+    return errorText(Error("倍速仅支持 0.5、1、1.5、2 倍。"));
+  }
+  const conflict = (ed.speedRanges || []).some(
+    (r) => !(end <= r.start + 1e-6 || start >= r.end - 1e-6),
+  );
+  if (conflict) return errorText(Error("变速选区与已有选区重叠，请先删除重叠的选区。"));
+  pushUndo(ed);
+  ed.speedRanges = [...(ed.speedRanges || []), { start, end, speed }]
+    .sort((a, b) => a.start - b.start);
+  changed();
+  renderPlanEditor(ed);
+}
+$("speed-range-add").onclick = addSpeedRange;
+$("edit-speed").onchange = () => {
+  if (!state.editor) return;
+  pushUndo(state.editor);
+  state.editor.speed = +$("edit-speed").value;
+  changed();
+};
+const syncTransition = () => {
+  const ed = state.editor;
+  const kind = $("edit-transition").value;
+  const ms = +$("transition-ms").value;
+  const changedPlan = (ed.transitions || []).some((r) => (r.kind || "hard") !== kind) ||
+    (kind === "xfade" && (ed.transitions || []).some((r) => r.duration_ms !== ms));
+  if (!changedPlan) return;
+  pushUndo(ed);
+  changed();
+  renderPlanEditor(ed);
+};
+$("edit-transition").onchange = $("transition-ms").onchange = syncTransition;
+$("plan-apply").onclick = async () => {
+  const ed = state.editor;
+  if (!ed || state.busy) return;
+  if (!saveDraft() || await persistServerDraft(ed) === false) return;
+  submit([{
+    ...reuse(ed.job), ...editorOptions(), mode: "quick", local_review: false,
+    auto_apply: false, base_task: ed.job.task_id,
+    reburn_task: ed.job.task_id, rebuild_plan: true,
+    edited_subtitles: ed.boxes.map((box, i) => ({...ed.cues[i], text: box.value})),
+    candidates: ed.candidates || [], decisions: candidateDecisions(ed),
+    allow_empty_subtitles: true,
+  }]);
+};
+$("save-plan").onclick = async () => {
+  const ed = state.editor;
+  if (!ed) return;
+  try {
+    const plan = await post("/api/jobs/" + ed.job.task_id + "/plans", {
+      label: $("plan-label").value.trim() || "方案 " + ((ed.plans || []).length + 1),
+      decisions: candidateDecisions(ed),
+      options: editorOptions(),
+      snapshot: draftPayload(ed),
+    });
+    ed.plans = [...(ed.plans || []), plan];
+    renderPlans(ed);
+    notice("已保存版本方案 " + plan.version + "。");
+  } catch (e) { errorText(e); }
+};
+$("plan-restore").onclick = async () => {
+  const ed = state.editor;
+  const version = $("plans").value;
+  if (!ed || !version) return;
+  if (ed.dirty && !confirm("恢复所选版本会覆盖当前编辑内容，继续吗？")) return;
+  try {
+    const data = await post("/api/jobs/" + ed.job.task_id + "/plans/" + version + "/restore", {base_version: ed.draftVersion ?? 0});
+    if (ed !== state.editor) return;
+    ed.decisions = Object.fromEntries((data.plan?.decisions || []).map((d) => [d.id, d.decision]));
+    ed.draftVersion = data.draft?.version ?? ed.draftVersion;
+    ed.serverDraft = data.draft || ed.serverDraft;
+    restoreDraft(ed, data.draft || {});
+    $("saved").textContent = "已恢复版本方案 " + version + " · 草稿版本 " + (ed.draftVersion ?? "?");
+    renderPlans(ed);
+    renderCandidates(ed);
+    notice("已恢复版本方案 " + version + " 的文字、候选与剪辑设置。");
+  } catch (e) { errorText(e); }
+};
+(() => {
+  const track = document.querySelector(".timeline .track");
+  if (!track) return;
+  let down = null;
+  const at = (event) => {
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    return ratio * sourceDuration(state.editor);
+  };
+  track.addEventListener("pointerdown", (event) => {
+    if (state.page !== "editor" || !state.editor || event.target === $("scrub")) return;
+    down = at(event);
+    track.setPointerCapture?.(event.pointerId);
+  });
+  track.addEventListener("pointermove", (event) => {
+    if (down == null || state.page !== "editor") return;
+    const current = at(event);
+    state.editor.selection = [Math.min(down, current), Math.max(down, current)];
+    $("cut-start").value = state.editor.selection[0].toFixed(2);
+    $("cut-end").value = state.editor.selection[1].toFixed(2);
+    renderPlanEditor(state.editor);
+  });
+  track.addEventListener("pointerup", (event) => {
+    if (down == null) return;
+    down = null;
+    track.releasePointerCapture?.(event.pointerId);
+  });
+})();
+$("listen-source").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  if (ed.originalMode) {
+    showSource(false);
+    notice("已切回成片预览。");
+    return;
+  }
+  pauseOtherAudio(player);
+  const at = player.currentTime;
+  ed.originalMode = true;
+  ed.clean = true;
+  $("sub").hidden = true;
+  $("preview").innerHTML = "成片预览" + icon("refresh-cw", 15);
+  player.onloadedmetadata = () => {
+    if (ed !== state.editor) return;
+    player.currentTime = Math.max(0, Math.min(at, sourceDuration(ed) - 0.05));
+    player.play().catch(() => {});
+  };
+  player.src = ed.base + "/source_video";
+};
+function resetMusicButtons() {
+  $("bgm-preview").textContent = "试听配乐";
+  $("bgm-mix-preview").textContent = "试听成片混音";
+}
+function playMusicPreview(url, mode, button) {
+  const ed = state.editor;
+  if (!ed) return;
+  const audio = $("music-preview");
+  if (!audio.paused && audio.dataset.mode === mode) {
+    audio.pause();
+    return;
+  }
+  pauseOtherAudio(audio);
+  audio.dataset.mode = mode;
+  audio.onended = audio.onpause = resetMusicButtons;
+  if (audio.getAttribute("src") !== url) {
+    audio.onloadedmetadata = () => audio.play().catch(() => notice("音频暂时无法播放"));
+    audio.src = url;
+    button.textContent = "正在准备试听…";
+  } else {
+    audio.currentTime = 0;
+    audio.play().catch(() => notice("音频暂时无法播放"));
+    button.textContent = "停止试听";
+  }
+  audio.onplaying = () => (button.textContent = "停止试听");
+}
+$("bgm-preview").onclick = () => {
+  playMusicPreview(
+    "/api/music/" + ($("edit-music-track").value || "calm"),
+    "track",
+    $("bgm-preview"),
+  );
+};
+$("bgm-mix-preview").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  const params = new URLSearchParams({
+    track: $("edit-music-track").value || "calm",
+    volume: (Number($("edit-music-volume").value ?? 100) / 100).toFixed(2),
+    voice: on("denoise") ? "denoise" : on("normalize") ? "normalize" : "original",
+    start: Math.max(0, player.currentTime || 0).toFixed(2),
+    seconds: "10",
+  });
+  playMusicPreview(
+    "/api/jobs/" + ed.job.task_id + "/music-preview?" + params.toString(),
+    "mix",
+    $("bgm-mix-preview"),
+  );
+};
+player.addEventListener("play", () => {
+  pauseOtherAudio(player);
+});
+function changed(visual, seekTime) {
+  if (state.editor) state.editor.editRevision = (state.editor.editRevision || 0) + 1;
   const ed = state.editor;
   ed.unsaved = ed.dirty = true;
   $("saved").textContent = "修改待生成";
-  if (visual && !ed.clean && !ed.noClean) showSource(true);
+  if (visual && !ed.clean && !ed.noClean) showSource(true, seekTime);
   paint();
+  saveDraft();
 }
 function drawType(node, t, font, px, unit, scale = 100) {
   const han = font.startsWith("Source Han");
@@ -1326,10 +2865,12 @@ function paint() {
   const han = ["Source Han Sans SC Medium", "Source Han Sans SC"];
   const requested = style.font || template.font_windows;
   const preferred = han[Number(template.font_weight === 700)];
-  const alias = state.fontAliases;
-  const wanted = han.includes(requested) ? preferred : alias[requested] || requested;
-  const font = state.fonts.includes(wanted) ? wanted :
-    state.fonts.includes(preferred) ? preferred : state.fonts[0];
+  const alias = state.fontAliases || {};
+  const imported = fontEntry(style.font);
+  const wanted = imported ? ensureFontFaces(imported) : han.includes(requested) ? preferred : alias[requested] || requested;
+  const available = state.styleFonts || [];
+  const font = imported || available.includes(wanted) ? wanted :
+    available.includes(preferred) ? preferred : available[0];
   if (han.includes(font)) template.font_weight = font === han[1] ? 700 : 500;
   $("font-note").dataset.warning = String(font !== wanted);
   $("font-note").textContent = !font ? "没有可用字体，请恢复内置字体" :
@@ -1348,8 +2889,13 @@ function paint() {
   const margin = Math.ceil(ed.width * (profile.side_margin_ratio ?? template.side_margin_ratio));
   const usable = ed.width - 2 * (margin + pad + Math.ceil(outline));
   let scale = template.scale_x;
-  if (!han.includes(font) || style.subtitle_scale > 100)
-    scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
+  scale = Math.min(scale, Math.floor(100 * usable / (px * profile.max_chars * (han.includes(font) ? .9 : 1.02))));
+  const englishLines = sub.textContent.split("\n");
+  if (englishLines.every(line => /[A-Za-z]/.test(line) && !/[\u3400-\u9fff]/.test(line))) {
+    const units = Math.max(...englishLines.map(line => Array.from(line).reduce((sum, char) =>
+      sum + (/\s/.test(char) ? .43 : "MWmw@%".includes(char) ? 1.02 : char.codePointAt(0) < 128 ? .74 : 1.1), 0)));
+    scale = Math.min(scale, Math.floor(100 * usable / Math.max(1, px * units)));
+  }
   drawType(sub, template, font, px, 100 / ed.width, scale);
   const bottom = Math.ceil(ed.height * style.subtitle_bottom / 100) +
     (template.box_opacity ? 0 : pad) + Math.ceil(outline + (template.box_opacity ? 0 : px * .1));
@@ -1398,6 +2944,7 @@ new ResizeObserver(() => {
 function showSource(clean, t = player.currentTime) {
   const ed = state.editor;
   const playing = !player.paused;
+  ed.originalMode = false;
   ed.clean = clean;
   $("sub").hidden = !clean;
   $("preview").innerHTML =
@@ -1420,15 +2967,41 @@ function showSource(clean, t = player.currentTime) {
   player.src = ed.base + (clean ? "/clean_source" : "/video");
 }
 $("preview").onclick = () => showSource(!state.editor.clean);
+$("compare").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  const t = Math.max(0, player.currentTime || 0);
+  const dialog = $("compare-dialog");
+  const source = $("compare-source"), finalVideo = $("compare-final");
+  pauseOtherAudio(source);
+  player.pause();
+  $("compare-note").textContent =
+    "原片与最近一次候选方案成片已定位到当前时间 " + fmt(t) +
+    "；原片无字幕，候选方案成片含当前导出效果。";
+  source.src = ed.base + "/source_video";
+  finalVideo.src = ed.base + "/video";
+  source.onloadedmetadata = () => {
+    source.currentTime = Math.min(t, Number.isFinite(source.duration) ? source.duration : t);
+  };
+  finalVideo.onloadedmetadata = () => {
+    finalVideo.currentTime = Math.min(t, Number.isFinite(finalVideo.duration) ? finalVideo.duration : t);
+  };
+  dialog.showModal();
+};
+$("compare-dialog").addEventListener("close", () => {
+  $("compare-source").pause();
+  $("compare-final").pause();
+});
 function sync(t, follow = true) {
   const ed = state.editor;
-  $("now").textContent = fmt(t);
+  $("now").textContent = fmtTenth(t);
   $("cursor").style.left = (100 * t) / ed.duration + "%";
   $("scrub").value = t;
   const i = ed.cues.findIndex((c) => t >= c.start && t < c.end);
   if (i === ed.index) return;
   ed.boxes[ed.index]?.parentElement.classList.remove("on");
   ed.index = i;
+  setCueTimeFields();
   const row = ed.boxes[i]?.parentElement;
   if (row) {
     row.classList.add("on");
@@ -1438,6 +3011,7 @@ function sync(t, follow = true) {
   paint();
 }
 function seek(t, follow = true) {
+  pauseOtherAudio(player);
   player.currentTime = t;
   sync(t, follow);
 }
@@ -1539,24 +3113,39 @@ function drawReel(src, duration) {
   };
   v.src = src;
 }
-$("reburn").onclick = () => {
+$("reburn").onclick = async () => {
   const ed = state.editor;
-  if (!ed.boxes.length)
-    return errorText(Error("没有可用的字幕轨，无法重新烧录。"));
   const edited = ed.boxes.map((box, i) => ({
     ...ed.cues[i],
-    text: box.value.trim(),
+    text: box.value.replace(/\r\n?/g, "\n"),
   }));
-  const bad = edited.find((c) => !c.text || c.text.split("\n").length > 2);
-  if (bad)
-    return errorText(Error("第 " + bad.index + " 条字幕请保留一至两行文字。"));
-  saveDraft();
+  const cuts = mergedClipCuts(ed);
+  if (ed.job.options.rebuild_plan) {
+    const plan = ed.job.result.plan?.segments || [];
+    const sourceAt = time => {
+      const part = plan.find(p => time >= p.out_start - .001 && time <= p.out_end + .001);
+      return part ? part.start + (time - part.out_start) * part.speed : time;
+    };
+    ed.manualCuts = [...(ed.manualCuts || []), ...cuts.map(c => ({start: sourceAt(c.start), end: sourceAt(c.end)}))];
+    $("clip-editor").close(); $("export").close();
+    return $("plan-apply").click();
+  }
+  if (cuts.length && ed.duration - cuts.reduce((sum, c) => sum + c.end - c.start, 0) < .2)
+    return notice("请至少保留 0.2 秒视频。");
+  if (!saveDraft()) return;
+  if (await persistServerDraft(ed) === false) return;
+  $("clip-editor").close();
+  $("export").close();
   submit([
     {
       ...reuse(ed.job),
       ...editorOptions(),
       reburn_task: ed.job.task_id,
       edited_subtitles: edited,
+      allow_empty_subtitles: true,
+      manual_cuts: cuts,
+      base_task: ed.job.task_id,
+      ...(cuts.length ? {chapters: ""} : {}),
     },
   ]);
 };
@@ -1566,14 +3155,20 @@ $("apply").onclick = () => {
     return errorText(
       Error("请先保存草稿并还原成片。精简会基于原始转写重新分行。"),
     );
+  const boxes = all("#suggestions input:checked");
+  const selected = boxes.filter(x => x.dataset.silence !== "true").map(x => Number(x.value));
+  const silence = boxes.filter(x => x.dataset.silence === "true").map(x => x.value);
+  if (!selected.length && !silence.length) return;
+  $("suggest").close();
   submit([
     {
       ...reuse(ed.job),
       mode: ed.job.options.mode,
-      review_task: ed.job.task_id,
-      selected_ids: all("#suggestions input:checked").map((x) =>
-        Number(x.value),
-      ),
+      auto_apply: false,
+      local_review: false,
+      ...(silence.length ? {trim_silence: true, silence_ids: silence} : {}),
+      review_task: selected.length ? ed.job.task_id : undefined,
+      selected_ids: selected,
     },
   ]);
 };
@@ -1673,6 +3268,7 @@ async function boot() {
   } catch (e) {
     $("environment").textContent = "本机服务不可用，请重新启动。" + e.message;
   }
+  await loadFonts();
   updateControls();
 }
 async function enterRefinement() {
@@ -1696,6 +3292,59 @@ $("edit-font").onchange = () => {
   changed(true);
   notice($("font-note").textContent);
 };
+$("edit-music-track").onchange = $("edit-music-volume").oninput = () => {
+  $("music-preview").pause();
+  resetMusicButtons();
+  changed(false);
+};
+function applyCueTimes(ed, i, c, next) {
+  const oldStart = c.start,
+    oldEnd = c.end,
+    startText = $("cue-start").value.trim(),
+    endText = $("cue-end").value.trim(),
+    startChanged = startText !== oldStart.toFixed(2),
+    endChanged = endText !== oldEnd.toFixed(2);
+  if (!startChanged && !endChanged) {
+    notice("没有修改起止时间。");
+    return false;
+  }
+  const newStart = startChanged ? CueTime.parseInput(startText) : oldStart,
+    newEnd = endChanged ? CueTime.parseInput(endText) : oldEnd;
+  if (!Number.isFinite(newStart) || !Number.isFinite(newEnd)) {
+    notice("请输入有效时间（秒数或 00:00.0）。");
+    return false;
+  }
+  const checked = CueTime.validateChange({
+    oldStart,
+    oldEnd,
+    newStart,
+    newEnd,
+    duration: ed.duration,
+    prevEnd: ed.cues[i - 1]?.end ?? 0,
+    nextStart: next?.start ?? ed.duration,
+  });
+  if (!checked.ok) {
+    notice(checked.error);
+    return false;
+  }
+  c.start = checked.start;
+  c.end = checked.end;
+  return true;
+}
+for (const id of ["cue-start", "cue-end"]) {
+  $(id).onfocus = () => player.pause();
+  $(id).onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("cue-apply").click();
+    }
+  };
+}
+$("timing").addEventListener("toggle", () => {
+  if (!$("timing").open) return;
+  player.pause();
+  setCueTimeFields();
+});
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
   if (!action) return;
@@ -1703,27 +3352,59 @@ $("timing").onclick = (e) => {
     i = ed.index,
     c = ed.cues[i];
   if (!c) return notice("请先点击一条字幕的时间码。");
+  const rawText = action === "split" ? ed.boxes[i].value : "",
+    rawCaret =
+      action === "split"
+        ? ed.caret?.index === i
+          ? ed.caret.position
+          : ed.boxes[i].selectionStart
+        : null;
   ed.cues.forEach((cue, n) => (cue.text = ed.boxes[n].value.trim()));
-  const next = ed.cues[i + 1],
+  const prev = ed.cues[i - 1],
+    next = ed.cues[i + 1],
     round = (t) => Math.round(t * 1000) / 1000;
-  if (action === "split") {
-    const chars = Array.from(c.text),
-      cut = Math.ceil(chars.length / 2);
-    if (chars.length < 2 || c.end - c.start < 0.4)
-      return notice("至少需要两个字和 0.4 秒才能拆分。");
-    const mid = round((c.start + c.end) / 2);
+  if (action === "apply-time") {
+    if (!applyCueTimes(ed, i, c, next)) return;
+  } else if (action === "split") {
+    const parts = CueTime.splitAtCursor(rawText, rawCaret),
+      span = c.end - c.start;
+    if (!parts)
+      return notice("请先在当前字幕文字中放置光标，且光标两侧都要有文字。");
+    if (span < 0.4) return notice("至少需要 0.4 秒才能拆分。");
+    const mid = round(
+      Math.min(
+        c.end - 0.2,
+        Math.max(c.start + 0.2, c.start + span * parts.ratio),
+      ),
+    );
     ed.cues.splice(i + 1, 0, {
       ...c,
-      text: chars.slice(cut).join("").trim(),
+      text: parts.after,
       start: mid,
     });
-    c.text = chars.slice(0, cut).join("").trim();
+    c.text = parts.before;
     c.end = mid;
   } else if (action === "merge") {
     if (!next) return notice("已是最后一句。");
     c.text = (c.text + next.text).replace(/\n/g, "");
     c.end = next.end;
     ed.cues.splice(i + 1, 1);
+  } else if (action === "snap-start") {
+    const target = prev ? prev.end : 0;
+    if (target > c.end - 0.2 + 0.0001)
+      return notice(
+        prev ? "上句终点太靠近本句终点，无法贴合。" : "本句时长不足 0.2 秒，无法贴合视频开头。",
+      );
+    if (Math.abs(target - c.start) < 0.0001) return notice("起点已经贴齐。");
+    c.start = round(target);
+  } else if (action === "snap-end") {
+    const target = next ? next.start : ed.duration;
+    if (target < c.start + 0.2 - 0.0001)
+      return notice(
+        next ? "下句起点太靠近本句起点，无法贴合。" : "本句时长不足 0.2 秒，无法贴合视频结尾。",
+      );
+    if (Math.abs(target - c.end) < 0.0001) return notice("终点已经贴齐。");
+    c.end = round(target);
   } else {
     const field = action.slice(0, -1),
       t = round(c[field] + (action.endsWith("+") ? 0.1 : -0.1));
@@ -1745,11 +3426,24 @@ $("timing").onclick = (e) => {
   ed.cues.forEach((cue, n) => (cue.index = n + 1));
   ed.index = -1;
   renderCueRows(ed);
-  changed(true);
+  changed(true, c.start + 0.01);
   seek(c.start + 0.01);
   $("query").oninput();
-  if (action === "split") notice("已将第 " + (i + 1) + " 句拆分为两条字幕");
+  if (action === "split")
+    notice("已将第 " + (i + 1) + " 句按光标位置拆分为两条字幕");
   else if (action === "merge") notice("已将第 " + (i + 1) + " 句与下一句合并");
+  else if (action === "snap-start")
+    notice(
+      prev
+        ? "已将第 " + (i + 1) + " 句起点贴齐上句终点"
+        : "已将第 " + (i + 1) + " 句起点对齐视频开头",
+    );
+  else if (action === "snap-end")
+    notice(
+      next
+        ? "已将第 " + (i + 1) + " 句终点贴齐下句起点"
+        : "已将第 " + (i + 1) + " 句终点对齐视频结尾",
+    );
   else
     notice(
       "第 " +
@@ -1762,8 +3456,8 @@ $("timing").onclick = (e) => {
     );
 };
 $("cleanup").onclick = async () => {
-  if (state.busy || state.files.length)
-    return notice("请先处理或移除工作台上待提交的视频。");
+  if (state.busy || state.files.length || state.reference)
+    return notice("请先处理或移除工作台上待提交的视频或参考文稿。");
   if (!confirm("清理无任务引用的导入文件和遗留结果？已记录的任务会保留。"))
     return;
   try {
@@ -1785,3 +3479,19 @@ boot().then(() => {
 window.addEventListener("hashchange", () => {
   if (location.hash === "#refine" && state.page !== "editor") enterRefinement();
 });
+$("plan-open").onclick = () => {
+  $("edit-plan").open = true;
+  $("edit-plan").scrollIntoView({block: "nearest", behavior: "smooth"});
+};
+$("candidate-refresh").onclick = async () => {
+  const ed = state.editor;
+  try {
+    const data = await api("/api/jobs/" + ed.job.task_id + "/candidates");
+    if (state.editor !== ed) return;
+    const old = new Map((ed.candidates || []).map(c => [c.id, c]));
+    ed.candidates = data.candidates.map(c => old.get(c.id) || c);
+    ed.candidateImpact = data.impact || [];
+    renderCandidates(ed);
+    notice(ed.candidates.length ? "已读取 " + ed.candidates.length + " 条候选，默认不应用。" : "未发现有完整原话依据的候选，可继续手动剪辑。");
+  } catch (error) { errorText(error); }
+};

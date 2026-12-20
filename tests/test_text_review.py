@@ -6,7 +6,9 @@ import pytest
 
 from videocut import pipeline
 from videocut.output.local import SubtitleSegment
-from videocut.text_review import attach_text_review, review_subtitle_text
+from videocut.text_review import (apply_grammar_decisions, attach_text_review,
+                                  review_subtitle_text)
+from videocut.transcribe import CharTimestamp, TranscriptResult
 from tests.test_generate import workflow
 
 
@@ -151,3 +153,64 @@ def test_normal_chinese_reduplications_are_not_flagged_as_stutter():
     # Real stuttering is still caught
     stutter = review_subtitle_text([SubtitleSegment(1, 0.0, 2.0, "就是就是，谢谢谢，年，年")])
     assert stutter["counts"]["adjacent_repetition"] == 3, stutter
+
+
+def _timeline_text(text, step=0.2):
+    return TranscriptResult("x", text, len(text) * step,
+                            [CharTimestamp(ch, i * step, (i + 1) * step)
+                             for i, ch in enumerate(text)])
+
+
+def test_local_grammar_suggestions_and_accept_reject_undo_preserve_time():
+    timeline = _timeline_text("认真得态度")
+    original = [SubtitleSegment(1, 0.2, 1.8, "认真得态度")]
+    review = review_subtitle_text(original, timeline=timeline)
+    assert len(review["grammar"]) == 1
+    item = review["grammar"][0]
+    assert (item["before"], item["after"]) == ("得", "的")
+    assert item["sentence"] == "认真得态度" and item["position"] == 3
+    assert item["char_start"] == 0.4 and item["char_end"] == 0.6
+    accepted, audit = apply_grammar_decisions(
+        original, review["grammar"], {item["id"]: "accept"})
+    assert accepted[0].text == "认真的态度"
+    assert accepted[0].start == original[0].start and accepted[0].end == original[0].end
+    assert timeline.chars[2].char == "得"
+    assert audit["applied"][0]["id"] == item["id"]
+    for decision in ("reject", "undo"):
+        result, _ = apply_grammar_decisions(
+            original, review["grammar"], {item["id"]: decision})
+        assert result[0].text == original[0].text
+        assert (result[0].start, result[0].end) == (0.2, 1.8)
+
+
+def test_correct_grammar_examples_are_not_suggested():
+    review = review_subtitle_text([SubtitleSegment(
+        1, 0.2, 2.4, "认真的态度，认真地讲解，讲得清楚。")])
+    assert review["grammar"] == []
+    assert review["counts"]["adjacent_repetition"] == 0
+
+
+def test_adverbial_de_corrections_cover_reported_phrases():
+    for text in ("认认真真的开展工作", "真真切切的感受到变化", "认真的解释"):
+        review = review_subtitle_text([SubtitleSegment(1, 0.2, 2.0, text)])
+        assert [(g["before"], g["after"]) for g in review["grammar"]] == [("的", "地")], text
+    # Nominal modifiers and already-correct adverbial forms stay untouched.
+    for text in ("认真的态度", "认真地讲解", "讲得清楚"):
+        review = review_subtitle_text([SubtitleSegment(1, 0.2, 2.0, text)])
+        assert review["grammar"] == [], text
+
+
+def test_timeline_evidence_distinguishes_stretch_legal_and_true_repetition():
+    # A real reply with two separate “好” and punctuation has timing evidence.
+    tr = _timeline_text("好好我知道了", step=0.2)
+    tr.chars[1].start = 0.55
+    tr.chars[1].end = 0.75
+    review = review_subtitle_text(
+        [SubtitleSegment(1, 0.2, 1.75, "好，好，我知道了")], timeline=tr)
+    assert review["counts"]["adjacent_repetition"] == 0, review
+    assert any(rule["kind"] == "separated_repeat" for rule in review["protected_repetitions"])
+    for text in ("真真切切", "宣传部部长"):
+        tr = _timeline_text(text)
+        review = review_subtitle_text([SubtitleSegment(1, 0.2, 1.2, text)], timeline=tr)
+        assert review["counts"]["adjacent_repetition"] == 0, (text, review)
+        assert review["protected_repetitions"], text

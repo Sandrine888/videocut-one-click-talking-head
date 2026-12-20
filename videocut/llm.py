@@ -5,6 +5,7 @@ LLM 统一接口模块
 """
 
 from typing import Dict, Any, Optional
+from urllib.parse import urlsplit
 
 
 def test_llm_connection(
@@ -132,6 +133,24 @@ class LLMClient:
         self.base_url = base_url
         self._client = None
 
+    def _deepseek_thinking_options(self):
+        """Disable DeepSeek thinking for JSON output.
+
+        DeepSeek v4/flash models enable thinking by default. Reasoning tokens
+        count toward max_tokens, so a structured-output call can consume the
+        whole budget and return an empty content field. The parameter is
+        specific to the official DeepSeek API, so never send it to other
+        OpenAI-compatible providers.
+        """
+        if self.provider != "compatible" or not self.base_url:
+            return None
+        host = (urlsplit(self.base_url).hostname or "").lower()
+        if host not in ("deepseek.com", "api.deepseek.com") and not host.endswith(".deepseek.com"):
+            return None
+        if not self.model.lower().startswith("deepseek-"):
+            return None
+        return {"thinking": {"type": "disabled"}}
+
     def _get_client(self):
         """获取或创建客户端"""
         if self._client is not None:
@@ -173,11 +192,11 @@ class LLMClient:
             return response.content[0].text
 
         else:  # openai 或 compatible
-            response = client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_tokens=max_tokens
-            )
+            request = dict(model=self.model, messages=messages, max_tokens=max_tokens)
+            thinking = self._deepseek_thinking_options()
+            if thinking:
+                request["extra_body"] = thinking
+            response = client.chat.completions.create(**request)
             return response.choices[0].message.content
 
 

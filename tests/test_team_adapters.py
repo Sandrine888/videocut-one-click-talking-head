@@ -67,6 +67,25 @@ def test_c_uses_actual_orientation_and_the_same_a_override(width, height, orient
     assert all(len(s.text.splitlines()) <= 2 for s in segments)
 
 
+def test_c_policy_applies_template_total_caps():
+    text = "测" * 100
+    transcript = TranscriptResult(
+        "source", text, len(text) * .07,
+        [CharTimestamp(ch, index * .07, (index + 1) * .07) for index, ch in enumerate(text)])
+    for width, height, limit in ((720, 1280, 30), (1280, 720, 45)):
+        segments, report = team_adapters.build_subtitles(
+            transcript, load_template(), dict(width=width, height=height))
+        assert report["policy"]["max_cue_chars"] == limit
+        assert report["policy"]["english_max_cue_chars"] == 90
+        for segment in segments:
+            # The cap applies to recognised characters; the final punctuation
+            # added after segmentation may add one more visible character.
+            assert len(segment.text.replace("\n", "")) <= limit + 1
+            lines = segment.text.splitlines()
+            assert len(lines) <= 2
+            assert all(len(line) <= (24 if width > height else 16) for line in lines)
+
+
 def test_two_c_lines_are_kept_in_every_output(workflow, monkeypatch):
     text = "先检查字幕\n再检查声音。"
     monkeypatch.setattr(c, "create_subtitle_segments", lambda *args:
@@ -231,3 +250,60 @@ def test_valid_e_quality_is_separate_from_generation(workflow, status):
 def test_standalone_c_import_remains_compatible():
     import subtitle_segmentation as standalone
     assert standalone.create_subtitle_segments is c.create_subtitle_segments
+
+
+def test_music_track_and_volume_reach_d_and_e(workflow, monkeypatch):
+    from dataclasses import replace
+    seen = {}
+
+    def render(video, asset, out, **kwargs):
+        seen.update(kwargs)
+        Path(out).write_bytes(b"final")
+
+    monkeypatch.setattr(pipeline, "render_video", render)
+    result = pipeline.generate(replace(workflow, music=True, music_track="bright", music_volume=0.4))
+    assert seen == {"music": True, "music_track": "bright", "music_volume": 0.4}
+    assert result["music"] == {"track": "bright", "volume": 0.4, "preview": "/api/music/bright"}
+    d_config = read_json(Path(result["task_dir"], "d_effective_config.json"))
+    assert d_config["music"] == {"track": "bright", "volume": 0.4}
+    assert d_config["preset"] == "default"
+
+    # 旧任务沿用默认值：不传曲目就不应该凭空出现配乐字段。
+    plain = pipeline.generate(workflow)
+    assert plain["music"] is None
+    assert "music" not in read_json(Path(plain["task_dir"], "d_effective_config.json"))
+
+
+def test_accepted_chapter_candidate_reaches_d_as_a_badge(workflow):
+    from dataclasses import replace
+    items = (dict(type="chapter", start=0.2, end=1.1, quote="你好", text="开场"),)
+    decisions = (dict(id="chapter-0.200-1.100", decision="accepted"),)
+    result = pipeline.generate(replace(workflow, candidates=items, decisions=decisions))
+    assert result["chapters"] == [{"label": "开场", "start": 0.2}]
+    assert read_json(result["effect_report"])["ok"] is True
+
+
+def test_chapter_candidate_is_dropped_when_its_quote_is_cut(workflow, monkeypatch):
+    from dataclasses import replace
+    from tests.test_generate import fake_cut
+    fake_cut(monkeypatch)
+    items = (dict(type="cut", start=0.2, end=0.9, quote="你好"),
+             dict(type="chapter", start=0.3, end=0.6, quote="你", text="开场"))
+    decisions = (dict(id="cut-0.200-0.900", decision="accepted"),
+                 dict(id="chapter-0.300-0.600", decision="accepted"))
+    result = pipeline.generate(replace(workflow, candidates=items, decisions=decisions))
+    assert result["chapters"] is None
+    assert any("章节" in warning for warning in result["warnings"])
+    assert read_json(result["card_review"])[0]["needs_review"] is True
+
+def test_manual_reburn_accepts_arbitrary_text_length(tmp_path):
+    template = load_template({"manual_text": True})
+    segments = [SubtitleSegment(
+        1, 0.2, 4.0, "测" * 80 + "\n" + "A" * 120 + "\n第三行\n第四行")]
+    asset = team_adapters.build_d_effects(
+        segments, template, tmp_path, {"width": 1920, "height": 1080})
+    assert Path(asset).is_file()
+    layout = read_json(tmp_path / "layout.json")
+    assert layout["ok"] and layout["failed_cues"] == 0
+    assert len(layout["cues"][0]["lines"]) == 4
+    assert read_json(tmp_path / "d_contract.json")["ok"]

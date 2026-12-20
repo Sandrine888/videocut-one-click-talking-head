@@ -6,6 +6,9 @@ Unicode True
 !ifndef APPID
   !define APPID "ShiyanCutLite"
 !endif
+!ifndef APPVERSION
+  !define APPVERSION "2026.12.20"
+!endif
 Name "${APPNAME}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
@@ -25,7 +28,7 @@ Section
  CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
  CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\runtime\pythonw.exe" '-I "$INSTDIR\launch_web.pyw"'
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayName" "${APPNAME}"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayVersion" "2026.12.16.2"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayVersion" "${APPVERSION}"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 

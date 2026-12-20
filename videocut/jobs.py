@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+from .drafts import DraftStore
 from .pipeline import GenerateOptions, GenerationError, generate, write_json
 
 
@@ -21,6 +22,7 @@ class JobManager:
         self.root = Path(workspace).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.adapters, self.runner = adapters, runner
+        self.drafts = DraftStore(self.root)
         self._lock = threading.RLock()
         self._queue = threading.Condition(self._lock)
         self._paused = False
@@ -94,6 +96,10 @@ class JobManager:
                        message="已开始准备生成。", request_key=request_key,
                        created_at=time.time(), options=asdict(options), events=[])
             job["resume_version"] = 1
+            source = options.reburn_task or options.base_task
+            draft = self.drafts.read(source) if source else None
+            if draft is not None:
+                job.update(draft_source=source, draft_version=draft["version"])
             self._save(job)
             self._jobs[task_id] = job
             self._submit(task_id, options)
@@ -166,6 +172,13 @@ class JobManager:
                     job.update(status="cancelled", message="用户已终止任务。")
                 else:
                     job.update(status="completed", result=result, message="生成已结束，请预览并查看检查状态。")
+                    if job.get("draft_source"):
+                        try:
+                            self.drafts.link_result(job["draft_source"], task_id,
+                                                   expected_version=job["draft_version"])
+                        except (OSError, ValueError) as exc:
+                            job["message"] += " 草稿关联未保存，请重新打开检查。"
+                            job["draft_warning"] = str(exc)
         except Exception as exc:
             with self._lock:
                 job = self._jobs[task_id]
@@ -261,6 +274,8 @@ class JobManager:
             if meta_file.is_file():
                 freed += self._dir_size(meta_file)
                 meta_file.unlink(missing_ok=True)
+            # An edit draft belongs to its task; deleting the film removes it too.
+            freed += self.drafts.clear(task_id)
             del self._jobs[task_id]
             return dict(deleted=task_id, freed_bytes=freed, freed_mb=round(freed / 1048576, 2))
 
@@ -283,6 +298,9 @@ class JobManager:
                             referenced_imports.add(rel.parts[0])
                     except ValueError:
                         pass
+                reference_id = (job.get("options") or {}).get("reference_id") or ""
+                if reference_id:
+                    referenced_imports.add(reference_id)
             removed_imports, removed_orphans, freed = 0, 0, 0
             if imports_root.is_dir():
                 for entry in list(imports_root.iterdir()):

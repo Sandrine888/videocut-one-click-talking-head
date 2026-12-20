@@ -19,7 +19,11 @@
       end   : float 必填，秒，> start
       text  : str   必填，非空；C 断句后的最终文本，D 不改内容
   template : Dict | str 必填。A 的模板配置 dict 或 JSON 文件路径；
-      缺字段自动用 DEFAULT_TEMPLATE 补齐；effects.fade_in_ms 单位 ms，越界钳制 80–150
+      缺字段自动用 DEFAULT_TEMPLATE 补齐；effects.fade_in_ms 单位 ms，越界钳制 80–150，
+      0=完整关闭淡入（不被钳制重启）；effects.fade_out_ms 单位 ms，默认 0（B 契约要求
+      \fad(in,0)），模板显式给出时启用淡出；可选 short_cue_s（秒）开启短字幕动画缩短
+  segments 可选字段 highlight_at : float 秒 —— 词级时间可靠时高亮变色时刻（会把该条
+      拆为变色前后两个连续事件，B 的 cue_count 契约需关闭此项才能使用）
   chapters : List[Dict] | None 可选。章节切换点，每条字段：
       start : float 必填，秒，>= 0，整体按 start 单调递增
       label : str   必填，非空；None/[] 表示不加角标
@@ -118,8 +122,18 @@ def validate_segments(segments) -> List[Dict]:
         index = seg.get("index", i)
         if not isinstance(index, int) or isinstance(index, bool):
             raise InputError(f"{where}.index 必须是整数，收到 {index!r}")
-        out.append({"index": index, "start": start, "end": end,
-                    "text": _normalize_text(seg["text"].strip())})
+        out_seg = {"index": index, "start": start, "end": end,
+                   "text": _normalize_text(seg["text"].strip())}
+        if seg.get("highlight_at") is not None:
+            # 15：词级时间（可选）——高亮变色时刻，秒；越界值保留给 build_ass
+            # 做保守回退（回退为整条静态高亮），不在校验层丢弃。
+            out_seg["highlight_at"] = _num(seg["highlight_at"], "highlight_at", where)
+        if seg.get("quote"):
+            # 进阶版金句标记：True 时该条按模板 quote_ms 上浮淡入一次。
+            if not isinstance(seg["quote"], bool):
+                raise InputError(f"{where}.quote 必须是布尔值，收到 {seg['quote']!r}")
+            out_seg["quote"] = True
+        out.append(out_seg)
     return out
 
 
@@ -155,8 +169,10 @@ def validate_chapters(chapters) -> List[Dict]:
 
 DEFAULT_TEMPLATE: Dict = {
     "orientation": "portrait",
-    "chars_per_line": {"portrait": [12, 16], "landscape": [16, 22]},
+    "chars_per_line": {"portrait": [12, 16], "landscape": [18, 24]},
+    "english_chars_per_line": [35, 45],
     "max_lines": 2,
+    "manual_text": False,
     "safe_area": {"left_pct": 8, "right_pct": 8, "bottom_pct": 15},
     "font": {"name": "Microsoft YaHei", "size_portrait": 48, "size_landscape": 36},
     "colors": {
@@ -165,7 +181,9 @@ DEFAULT_TEMPLATE: Dict = {
         "highlight": "&H0000FFFF",
     },
     "effects": {
-        "fade_in_ms": 120,
+        "fade_in_ms": 100,
+        "fade_out_ms": 0,
+        "quote_ms": 0,
         "highlight_max_per_segment": 1,
         "badge": {"enabled": True, "position": "top_right", "shrink_when_speaking": True},
     },
@@ -248,28 +266,87 @@ def load_template(path: Optional[Union[str, Dict]] = None) -> Dict:
         raise InputError(f"orientation 必须是 portrait/landscape，收到 {tpl['orientation']!r}")
     fade = tpl["effects"]["fade_in_ms"]
     if isinstance(fade, bool) or not isinstance(fade, (int, float)):
-        raise InputError(f"effects.fade_in_ms 必须是毫秒数(int, ms)，收到 {fade!r}")
-    if not (FADE_MIN_MS <= fade <= FADE_MAX_MS):
+        raise InputError(f"effects.fade_in_ms 必须是毫秒数(int, ms)或 0=关闭，收到 {fade!r}")
+    if fade == 0:
+        pass  # 15：0 = 完整关闭淡入，不参与 80–150 钳制，防止下限把动效“夹回来”
+    elif not (FADE_MIN_MS <= fade <= FADE_MAX_MS):
         clamped = max(FADE_MIN_MS, min(FADE_MAX_MS, fade))
         print(f"[effects] 警告: fade_in_ms={fade} 越界，钳制为 {clamped}")
         tpl["effects"]["fade_in_ms"] = int(clamped)
+    else:
+        tpl["effects"]["fade_in_ms"] = int(fade)
+    fade_out = tpl["effects"].get("fade_out_ms", 0)
+    if isinstance(fade_out, bool) or not isinstance(fade_out, (int, float)):
+        raise InputError(f"effects.fade_out_ms 必须是毫秒数(int, ms)，收到 {fade_out!r}")
+    if fade_out:
+        # 15 建议淡出 80ms；上限放宽到 1000ms，越界钳制并警告。
+        clamped = max(FADE_MIN_MS, min(1000, fade_out)) if fade_out < FADE_MIN_MS \
+            else min(1000, fade_out)
+        if clamped != fade_out:
+            print(f"[effects] 警告: fade_out_ms={fade_out} 越界，钳制为 {clamped}")
+        tpl["effects"]["fade_out_ms"] = int(clamped)
+    else:
+        tpl["effects"]["fade_out_ms"] = 0
+    quote_ms = tpl["effects"].get("quote_ms", 0)
+    if isinstance(quote_ms, bool) or not isinstance(quote_ms, (int, float)):
+        raise InputError(f"effects.quote_ms 必须是毫秒数(int, ms)，收到 {quote_ms!r}")
+    if quote_ms:
+        # 进阶版金句上浮：0=关闭；建议 150ms，钳制 80–600ms。
+        clamped = max(80, min(600, quote_ms))
+        if clamped != quote_ms:
+            print(f"[effects] 警告: quote_ms={quote_ms} 越界，钳制为 {clamped}")
+        tpl["effects"]["quote_ms"] = int(clamped)
+    else:
+        tpl["effects"]["quote_ms"] = 0
+    short_cue = tpl.get("short_cue_s", tpl["effects"].get("short_cue_s"))
+    if short_cue is not None and (isinstance(short_cue, bool)
+                                  or not isinstance(short_cue, (int, float))
+                                  or short_cue <= 0):
+        raise InputError(f"short_cue_s 必须是正秒数，收到 {short_cue!r}")
     for orient in ("portrait", "landscape"):
         cpl = tpl["chars_per_line"].get(orient)
         if not (isinstance(cpl, list) and len(cpl) == 2
                 and all(isinstance(v, int) and not isinstance(v, bool) for v in cpl)):
             raise InputError(f"chars_per_line.{orient} 必须是 2 个整数的列表，收到 {cpl!r}")
+    ecpl = tpl.get("english_chars_per_line")
+    if not (isinstance(ecpl, list) and len(ecpl) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in ecpl)):
+        raise InputError(f"english_chars_per_line 必须是 2 个整数的列表，收到 {ecpl!r}")
+    if not isinstance(tpl.get("manual_text"), bool):
+        raise InputError(f"manual_text 必须是布尔值，收到 {tpl.get('manual_text')!r}")
     return tpl
 
 
+def _burn_font(name: str) -> str:
+    """A-1：把界面字体名映射为随包字体的内部字族名，保证 libass 烧录命中真实字形。
+
+    未知名称原样透传（系统字体仍可用）；manifest 缺失时同样透传。
+    """
+    try:
+        from videocut.subtitle_style import resolve_bundled_font
+        return resolve_bundled_font(name) or name
+    except Exception:
+        return name
+
+
 # ---------------------------------------------------------------------------
-# 2. pick_highlight_word（PRD F2：术语 -> 数字 -> 不高亮，每条最多 1 个）
+# 2. pick_highlight_word（PRD F2：术语 -> 数字 -> 中文数字量词 -> 不高亮，每条最多 1 个）
 # ---------------------------------------------------------------------------
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?%?")
 
+# D-1（验收 B 清单）：C 未把「十二个社区」规范化为「12个」时，中文数字+量词兜底高亮。
+# 必须带量词才触发，避免「一切 / 是否 / 第一」等误高亮。
+_CN_NUM_RE = re.compile(
+    r"[零〇一二两三四五六七八九十百千万亿]{1,8}"
+    r"[个份段条件种名位次天年月日块句项张台间元秒倍成回轮篇集期档家口]位?")
+
 
 def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Optional[str]:
-    """返回文本中应高亮的词；无命中返回 None。规则机械可验证。"""
+    """返回文本中应高亮的词；无命中返回 None。规则机械可验证。
+
+    优先级：术语表 -> 阿拉伯数字 -> 中文数字+量词（D-1 兜底，见 _CN_NUM_RE）。
+    """
     glossary = SAMPLE_GLOSSARY if glossary is None else glossary
     best: Optional[Tuple[int, int, str]] = None  # (pos, -len, word)
     for term in glossary:
@@ -281,6 +358,9 @@ def pick_highlight_word(text: str, glossary: Optional[List[str]] = None) -> Opti
     if best:
         return best[2]
     m = _NUM_RE.search(text)
+    if m:
+        return m.group(0)
+    m = _CN_NUM_RE.search(text)
     return m.group(0) if m else None
 
 
@@ -385,6 +465,14 @@ def wrap_text(text: str, max_chars: int, keep_word: Optional[str] = None) -> Lis
     return lines or [""]
 
 
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+
+
+def _is_english_line(text: str) -> bool:
+    return bool(_ASCII_LETTER.search(text)) and not _CJK_IDEOGRAPH.search(text)
+
+
 def _est_line_width(line: str, fs: float) -> float:
     """保守估算行宽：CJK 全角=fs，ASCII≈0.55fs。"""
     return sum(fs if ord(c) > 0x2E80 else fs * 0.55 for c in line)
@@ -420,11 +508,16 @@ def build_ass(
     w, h = PLAY_RES[orient]
     fs = template["font"]["size_portrait" if orient == "portrait" else "size_landscape"]
     max_chars = template["chars_per_line"][orient][1]
+    english_max_chars = int(template.get("english_chars_per_line", [35, 45])[1])
+    manual_text = bool(template.get("manual_text"))
     safe = template["safe_area"]
     margin_lr = int(w * safe["left_pct"] / 100)
     margin_v = int(h * safe["bottom_pct"] / 100)
     colors = template["colors"]
     fade_ms = template["effects"]["fade_in_ms"]
+    fade_out_ms = template["effects"].get("fade_out_ms", 0)
+    quote_ms = int(template["effects"].get("quote_ms", 0) or 0)
+    short_cue_s = template.get("short_cue_s", template["effects"].get("short_cue_s"))
     hl_inline = _inline_color(colors["highlight"])
     pr_inline = _inline_color(colors["primary"])
 
@@ -436,7 +529,7 @@ def build_ass(
     subs.info["ScaledBorderAndShadow"] = "yes"
 
     subs.styles["Default"] = pysubs2.SSAStyle(
-        fontname=template["font"]["name"],
+        fontname=_burn_font(template["font"]["name"]),
         fontsize=fs,
         primarycolor=colors["primary"],
         secondarycolor=colors["primary"],
@@ -465,13 +558,17 @@ def build_ass(
                            "end": seg["end"], "text": text, "highlight_word": hl_word})
 
         final_lines: List[str] = []
-        for cl in c_lines:
-            final_lines.extend(wrap_text(cl, max_chars, hl_word))
-        if len(final_lines) > max_lines:
-            raise InputError(
-                f"第 {seg['index']} 条字幕折行后 {len(final_lines)} 行，"
-                f"超过 max_lines={max_lines}（D 不改 C 文本，请 C 侧重新断句）: "
-                f"{text.replace(chr(92) + 'N', ' / ')[:30]}…")
+        if manual_text:
+            final_lines = list(c_lines)
+        else:
+            for cl in c_lines:
+                limit = english_max_chars if _is_english_line(cl) else max_chars
+                final_lines.extend(wrap_text(cl, limit, hl_word))
+            if len(final_lines) > max_lines:
+                raise InputError(
+                    f"第 {seg['index']} 条字幕折行后 {len(final_lines)} 行，"
+                    f"超过 max_lines={max_lines}（D 不改 C 文本，请 C 侧重新断句）: "
+                    f"{text.replace(chr(92) + 'N', ' / ')[:30]}…")
 
         rendered = []
         hl_done = False
@@ -487,15 +584,55 @@ def build_ass(
             rendered.append(line)
 
         body = "\\N".join(rendered)
-        if effects_on:
-            body = "{\\fad(%d,0)}" % fade_ms + body
-        subs.append(pysubs2.SSAEvent(
-            start=pysubs2.make_time(s=seg["start"]),
-            end=pysubs2.make_time(s=seg["end"]),
-            text=body,
-            style="Default",
-            layer=0,
-        ))
+        events: List[pysubs2.SSAEvent] = []
+        seg_start = pysubs2.make_time(s=seg["start"])
+        seg_end = pysubs2.make_time(s=seg["end"])
+        if not effects_on:
+            events.append(pysubs2.SSAEvent(start=seg_start, end=seg_end,
+                                           text=body, style="Default", layer=0))
+        else:
+            fi, fo = int(fade_ms), int(fade_out_ms)
+            if short_cue_s is not None and (seg["end"] - seg["start"]) < float(short_cue_s):
+                # 15：短字幕用更短动画，淡入不吃掉大半显示时间。
+                cap = int((seg["end"] - seg["start"]) * 300)  # ≤30% 时长
+                fi, fo = min(fi, cap), min(fo, cap)
+            at = seg.get("highlight_at")
+            quote = bool(quote_ms and seg.get("quote"))
+            split = (hl_word and hl_done and at is not None and effects_on
+                     and not isinstance(at, bool) and isinstance(at, (int, float))
+                     and seg["start"] < float(at) < seg["end"])
+            if quote:
+                # 金句整条只做一次「上浮+淡入」，词级分事件会让移动落在半截事件上，
+                # 因此金句段禁用 split，保留整条静态高亮。
+                split = False
+            if split:
+                # 词级时间可靠时：变色只发生在读到该词的一刻（一个前色后色的
+                # 连续事件对）；时间缺失/越界则维持整条静态高亮（保守回退）。
+                cut = pysubs2.make_time(s=float(at))
+                events.append(pysubs2.SSAEvent(
+                    start=seg_start, end=cut, style="Default", layer=0,
+                    text=("{\\fad(%d,0)}" % fi if fi else "") + "\\N".join(final_lines)))
+                events.append(pysubs2.SSAEvent(start=cut, end=seg_end,
+                                               text=body, style="Default", layer=0))
+            elif fi or fo or quote:
+                # 金句段全事件只允许一组淡入标签：\move 与 \fad 各一次，
+                # 淡入关闭时借用 quote_ms 保证「上浮淡入一次」而非两次。
+                tag = ""
+                if quote:
+                    tag += (r"{\move(%d,%d,%d,%d,0,%d)}"
+                            % (w // 2, h - margin_v + fs // 2, w // 2, h - margin_v,
+                               quote_ms))
+                fi_eff = fi or (quote_ms if quote else 0)
+                if fi_eff or fo:
+                    tag += "{\\fad(%d,%d)}" % (fi_eff, fo)
+                events.append(pysubs2.SSAEvent(
+                    start=seg_start, end=seg_end, text=tag + body,
+                    style="Default", layer=0))
+            else:
+                # 关闭（fade_in_ms=0 且无淡出、非金句）时动效完整移除，不被钳制重启。
+                events.append(pysubs2.SSAEvent(start=seg_start, end=seg_end,
+                                               text=body, style="Default", layer=0))
+        subs.events.extend(events)
 
     # ---- 章节角标事件（仅轻动效版；PRD F3）----
     badge_cfg = template["effects"]["badge"]
@@ -508,7 +645,7 @@ def build_ass(
         badge_margin_top = int(h * 0.06)
         pos_x = w - margin_lr  # 右上角，锚点在安全区内
         subs.styles["Badge"] = pysubs2.SSAStyle(
-            fontname=template["font"]["name"],
+            fontname=_burn_font(template["font"]["name"]),
             fontsize=badge_fs,
             primarycolor=colors["primary"],
             outlinecolor=colors["outline"],
@@ -870,7 +1007,9 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
       crop    —— 等比放大铺满目标画幅，裁切窗口偏移保证 SUBJECT_BOX 完整保留；
       pad     —— 等比缩到画幅内，居中留黑边（人物必然不裁）；
       blurpad —— 等比缩到画幅内，背景铺满柔和模糊原画（人物必然不裁，观感优于纯黑边）；
-      auto    —— 保守区放得下用 crop，放不下自动回退 pad。
+      auto    —— 保守区放得下用 crop，放不下自动回退 pad；
+      multi   —— 进阶版多人跟拍入口：静态口径同 auto，动态由 framing.dynamic_plan
+                 （身份锁定轨迹）决定，跟踪失败同样回退 pad。
     返回 {"mode", "filter"(ffmpeg -vf), "crop"(x,y,w,h|None),
           "subject_box_px", "subject_kept"}。非法参数抛 InputError。
     """
@@ -878,8 +1017,8 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
                     ("dst_w", dst_w), ("dst_h", dst_h)):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
             raise InputError(f"crop_plan: {name} 必须是正数，收到 {v!r}")
-    if mode not in ("crop", "pad", "blurpad", "auto"):
-        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto，收到 {mode!r}")
+    if mode not in ("crop", "pad", "blurpad", "auto", "multi"):
+        raise InputError(f"crop_plan: mode 必须是 crop/pad/blurpad/auto/multi，收到 {mode!r}")
 
     bx0, by0 = SUBJECT_BOX[0] * src_w, SUBJECT_BOX[1] * src_h
     bx1, by1 = SUBJECT_BOX[2] * src_w, SUBJECT_BOX[3] * src_h
@@ -936,7 +1075,7 @@ def crop_plan(src_w: float, src_h: float, dst_w: int, dst_h: int,
             kept = y <= by0 and y + ch >= by1
         x = 0
 
-    if mode == "pad" or (mode == "auto" and not kept):
+    if mode == "pad" or (mode in ("auto", "multi") and not kept):
         return _pad()
     return {"mode": "crop",
             "filter": f"crop={cw}:{ch}:{x}:{y},scale={dst_w}:{dst_h},format=yuv420p",
@@ -1028,6 +1167,132 @@ def auto_chapters(segments: List[Dict], min_s: float = 12.0) -> List[Dict]:
     return chapters
 
 
+TRANSITION_MODES = ("cut", "crossfade", "push", "wipe")
+TRANSITION_DIRECTIONS = ("left", "right")
+FADE_MS_MIN, FADE_MS_MAX, FADE_MS_DEFAULT = 120, 250, 200
+# 进阶版：方向推入/遮罩过渡默认 300ms，可调 250–400ms（文档建议区间）。
+MOTION_MS_MIN, MOTION_MS_MAX, MOTION_MS_DEFAULT = 250, 400, 300
+_XFADE_TRANSITION = {"crossfade": "fade", "push": "slide", "wipe": "wipe"}
+TRANSITION_MIN_SEC = 0.06  # 短于此重叠长度叠化听看不出来，直接退回硬切
+
+
+def _xfade_name(mode, direction="left"):
+    """crossfade→fade；push/wipe 按用户方向取 slideleft/right、wipeleft/right。"""
+    base = _XFADE_TRANSITION[mode]
+    return base if base == "fade" else base + direction
+
+
+def transition_plan(durations, mode="cut", fade_ms=None,
+                    clip_ratio=0.4, direction="left") -> Dict:
+    """05 协作：按各片段时长算出每个拼接点的**实际**重叠时长（秒）。
+
+    - `mode="cut"`（默认）：全部硬切，overlaps 恒为 0，时长不缩水。
+    - `mode="crossfade"`：请求时长钳制到 120–250ms（默认 200ms）。
+    - `mode="push" / "wipe"`（进阶版方向推入/遮罩）：钳制到 250–400ms
+      （默认 300ms），`direction` 选 "left"/"right"（新内容自左/右推入），
+      xfade 分别用 slideleft/slideright、wipeleft/wiperight。
+    - 某拼接点两侧片段太短时先缩短（不超过较短侧的 clip_ratio），仍不足
+      60ms 则该点退回硬切。
+    - **重叠时长从成片总时长中扣除一次**：B 做变速/时间映射时直接读
+      `overlaps` / `total_overlap`，不得再自行扣，避免双重扣时。
+
+    durations 为秒的正数列表（≥2 项），非法抛 InputError。返回
+    `{"mode", "fade_ms", "direction", "overlaps": [float], "fallbacks": [int],
+    "total_overlap"}`，fallbacks 记录退回硬切的拼接点下标。
+    """
+    if mode not in TRANSITION_MODES:
+        raise InputError(f"转场模式只能为 {'/'.join(TRANSITION_MODES)}。")
+    if direction not in TRANSITION_DIRECTIONS:
+        raise InputError("转场方向只能为 left/right。")
+    if fade_ms is None:
+        fade_ms = (MOTION_MS_DEFAULT if mode in ("push", "wipe")
+                   else FADE_MS_DEFAULT)
+    if isinstance(fade_ms, bool) or not isinstance(fade_ms, (int, float)):
+        raise InputError("fade_ms 必须是数字（毫秒）。")
+    try:
+        durs = [float(d) for d in durations]
+    except (TypeError, ValueError) as e:
+        raise InputError(f"片段时长必须是数字列表: {e}") from e
+    if len(durs) < 2 or any(d <= 0 for d in durs):
+        raise InputError("crossfade 至少需要 2 个时长为正的片段。")
+    lo, hi = ((MOTION_MS_MIN, MOTION_MS_MAX) if mode in ("push", "wipe")
+              else (FADE_MS_MIN, FADE_MS_MAX))
+    fade = min(hi, max(lo, float(fade_ms))) / 1000.0
+    overlaps, fallbacks = [], []
+    for i in range(len(durs) - 1):
+        if mode == "cut":
+            overlaps.append(0.0)
+            continue
+        want = min(fade, clip_ratio * min(durs[i], durs[i + 1]))
+        if want < TRANSITION_MIN_SEC:
+            want = 0.0
+            fallbacks.append(i)
+        overlaps.append(round(want, 3))
+    return {"mode": mode, "fade_ms": round(fade * 1000),
+            "direction": direction if mode in ("push", "wipe") else None,
+            "overlaps": overlaps, "fallbacks": fallbacks,
+            "total_overlap": round(sum(overlaps), 3)}
+
+
+def apply_transitions(clips, out_path, mode="cut", fade_ms=None,
+                      direction="left") -> Dict:
+    """落地执行：把已裁好的片段按 plan 串成一个成片（同画幅/帧率约定）。
+
+    硬切用 concat；crossfade/push/wipe 用 xfade(视频，fade/slide*/wipe*)
+    +acrossfade(音频) 链，逐拼接点串联；push/wipe 方向由 direction 决定。
+    返回 `{"video", "plan", "duration"}`；片段缺失抛 InputError，ffmpeg
+    失败抛 RenderError。字幕/时间轴请由调用方按 plan.overlaps 平移。
+    """
+    clips = [str(c) for c in clips]
+    if len(clips) < 2:
+        raise InputError("至少需要 2 个片段才能拼接。")
+    for clip in clips:
+        if not Path(clip).exists():
+            raise InputError(f"片段不存在: {clip}")
+    durs = [_ffprobe_duration(c) for c in clips]
+    plan = transition_plan(durs, mode, fade_ms, direction=direction)
+    inputs, v_cur, a_cur = [], "0:v", "0:a"
+    graph: List[str] = []
+    acc = durs[0]
+    for i, clip in enumerate(clips[1:], start=1):
+        v_next, a_next = f"{i}:v", f"{i}:a"
+        overlap = plan["overlaps"][i - 1]
+        if overlap <= 0:
+            v_out, a_out = f"[vc{i}]", f"[ac{i}]"
+            graph.append(f"[{v_cur}][{a_cur}][{v_next}][{a_next}]"
+                         f"concat=n=2:v=1:a=1{v_out}{a_out}")
+        else:
+            offset = max(0.0, acc - overlap)
+            v_out, a_out = f"[vx{i}]", f"[ax{i}]"
+            graph.append(f"[{v_cur}][{v_next}]xfade=transition="
+                         f"{_xfade_name(mode, plan['direction'] or 'left')}:"
+                         f"duration={overlap:.3f}:offset={offset:.3f}{v_out}")
+            graph.append(f"[{a_cur}][{a_next}]acrossfade=d={overlap:.3f}:"
+                         f"c1=tri:c2=tri{a_out}")
+        v_cur, a_cur = v_out.strip("[]"), a_out.strip("[]")
+        acc = acc + durs[i] - overlap
+    cmd = ["ffmpeg", "-hide_banner", "-y"]
+    for clip in clips:
+        cmd += ["-i", clip]
+    cmd += ["-filter_complex", ";".join(graph), "-map", f"[{v_cur}]",
+            "-map", f"[{a_cur}]",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", str(out_path)]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=3600,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    except FileNotFoundError as e:
+        raise RenderError("未找到 ffmpeg，无法拼接转场。") from e
+    except subprocess.CalledProcessError as e:
+        raise RenderError(f"转场拼接失败: {(e.stderr or '')[-2000:]}") from e
+    except subprocess.TimeoutExpired as e:
+        raise RenderError("转场拼接超时。") from e
+    return {"video": str(out_path), "plan": plan,
+            "duration": _ffprobe_duration(str(out_path))}
+
+
 def _event_geometry(event, style, w: int, h: int, template: Dict) -> Dict:
     """从 ASS 事件推算渲染包围盒（保守估算）。"""
     raw = event.text
@@ -1088,6 +1353,7 @@ def check_frames(
 
     events: List[Dict] = []
     fade_vals: List[int] = []
+    fade_out_vals: List[int] = []
     hl_counts: List[int] = []
     timestamps: List[float] = []
 
@@ -1099,6 +1365,7 @@ def check_frames(
 
         for fad in _FAD_RE.finditer(ev.text):
             fade_vals.append(int(fad.group(1)))
+            fade_out_vals.append(int(fad.group(2)))
         hl_n = 0
         if not is_badge:
             hl_n = len(hl_re.findall(ev.text))
@@ -1179,7 +1446,8 @@ def check_frames(
         "coverage": {"per_segment": coverage, "uncovered": uncovered},
         "fade": {"count": len(fade_vals),
                  "min_ms": min(fade_vals) if fade_vals else None,
-                 "max_ms": max(fade_vals) if fade_vals else None},
+                 "max_ms": max(fade_vals) if fade_vals else None,
+                 "max_fade_out_ms": max(fade_out_vals) if fade_out_vals else 0},
         "highlight": {"total_segments": len(hl_counts),
                       "max_per_segment": max(hl_counts) if hl_counts else 0,
                       "segments_with_highlight": sum(1 for c in hl_counts if c > 0)},

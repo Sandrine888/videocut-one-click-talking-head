@@ -5,9 +5,13 @@
 import pytest
 from pathlib import Path
 from videocut.editor import (
+    build_plan,
     calculate_keep_segments,
     generate_ffmpeg_filter,
     get_output_path,
+    map_span,
+    map_time,
+    plan_duration,
     KeepSegment
 )
 from videocut.slip_detect import DeleteTask, SlipType
@@ -149,6 +153,57 @@ class TestGenerateFFmpegFilter:
         filter_str = generate_ffmpeg_filter([])
 
         assert filter_str == ""
+
+
+class TestSpeedAndTransitions:
+    """05 变速与转场：同一条时间映射，重叠只计一次。"""
+
+    def plan(self):
+        tasks = [make_delete_task(3.0, 5.0), make_delete_task(7.0, 7.5)]
+        return build_plan(tasks, 10.0, speed=1.0,
+                          speed_ranges=[{"start": 6.0, "end": 8.0, "speed": 2}],
+                          transitions=[{"at": 5.0, "kind": "xfade", "duration_ms": 200}])
+
+    def test_plan_covers_cut_speed_and_transition(self):
+        plans = self.plan()
+        assert [(item.start, item.end, item.speed) for item in plans] == [
+            (0.0, 3.0, 1.0), (5.0, 6.0, 1.0), (6.0, 7.0, 2.0), (7.5, 8.0, 2.0), (8.0, 10.0, 1.0)]
+        # 10 秒 − 2 秒 − 0.5 秒删除，6–8 秒两倍速省 1 秒，交叉淡化重叠 0.2 秒只算一次。
+        assert plan_duration(plans) == 6.55
+
+    def test_transition_overlap_is_counted_once(self):
+        plans = self.plan()
+        assert plans[1].out_start == 2.8 and plans[1].transition == "xfade"
+        assert plans[1].out_end - plans[0].out_end == pytest.approx(0.8)
+
+    def test_map_time_and_span_share_the_plan(self):
+        plans = self.plan()
+        assert map_time(plans, 4.0) is None
+        assert map_time(plans, 6.0) == 3.8
+        # 跨剪切点的字只映射一次，取重叠最长的一段。
+        assert map_span(plans, 4.5, 5.5) == (2.8, 3.3)
+
+    def test_filter_uses_speed_and_crossfade(self):
+        script = generate_ffmpeg_filter(self.plan())
+        assert "setpts=(PTS-STARTPTS)/2.0" in script
+        assert "atempo=2.0" in script
+        assert "xfade=transition=fade:duration=0.200:offset=2.800" in script
+        assert "acrossfade=d=0.200" in script
+        assert script.endswith("[xa1]anull[outa]")
+
+    def test_unsupported_speed_is_rejected(self):
+        with pytest.raises(ValueError, match="倍速"):
+            build_plan([], 10.0, speed=3.0)
+
+    def test_transition_duration_range_is_enforced(self):
+        with pytest.raises(ValueError, match="120"):
+            build_plan([make_delete_task(3.0, 5.0)], 10.0,
+                       transitions=[{"at": 5.0, "kind": "xfade", "duration_ms": 400}])
+
+    def test_whole_clip_speed_shortens_the_plan(self):
+        plans = build_plan([], 10.0, speed=2.0)
+        assert plan_duration(plans) == 5.0
+        assert map_time(plans, 4.0) == 2.0
 
 
 class TestGetOutputPath:

@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import re
+import subprocess
 
 import pysubs2
 import pytest
@@ -355,6 +356,21 @@ def test_over_max_lines_raises_input_error():
         fx.build_ass(segs, tpl)
 
 
+def test_english_line_uses_english_character_budget(tmp_path):
+    tpl = fx.load_template()
+    segs = [{"start": 0.0, "end": 3.0, "text": "A" * 40}]
+    subs = _save_reload(fx.build_ass(segs, tpl, [], True), tmp_path, "en.ass")
+    assert _plain(subs[0].text) == "A" * 40
+
+
+def test_manual_text_is_not_rewrapped_or_capped(tmp_path):
+    tpl = fx.load_template({"manual_text": True})
+    lines = ["测" * 60, "A" * 120, "第三行", "第四行"]
+    segs = [{"start": 0.0, "end": 3.0, "text": "\n".join(lines)}]
+    subs = _save_reload(fx.build_ass(segs, tpl, [], True), tmp_path, "manual.ass")
+    assert _plain(subs[0].text) == "\\N".join(lines)
+
+
 # ---- 阻塞 3：跨行重点词高亮标签 ≤1 ----
 
 def test_highlight_word_not_split_across_lines(tmp_path):
@@ -619,3 +635,219 @@ def test_render_e2e_fit_modes(tmp_path, mode):
     assert res.highlight_meta and Path(res.highlight_meta).name == "d_highlights.json"
     assert abs(fx._ffprobe_duration(res.mp4_light)
                - fx._ffprobe_duration(str(src))) < 0.05
+
+# ---------------------------------------------------- 05 转场（默认硬切可对照）
+def test_transition_plan_defaults_to_hard_cut():
+    plan = fx.transition_plan([10, 10, 10])
+    assert plan["mode"] == "cut" and plan["overlaps"] == [0.0, 0.0]
+    assert plan["total_overlap"] == 0.0
+
+
+def test_transition_plan_clamps_and_shortens():
+    assert fx.transition_plan([10, 10], "crossfade")["fade_ms"] == 200
+    assert fx.transition_plan([10, 10], "crossfade", fade_ms=500)["fade_ms"] == 250
+    assert fx.transition_plan([10, 10], "crossfade", fade_ms=50)["fade_ms"] == 120
+    # 0.12s 短片段：0.4*0.12=48ms 低于最短叠化 → 该点回退硬切并记录
+    plan = fx.transition_plan([10, 0.12, 10], "crossfade")
+    assert plan["overlaps"] == [0.0, 0.0] and plan["fallbacks"] == [0, 1]
+    mid = fx.transition_plan([10, 0.5, 10], "crossfade")
+    assert mid["overlaps"] == [0.2, 0.2]
+
+
+def test_transition_plan_rejects_bad_input():
+    with pytest.raises(fx.InputError):
+        fx.transition_plan([5, 5], "dissolve")
+    with pytest.raises(fx.InputError):
+        fx.transition_plan([5], "crossfade")
+    with pytest.raises(fx.InputError):
+        fx.transition_plan([5, -1], "crossfade")
+    with pytest.raises(fx.InputError):
+        fx.transition_plan([5, 5], "crossfade", fade_ms="x")
+
+
+@_SKIP_FFMPEG
+def test_apply_transitions_cut_vs_crossfade(tmp_path):
+    clips = []
+    for i, secs in enumerate((1, 2, 3), 1):
+        clip = tmp_path / f"cl{i}.mp4"
+        run = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                              "-f", "lavfi", "-i", f"testsrc2=size=160x120:rate=25:duration={secs}",
+                              "-f", "lavfi", "-i", f"sine=frequency={200+i*100}:duration={secs}",
+                              "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", clip],
+                             check=True)
+        clips.append(clip)
+    cut = fx.apply_transitions(clips, tmp_path / "cut.mp4")
+    assert cut["plan"]["total_overlap"] == 0.0
+    assert abs(fx._ffprobe_duration(cut["video"]) - 6.0) < 0.15
+    xf = fx.apply_transitions(clips, tmp_path / "xf.mp4", "crossfade")
+    # 每个拼接点重叠只扣一次：6.0 - 0.4 ≈ 5.6
+    assert abs(fx._ffprobe_duration(xf["video"]) - (6.0 - xf["plan"]["total_overlap"])) < 0.2
+    with pytest.raises(fx.InputError):
+        fx.apply_transitions([tmp_path / "missing.mp4", clips[1]], tmp_path / "x.mp4")
+
+
+# ------------------------------------------- 15 字幕动效（关闭可完整移除）
+def _render_ass_tmp(tmp_path, segments, template=None):
+    out = fx.render_ass(segments, template=template, out_path=tmp_path / "a.ass")
+    return pysubs2.load(str(out), encoding="utf-8")
+
+
+def _seg(start, end, text="今天聊聊 FunASR 的用法。", **kw):
+    return dict(index=1, start=start, end=end, text=text, **kw)
+
+
+def test_fade_default_is_cue_in_only(tmp_path):
+    events = _render_ass_tmp(tmp_path, [_seg(0, 5)])
+    assert re.findall(r"\\fad\((\d+),(\d+)\)", events[0].text) == [("100", "0")]
+
+
+def test_fade_off_is_not_reenabled_by_clamp(tmp_path):
+    events = _render_ass_tmp(tmp_path, [_seg(0, 5)], {"effects": {"fade_in_ms": 0}})
+    assert "\\fad" not in events[0].text  # 0=关闭，不被 80ms 下限钳制重启
+
+
+def test_fade_out_opt_in_and_clamped(tmp_path):
+    events = _render_ass_tmp(tmp_path, [_seg(0, 5)],
+                             {"effects": {"fade_in_ms": 100, "fade_out_ms": 80}})
+    assert re.findall(r"\\fad\((\d+),(\d+)\)", events[0].text) == [("100", "80")]
+    events = _render_ass_tmp(tmp_path, [_seg(0, 5)],
+                             {"effects": {"fade_in_ms": 100, "fade_out_ms": 50}})
+    assert re.findall(r"\\fad\((\d+),(\d+)\)", events[0].text) == [("100", "80")]
+
+
+def test_short_cue_gets_shorter_animation(tmp_path):
+    tpl = {"effects": {"fade_in_ms": 120}, "short_cue_s": 1.5}
+    events = _render_ass_tmp(tmp_path, [_seg(0, 0.3, "短句。")], tpl)
+    assert re.findall(r"\\fad\((\d+),(\d+)\)", events[0].text) == [("90", "0")]
+    # 未开启 short_cue_s 时保持模板值——B 的 fade_changed 契约逐字匹配 \fad(in,0)
+    events = _render_ass_tmp(tmp_path, [_seg(0, 0.3, "短句。")], {"effects": {"fade_in_ms": 120}})
+    assert re.findall(r"\\fad\((\d+),(\d+)\)", events[0].text) == [("120", "0")]
+
+
+def test_highlight_at_splits_once_static_fallback(tmp_path):
+    events = _render_ass_tmp(tmp_path, [_seg(0, 6, highlight_at=3.0)])
+    assert len(events) == 2
+    assert events[0].end == 3000 and "\\c&H" not in events[0].text
+    assert events[1].start == 3000 and events[1].text.count("\\c&H") == 2  # 上色+回色各一次
+    for bad in (9.0, -1.0, None, "x"):
+        kw = {} if bad is None or isinstance(bad, str) else dict(highlight_at=bad)
+        if isinstance(bad, str):
+            with pytest.raises(fx.InputError):
+                fx.validate_segments([_seg(0, 6, highlight_at=bad)])
+            continue
+        static = _render_ass_tmp(tmp_path, [_seg(0, 6, **kw)])
+        assert len(static) == 1 and static[0].text.count("\\c&H") == 2  # 词级时间不可靠→静态高亮
+
+
+def test_effects_off_removes_all_animation(tmp_path):
+    out = fx.render_ass([_seg(0, 5)], template=None, out_path=tmp_path / "b.ass",
+                        effects_on=False)
+    text = pysubs2.load(str(out), encoding="utf-8")[0].text
+    assert "\\fad" not in text and "\\1c" not in text
+
+
+# ---------------------------------------------------------------- D-1 中文数字高亮
+def test_pick_highlight_chinese_numeral_with_measure():
+    assert fx.pick_highlight_word("我们走访了十二个社区") == "十二个"
+    assert fx.pick_highlight_word("收回十二份调查材料") == "十二份"
+    assert fx.pick_highlight_word("坚持了三十天") == "三十天"
+
+
+def test_pick_highlight_chinese_numeral_needs_measure():
+    for text in ("一切都会好的", "是否可行", "第三阶段", "一二三四"):
+        assert fx.pick_highlight_word(text) is None, text
+
+
+def test_pick_highlight_digits_beat_chinese_numerals():
+    assert fx.pick_highlight_word("第12个和第 3 项") == "12"
+
+
+def test_pick_highlight_glossary_beats_chinese_numeral():
+    assert fx.pick_highlight_word("十二个社区都用 ASR 转写") == "ASR"
+
+
+def test_chinese_numeral_highlight_in_ass_and_metadata(tmp_path):
+    segs = [_seg(0, 6, text="我们走访了十二个社区。")]
+    events = _render_ass_tmp(tmp_path, segs)
+    assert "十二个" in events[0].text and "\\c&H" in events[0].text
+    meta = fx.highlight_metadata(segs)
+    assert meta[0]["highlight_word"] == "十二个"
+
+
+def test_burn_font_resolves_ui_names(tmp_path):
+    assert fx._burn_font("宋体") == "Source Han Serif SC"
+    assert fx._burn_font("楷体") == "霞鶩文楷"
+    assert fx._burn_font("Arial") == "Arial"
+    out = fx.render_ass([_seg(0, 5)], template={"font": {"name": "宋体"}},
+                        out_path=tmp_path / "f.ass")
+    import pysubs2 as _p
+    subs = _p.load(str(out), encoding="utf-8")
+    assert subs.styles["Default"].fontname == "Source Han Serif SC"
+
+
+# ---------------------------------------------------------------- 进阶版动效
+def test_quote_float_is_opt_in(tmp_path):
+    segs = [_seg(0, 5, text="坚持就是胜利。", quote=True), _seg(6, 10)]
+    base = _render_ass_tmp(tmp_path, segs)  # quote_ms 默认 0 → 无 move 标签
+    assert "\\move" not in base[0].text
+    out = _render_ass_tmp(tmp_path, segs, template={"effects": {"quote_ms": 150}})
+    assert r"\move(" in out[0].text and r"\fad(100,0)" in out[0].text
+    assert out[0].text.count("\\fad") == 1 and out[0].text.count("\\move") == 1  # 只一组淡入/上浮
+    assert "\\move" not in out[1].text  # 非金句条不受影响
+    assert len(out) == 2
+
+
+def test_quote_single_fade_with_highlight_split_and_fade_off(tmp_path):
+    # 金句 + 词级时间：合并为单事件，移动不落在分出的半截事件上
+    segs = [_seg(0, 5, text="FunASR 坚持就是胜利。", quote=True, highlight_at=2.0)]
+    out = _render_ass_tmp(tmp_path, segs, template={"effects": {"quote_ms": 150}})
+    assert len(out) == 1
+    assert out[0].text.count("\\fad") == 1 and out[0].text.count("\\move") == 1
+    # 淡入关闭时金句仍「上浮淡入一次」：借用 quote_ms 作唯一淡入
+    off = _render_ass_tmp(tmp_path, segs,
+                          template={"effects": {"quote_ms": 150, "fade_in_ms": 0}})
+    assert off[0].text.count("\\fad") == 1 and r"\fad(150,0)" in off[0].text
+    # 普通字幕不受影响：仍是原有单组淡入
+    plain = _render_ass_tmp(tmp_path, [_seg(0, 5, text="FunASR 的用法。")],
+                            template={"effects": {"quote_ms": 150, "fade_in_ms": 0}})
+    assert len(plain) == 1 and "\\move" not in plain[0].text and "\\fad" not in plain[0].text
+
+
+def test_quote_ms_clamped_and_validated():
+    tpl = fx.load_template({"effects": {"quote_ms": 30}})
+    assert tpl["effects"]["quote_ms"] == 80
+    assert fx.load_template({"effects": {"quote_ms": 5000}})["effects"]["quote_ms"] == 600
+    assert fx.load_template({"effects": {"quote_ms": 0}})["effects"]["quote_ms"] == 0
+    with pytest.raises(fx.InputError):
+        fx.load_template({"effects": {"quote_ms": True}})
+    with pytest.raises(fx.InputError):
+        fx.validate_segments([_seg(0, 5, quote="yes")])
+
+
+def test_transition_push_and_wipe_defaults():
+    plan = fx.transition_plan([6, 6, 6], "push")
+    assert plan["mode"] == "push" and plan["fade_ms"] == 300
+    assert plan["overlaps"] == [0.3, 0.3] and plan["total_overlap"] == 0.6
+    plan = fx.transition_plan([6, 6], "wipe", fade_ms=100)  # 钳到下限 250
+    assert plan["fade_ms"] == 250
+    plan = fx.transition_plan([6, 6], "wipe", fade_ms=900)  # 钳到上限 400
+    assert plan["fade_ms"] == 400
+    assert fx.TRANSITION_MODES == ("cut", "crossfade", "push", "wipe")
+
+
+@_SKIP_FFMPEG
+def test_apply_transitions_push_shortens_once(tmp_path):
+    clips = []
+    for i, d in enumerate((2, 3)):
+        c = tmp_path / f"c{i}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        f"testsrc=size=320x240:rate=25:duration={d}",
+                        "-f", "lavfi", "-i", f"sine=frequency={300+i*100}:duration={d}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac",
+                        "-shortest", str(c)], check=True, capture_output=True)
+        clips.append(c)
+    res = fx.apply_transitions(clips, tmp_path / "push.mp4", "push", 300)
+    assert abs(res["duration"] - (5 - 0.3)) < 0.15
+    assert res["plan"]["overlaps"] == [0.3]
+
+

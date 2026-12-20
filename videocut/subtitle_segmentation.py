@@ -9,7 +9,8 @@
 2. 用术语表 + 断句约束，保证专业词、公司名、数字、英文缩写不跨条。
 3. 复用 remap_transcript_for_cut 与 generate_srt，让预览、烧录、SRT 共用
    剪辑后的同一条时间轴。
-4. 控制单条字幕节奏：竖屏每行 12–16 字、横屏每行 16–22 字、最多两行，
+4. 控制单条字幕节奏：竖屏每行 12–16 字、横屏每行 18–24 字、最多两行；
+   中文单条竖屏约 ≤30 字、横屏约 ≤45 字；英文每行 35–45 字符、最多两行。
    左右各留 8%、底部留 15%，淡入 120 ms（80–150 ms 区间），阅读速度不快于
    9 字/秒。
 
@@ -60,7 +61,8 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -89,7 +91,7 @@ DISCOURSE = (
     "首先", "其次", "最后", "另外", "此外", "不过", "但是", "所以", "因为",
     "因此", "然后", "接着", "其实", "比如", "例如", "总之", "同时", "而且",
     "并且", "如果", "只要", "只有", "无论", "虽然", "尽管", "即使", "于是",
-    "接下来", "这里", "这件事", "这时候",
+    "接下来", "这件事", "这时候",
 )
 # 这些词组之后不应断条/断行（它们必须带出后面的内容）
 BIND_RIGHT_PHRASES = (
@@ -118,15 +120,45 @@ _COMMON_WORDS = set(
     这件 件事 这件事 这种 这次 这个时代 背后 面前 之后 之前 其中 同时
     就会 就能 就要 才会 才能 将会 正是 而是 不会 不能 不要 而是 就是
     它背后 他背后 她背后
+    废话 草稿 这句 前稿 原文 苹果 保存 改成 香蕉 草面 草莓 社区
+    到这里 说的是 调查 材料 模块 项目 分成 保留 测试
     """.split()
 )
 # 说完这些「框架词」后通常要停顿/换条
 _FRAME_ENDS = ("很多人以为", "大家以为", "很多人觉得", "很多人认为", "我们都知道", "你会发现")
 
 
+@lru_cache(maxsize=8192)
+def _jieba_splits_boundary(left_tail: str, right_head: str) -> bool:
+    """Return True when jieba's lexical token spans the candidate break."""
+    if not left_tail or not right_head:
+        return False
+    joined = left_tail + right_head
+    cut = len(left_tail)
+    try:
+        import jieba
+        jieba.setLogLevel(60)
+        position = 0
+        for token in jieba.cut(joined, HMM=True):
+            stop = position + len(token)
+            if position < cut < stop:
+                return True
+            position = stop
+    except Exception:
+        return False
+    return False
+
+
 def _splits_word(left: str, right: str) -> bool:
-    """断点是否落在常用词内部（如 我|们、生|活、数|据）。"""
+    """断点是否落在常用词内部（如 我|们、生|活、数|据）。
+
+    Latin text is tokenized at word boundaries already; its spaces are the
+    intended line-break points, so the Chinese lexicon guard must not veto
+    those boundaries.
+    """
     if not left or not right:
+        return False
+    if not _RE_HAS_CJK.search(left) and not _RE_HAS_CJK.search(right):
         return False
     tail = left[-4:]
     head = right[:4]
@@ -138,7 +170,7 @@ def _splits_word(left: str, right: str) -> bool:
                 continue
             if start < cut < start + length and joined[start:start + length] in _COMMON_WORDS:
                 return True
-    return False
+    return _jieba_splits_boundary(tail, head)
 
 
 # 疑问句特征
@@ -164,12 +196,27 @@ _RE_DATE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月)?(?:\s*\d{1,2}\s*[日号]
 _RE_ORDINAL = re.compile(r"第[0-9０-９一二三四五六七八九十百千两]+(?:名|位|个|条|次|年|月|日|届|期|章|页|节|批|轮)?")
 _RE_LATIN = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*"
-    r"(?:[ _+\-/.]{1,2}[A-Za-z0-9%]+)*"
+    r"(?:['’][A-Za-z]+)*"
+    r"(?:[_+\-/.]{1,2}[A-Za-z0-9%]+)*"
     r"(?![A-Za-z0-9])"
 )
 _RE_ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,}(?:[0-9]+)?(?![A-Za-z0-9])")
 _RE_HAS_CJK = re.compile(r"[\u3400-\u9fff]")
 _RE_CJK = re.compile(r"[\u3400-\u9fff]")
+_RE_ASCII_LETTER = re.compile(r"[A-Za-z]")
+
+
+def is_english_text(text: str) -> bool:
+    """Return True for a line/cue made of Latin text without CJK ideographs."""
+    return bool(_RE_ASCII_LETTER.search(text)) and not _RE_HAS_CJK.search(text)
+
+
+def _line_char_limit(text: str, policy: "SubtitlePolicy") -> int:
+    return policy.english_max_chars if is_english_text(text) else policy.max_chars
+
+
+def _cue_char_limit(text: str, policy: "SubtitlePolicy") -> int:
+    return policy.max_english_cue_chars if is_english_text(text) else policy.max_cue_chars
 
 
 def visible_len(text: str) -> int:
@@ -250,6 +297,10 @@ class SubtitlePolicy:
     max_chars: int = 16          # 每行上限
     min_chars: int = 12          # 每行目标下限（仅用于配平，不是硬上限）
     min_cue_chars: int = 6       # 单条至少多少字（短句除外）
+    max_cue_chars_limit: int | None = None  # 单条总字数覆盖（来自模板）
+    english_max_chars: int = 45  # 英文每行上限（字符）
+    english_min_chars: int = 35  # 英文每行目标下限（字符）
+    english_max_cue_chars: int = 90  # 英文单条总字符上限
     max_cps: float = 9.0         # 阅读速度上限：字/秒
     min_cps: float = 1.5
     max_duration: float = 6.0
@@ -261,10 +312,18 @@ class SubtitlePolicy:
     bottom_margin_ratio: float = 0.15
     fade_in_ms: int = 120
     font_short_edge_ratio: float = 0.055
+    line_mode: str = "double"
 
     @property
     def max_cue_chars(self) -> int:
-        return self.max_chars * self.max_lines
+        total = self.max_chars * self.max_lines
+        if self.max_cue_chars_limit is not None:
+            total = min(total, self.max_cue_chars_limit)
+        return total
+
+    @property
+    def max_english_cue_chars(self) -> int:
+        return min(self.english_max_chars * self.max_lines, self.english_max_cue_chars)
 
     @classmethod
     def from_template(
@@ -297,13 +356,21 @@ class SubtitlePolicy:
                 width, height = width or 720, height or 1280
         orientation = orientation or ("portrait" if height >= width else "landscape")
         preset = template.get(orientation, {})
+        english = template.get("english", {}) or {}
+        line_mode = str(template.get("line_mode", "double"))
         policy = cls(
             width=width,
             height=height,
             orientation=orientation,
-            max_lines=int(template.get("max_lines", 2)),
-            max_chars=int(preset.get("max_chars", 16 if orientation == "portrait" else 22)),
-            min_chars=int(preset.get("target_min_chars", 12 if orientation == "portrait" else 16)),
+            max_lines=1 if line_mode == "single" else int(template.get("max_lines", 2)),
+            line_mode=line_mode,
+            max_chars=int(preset.get("max_chars", 16 if orientation == "portrait" else 24)),
+            min_chars=int(preset.get("target_min_chars", 12 if orientation == "portrait" else 18)),
+            max_cue_chars_limit=(int(preset["max_cue_chars"])
+                                 if preset.get("max_cue_chars") is not None else None),
+            english_max_chars=int(english.get("max_chars", 45)),
+            english_min_chars=int(english.get("target_min_chars", 35)),
+            english_max_cue_chars=int(english.get("max_cue_chars", 90)),
             side_margin_ratio=float(template.get("side_margin_ratio", 0.08)),
             bottom_margin_ratio=float(template.get("bottom_margin_ratio", 0.15)),
             fade_in_ms=int(template.get("fade_in_ms", 120)),
@@ -321,8 +388,16 @@ class SubtitlePolicy:
             raise ValueError("orientation 必须是 portrait 或 landscape")
         if self.max_lines < 1:
             raise ValueError("max_lines 必须 >= 1")
+        if self.line_mode not in {"double", "single"}:
+            raise ValueError("line_mode 必须是 double 或 single")
         if self.max_chars < 4:
             raise ValueError("max_chars 过小")
+        if self.max_cue_chars_limit is not None and self.max_cue_chars_limit < self.max_chars:
+            raise ValueError("max_cue_chars 不能小于 max_chars")
+        if self.english_max_chars < 4:
+            raise ValueError("english_max_chars 过小")
+        if self.english_max_cue_chars < self.english_max_chars:
+            raise ValueError("english_max_cue_chars 不能小于 english_max_chars")
         if not (0 < self.max_cps <= 20):
             raise ValueError("max_cps 不合理")
         if not (80 <= self.fade_in_ms <= 150):
@@ -338,9 +413,13 @@ class SubtitlePolicy:
             "width": self.width,
             "height": self.height,
             "max_lines": self.max_lines,
+            "line_mode": self.line_mode,
             "max_chars_per_line": self.max_chars,
             "target_min_chars_per_line": self.min_chars,
             "max_cue_chars": self.max_cue_chars,
+            "english_max_chars_per_line": self.english_max_chars,
+            "english_target_min_chars_per_line": self.english_min_chars,
+            "english_max_cue_chars": self.max_english_cue_chars,
             "max_cps": self.max_cps,
             "max_duration": self.max_duration,
             "min_duration": self.min_duration,
@@ -434,6 +513,12 @@ class SubtitlePlan:
             "text_box": {
                 "max_lines": p.max_lines,
                 "chars_per_line": {"target_min": p.min_chars, "max": p.max_chars},
+                "max_cue_chars": p.max_cue_chars,
+                "english_chars_per_line": {
+                    "target_min": p.english_min_chars,
+                    "max": p.english_max_chars,
+                },
+                "english_max_cue_chars": p.max_english_cue_chars,
                 "reading_speed_max_cps": p.max_cps,
             },
             "fade_in_ms": p.fade_in_ms,
@@ -461,6 +546,7 @@ _DEFAULT_TERMS: dict[str, list[str]] = {
         "华为", "小米", "京东", "美团", "拼多多", "网易", "快手", "哔哩哔哩",
         "宁德时代", "比亚迪", "中芯国际", "大疆", "科大讯飞", "商汤科技",
         "旷视科技", "智谱AI", "月之暗面", "深度求索", "OpenAI", "Anthropic",
+        "实践队",
         "Google", "Microsoft", "Apple", "Meta", "Amazon", "NVIDIA", "英伟达",
         "英特尔", "台积电", "三星", "纳斯达克", "纽交所", "港交所", "上交所",
         "深交所", "科创板", "创业板",
@@ -506,6 +592,11 @@ _DEFAULT_ALIASES: dict[str, tuple[str, ...]] = {
     "深度伪造": ("深度伪造", "Deepfake", "DeepFake"),
     "关键信息基础设施": ("关键信息基础设施", "关基"),
 }
+
+
+def _default_glossary_path() -> Path:
+    """The shipped glossary file, resolved from the package, not the cwd."""
+    return Path(__file__).resolve().parent.parent / "subtitle_glossary.json"
 
 
 class Glossary:
@@ -562,6 +653,14 @@ class Glossary:
 
     @classmethod
     def default(cls) -> "Glossary":
+        # Load the file that the repository ships as the glossary source of
+        # truth.  Earlier this method rebuilt a separate hard-coded list, so an
+        # external JSON update (for example adding 实践队) never reached
+        # team_adapters.build_subtitles.  Keep the built-in list only as a
+        # fallback for source distributions that omit the JSON file.
+        path = _default_glossary_path()
+        if path.is_file():
+            return cls.from_json(path)
         terms: list[Term] = []
         for category, items in _DEFAULT_TERMS.items():
             for item in items:
@@ -769,6 +868,7 @@ def _atomize(
             continue
         ch = text[i]
         if ch.isspace():
+            add(i, i + 1, "space")
             i += 1
             continue
         if ch in PUNCT_ALL:
@@ -834,7 +934,10 @@ def _can_break_before(atoms: list[_Atom], i: int) -> bool:
     if nxt.text in {"和", "与", "或", "及"}:
         return False
     left_tail = "".join(atom.text for atom in atoms[max(0, i - 8):i])
+    right_head = "".join(atom.text for atom in atoms[i:i + 4])
     if left_tail.endswith(BIND_RIGHT_PHRASES):
+        return False
+    if _splits_word(left_tail, right_head):
         return False
     return True
 
@@ -888,18 +991,20 @@ def _cue_cost(
     duration: float,
     policy: SubtitlePolicy,
     is_last: bool,
+    english: bool = False,
 ) -> float:
     if length <= 0 or duration <= 0:
         return 1e9
     cost = 0.0
-    max_line = policy.max_chars
+    max_line = policy.english_max_chars if english else policy.max_chars
+    min_cue = policy.english_min_chars if english else policy.min_cue_chars
     # 目标长度：优先 1 行，其次 2 行；过长/过短都惩罚
     if length <= max_line:
         cost += abs(length - max_line * 0.82) * 0.22
     else:
         cost += (length - max_line) * 0.42
-    if length < policy.min_cue_chars and not is_last:
-        cost += (policy.min_cue_chars - length) * 5.0
+    if length < min_cue and not is_last:
+        cost += (min_cue - length) * 5.0
     # 阅读速度：硬约束的软化版本，超速重罚
     cps = length / max(duration, 0.05)
     if cps > policy.max_cps:
@@ -926,7 +1031,7 @@ def _dp_segment(atoms: list[_Atom], policy: SubtitlePolicy) -> list[tuple[int, i
     n = len(atoms)
     if n == 0:
         return []
-    max_total = policy.max_cue_chars
+    max_total = max(policy.max_cue_chars, policy.max_english_cue_chars)
     dp = [1e18] * (n + 1)
     back = [0] * (n + 1)
     dp[0] = 0.0
@@ -934,30 +1039,49 @@ def _dp_segment(atoms: list[_Atom], policy: SubtitlePolicy) -> list[tuple[int, i
         if j < n and not _can_break_before(atoms, j):
             continue
         length = 0
+        has_cjk = False
+        has_latin = False
         is_last = j == n
         for i in range(j - 1, -1, -1):
-            length += atoms[i].length
-            if length > max_total:
+            atom = atoms[i]
+            if _RE_HAS_CJK.search(atom.text):
+                has_cjk = True
+            if _RE_ASCII_LETTER.search(atom.text):
+                has_latin = True
+            english = has_latin and not has_cjk
+            limit = policy.max_english_cue_chars if english else policy.max_cue_chars
+            length += atom.length
+            if length > limit:
                 break
             if not _can_break_before(atoms, i):
                 continue
             duration = atoms[j - 1].end - atoms[i].start
             if duration > policy.max_duration * 1.35:
                 break
-            cost = _cue_cost(atoms, i, j, length, duration, policy, is_last)
+            cost = _cue_cost(atoms, i, j, length, duration, policy, is_last, english)
             if dp[i] + cost < dp[j]:
                 dp[j] = dp[i] + cost
                 back[j] = i
     if dp[n] >= 1e17:
-        # 兜底：按最大字数硬切，保证永远有输出
+        # 兜底：按每种语言的最大字数硬切，保证永远有输出
         ranges: list[tuple[int, int]] = []
         start = 0
         length = 0
+        has_cjk = False
+        has_latin = False
         for idx, atom in enumerate(atoms):
-            if length and length + atom.length > max_total:
+            if _RE_HAS_CJK.search(atom.text):
+                has_cjk = True
+            if _RE_ASCII_LETTER.search(atom.text):
+                has_latin = True
+            english = has_latin and not has_cjk
+            limit = policy.max_english_cue_chars if english else policy.max_cue_chars
+            if length and length + atom.length > limit:
                 ranges.append((start, idx))
                 start = idx
                 length = 0
+                has_cjk = bool(_RE_HAS_CJK.search(atom.text))
+                has_latin = bool(_RE_ASCII_LETTER.search(atom.text))
             length += atom.length
         ranges.append((start, n))
         return ranges
@@ -976,6 +1100,17 @@ def _dp_segment(atoms: list[_Atom], policy: SubtitlePolicy) -> list[tuple[int, i
 
 def _ends_punct(text: str) -> bool:
     return bool(text) and text[-1] in PUNCT_ALL
+
+
+_TERMINAL_CLOSERS = "”’」』）》】〕］｝)]}\"'"
+
+
+def _terminal_parts(text: str) -> tuple[str, str]:
+    """Split trailing closing quotes/brackets so punctuation lands inside them."""
+    end = len(text)
+    while end and text[end - 1] in _TERMINAL_CLOSERS:
+        end -= 1
+    return text[:end], text[end:]
 
 
 # 在长句内部补标点：句号用于明显的另起话题，逗号用于转折/举例
@@ -1073,15 +1208,16 @@ def _restore_punctuation(
         strong_next = next_text.startswith(
             ("但", "所以", "因为", "如果", "不过", "其实", "然后", "另外", "因此", "于是", "这里")
         )
-        if not _ends_punct(text):
-            mark = _choose_terminal(text, gap_after, is_last)
+        core, tail = _terminal_parts(text)
+        if core and not _ends_punct(core):
+            mark = _choose_terminal(core, gap_after, is_last)
             if mark in PUNCT_WEAK and strong_next:
                 mark = "。"
-            text += mark
-        elif text[-1] in PUNCT_WEAK and (
+            text = core + mark + tail
+        elif core and core[-1] in PUNCT_WEAK and (
             is_last or gap_after >= 0.60 or strong_next
         ):
-            text = text[:-1] + "。"
+            text = core[:-1] + "。" + tail
         result.append((i, j, _normalize_display(text)))
     return result
 
@@ -1100,12 +1236,7 @@ def _line_ok(line: str, policy: SubtitlePolicy) -> bool:
     if not line.strip():
         return False
     count = visible_len(line)
-    if count > policy.max_chars:
-        return False
-    # 物理宽度用字符宽度近似；比字数上限略放宽，避免英文被误杀
-    if width_units(line) > policy.max_chars * 1.02 + 0.4:
-        return False
-    return True
+    return count <= _line_char_limit(line, policy)
 
 
 def _display_tokens(text: str, glossary: Glossary | None = None) -> list[str]:
@@ -1459,14 +1590,25 @@ def _refine_cues(
             # 版面放不下：优先选两部分都能在一到两行内排下的拆点
             layout_ok = [
                 o for o in options
-                if visible_len(o["left"]) <= policy.max_cue_chars
-                and visible_len(o["right"]) <= policy.max_cue_chars
+                if visible_len(o["left"]) <= _cue_char_limit(o["left"], policy)
+                and visible_len(o["right"]) <= _cue_char_limit(o["right"], policy)
             ]
             if layout_ok:
                 chosen = min(layout_ok, key=lambda o: o["balance"])
         if chosen is None:
             if lines is None:
-                lines = _hard_wrap(cue.text, policy)
+                if policy.line_mode == "single" and policy.max_lines <= 1:
+                    # A single-line cue that cannot fit even at its semantic
+                    # boundary may fall back to two lines rather than drop
+                    # trailing characters. This is the documented 14 fallback.
+                    two_line_policy = replace(policy, max_lines=2)
+                    fallback = wrap_text(cue.text, two_line_policy, glossary)
+                    if fallback:
+                        cue.lines = fallback
+                        cue.flags.append("single_line_fallback")
+                        finished.append(cue)
+                        continue
+                lines = _hard_wrap(cue.text, policy, glossary)
                 cue.flags.append("layout_fallback")
             cue.lines = lines or [cue.text]
             if too_fast:
@@ -1501,11 +1643,41 @@ def _best_atom_split(
     return best
 
 
-def _hard_wrap(text: str, policy: SubtitlePolicy) -> list[str]:
+def _hard_wrap(text: str, policy: SubtitlePolicy, glossary: Glossary | None = None) -> list[str]:
     if policy.max_lines <= 1:
-        return [text[: policy.max_chars]]
+        # Never truncate recognized text: a layout report may flag this row,
+        # but C must not silently lose trailing characters.
+        return [text]
+    if len(text) <= 1:
+        return [text]
+    tokens = _display_tokens(text, glossary)
+    if len(tokens) > 1:
+        prefix, prefix_text = [0.0], [""]
+        for token in tokens:
+            prefix.append(prefix[-1] + width_units(token))
+            prefix_text.append(prefix_text[-1] + token)
+        total = prefix[-1]
+        candidates: list[tuple[float, int]] = []
+        for k in range(1, len(tokens)):
+            left, right = prefix_text[k].strip(), text[len(prefix_text[k]):].strip()
+            if not left or not right:
+                continue
+            if left[-1] in PUNCT_OPEN or right[0] in PUNCT_CLOSE:
+                continue
+            if left[-1] in BIND_RIGHT or right[0] in BIND_LEFT:
+                continue
+            if right[0] in "和与或及" or left.endswith(BIND_RIGHT_PHRASES):
+                continue
+            if _splits_word(left, right):
+                continue
+            candidates.append((abs(prefix[k] - (total - prefix[k])), k))
+        if candidates:
+            _, k = min(candidates)
+            left, right = prefix_text[k].strip(), text[len(prefix_text[k]):].strip()
+            if left and right:
+                return [left, right]
     half = math.ceil(len(text) / 2)
-    half = min(max(half, 1), len(text) - 1) if len(text) > 1 else 1
+    half = min(max(half, 1), len(text) - 1)
     return [text[:half], text[half:]]
 
 
@@ -1522,12 +1694,26 @@ def _merge_short_cues(
             gap = cue.start - prev.end
             prev_weak_end = (not _ends_punct(prev.text)) or prev.text[-1] in PUNCT_WEAK
             starts_new_thought = cue.text.startswith(DISCOURSE)
+            prev_body = visible_len(prev.text.rstrip(PUNCT_ALL))
+            next_body = visible_len(cue.text.rstrip(PUNCT_ALL))
+            combined = prev.text + cue.text
+            combined_duration = cue.end - prev.start
+            # Merge across a weak comma whenever the combined cue can fit.
+            # Also rescue short sentence fragments whose "sentence" gap is
+            # only an artifact of the ASR/ct-punc mark, not an acoustic pause.
+            continuation = prev_weak_end and gap < 0.55
+            short_pair = (
+                (prev_body <= 4 or next_body <= 4)
+                and gap < 0.30
+                and not (starts_new_thought and not prev_weak_end)
+            )
             can_merge = (
-                visible_len(cue.text) <= 5
-                and visible_len(prev.text) + visible_len(cue.text) <= policy.max_cue_chars
-                and gap < 0.55
-                and prev_weak_end
-                and not starts_new_thought
+                (continuation or short_pair)
+                and 0 <= gap
+                and visible_len(combined) <= _cue_char_limit(combined, policy)
+                and combined_duration <= policy.max_duration
+                and visible_len(combined) / max(combined_duration, 0.05)
+                    <= policy.max_cps * 1.03
             )
         if can_merge and wrap_text(merged[-1].text + cue.text, policy, glossary):
             prev = merged[-1]
@@ -1565,7 +1751,7 @@ def _merge_for_speed(
             total_duration = nxt.end - cue.start
             gap = nxt.start - cue.end
             can = (
-                total_chars <= policy.max_cue_chars
+                total_chars <= _cue_char_limit(cue.text + nxt.text, policy)
                 and total_duration > 0.05
                 and total_chars / total_duration <= policy.max_cps * 0.98
                 and gap < 0.40
@@ -1588,6 +1774,23 @@ def _merge_for_speed(
         cues = out
         for idx, cue in enumerate(cues, 1):
             cue.index = idx
+    return cues
+
+
+def _ensure_terminal_punctuation(
+    cues: list[SubtitleCue], policy: SubtitlePolicy, glossary: Glossary | None = None
+) -> list[SubtitleCue]:
+    """A standalone cue may end with 。！？…, never a bare comma/semicolon."""
+    for cue in cues:
+        if not cue.text:
+            continue
+        core, tail = _terminal_parts(cue.text)
+        if not core or core[-1] in PUNCT_STRONG:
+            continue
+        base = core[:-1] if core[-1] in PUNCT_WEAK else core
+        cue.text = base + _choose_terminal(base, 0.0, True) + tail
+        cue.lines = wrap_text(cue.text, policy, glossary) or [cue.text]
+        cue.chars = visible_len(cue.text)
     return cues
 
 
@@ -1616,6 +1819,16 @@ def _apply_timing(cues: list[SubtitleCue], duration: float, policy: SubtitlePoli
             cue.flags.append("speed_over")
         if cue.end - speech_end > policy.max_sync_offset + 0.001:
             cue.flags.append("sync_end_over")
+    if policy.line_mode == "single" or policy.max_lines == 1:
+        # Sequential one-line captions should not blink with a few frames of
+        # empty screen between adjacent speech. Close only short transition
+        # gaps; a real paragraph pause remains a visible gap.
+        for index in range(len(cues) - 1):
+            gap = cues[index + 1].start - cues[index].end
+            if 0 < gap <= 0.14:
+                cues[index + 1].start = cues[index].end
+                cues[index + 1].cps = cues[index + 1].chars / max(
+                    cues[index + 1].end - cues[index + 1].start, 0.001)
 
 
 # ---------------------------------------------------------------------------
@@ -1651,6 +1864,7 @@ def create_subtitle_segments(
     cues = _refine_cues(atoms, texts, policy, glossary)
     cues = _merge_short_cues(cues, policy, glossary)
     cues = _merge_for_speed(cues, policy, glossary)
+    cues = _ensure_terminal_punctuation(cues, policy, glossary)
     duration = max(chars[-1].end, 0.1)
     _apply_timing(cues, duration, policy)
     for cue in cues:

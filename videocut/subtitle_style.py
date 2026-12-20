@@ -39,6 +39,9 @@ class SubtitleStyle:
     font_warning: str = ""
     layout_rows: dict | None = None
 
+    english_max_chars: int = 45
+    english_target_min_chars: int = 35
+
     @property
     def bottom_px(self) -> int:
         blur = 0 if self.box_opacity else round(self.font_px * 0.10, 2)
@@ -140,6 +143,46 @@ def load_template(overrides: dict | None = None, *, preset: str | None = None) -
     return template
 
 
+_BUNDLED_FONT_MANIFEST = os.path.join(
+    os.path.dirname(__file__), "presets", "fonts", "manifest.json")
+_bundled_font_index = None
+
+
+def bundled_fonts():
+    """Bundled burn-in font catalog from presets/fonts/manifest.json ([] if absent)."""
+    global _bundled_font_index
+    if _bundled_font_index is None:
+        try:
+            with open(_BUNDLED_FONT_MANIFEST, encoding="utf-8") as handle:
+                _bundled_font_index = json.load(handle).get("fonts", [])
+        except (OSError, ValueError):
+            _bundled_font_index = []
+    return _bundled_font_index
+
+
+def _font_key(value):
+    return unicodedata.normalize("NFKC", str(value)).casefold().replace(" ", "")
+
+
+def resolve_bundled_font(value: str | None) -> str:
+    """Map common UI/system font names to a bundled font's internal family name.
+
+    libass matches ASS ``Fontname`` against the font's internal family, so
+    "宋体"/"SimSun" would otherwise silently fall back to the default. Names not
+    covered by the manifest pass through untouched (system fallback still works).
+    """
+    name = normalize_font_name(value)
+    if not name:
+        return name
+    key = _font_key(name)
+    for entry in bundled_fonts():
+        if key == _font_key(entry["family"]):
+            return entry["family"]
+        if any(key == _font_key(alias) for alias in entry.get("aliases", ())):
+            return entry["family"]
+    return name
+
+
 def normalize_font_name(value: str | None) -> str:
     """Validate an optional subtitle font family name.
 
@@ -175,6 +218,10 @@ def available_fonts():
     directory = files("videocut").joinpath("presets", "fonts")
     result = [name for name, weight in zip(HAN, ("Medium", "Bold"))
               if directory.joinpath(f"SourceHanSansSC-{weight}.otf").is_file()]
+    for entry in bundled_fonts():
+        # v1.7（A-1）：随包字体文件在仓库内即恒可用，不再依赖系统安装。
+        if entry["family"] not in result and directory.joinpath(entry["file"]).is_file():
+            result.append(entry["family"])
     if os.name == "nt":
         result.extend(name for name, filename in SYSTEM_FONTS.items()
                       if os.path.isfile(os.path.join(os.environ["WINDIR"], "Fonts", filename)))
@@ -201,6 +248,10 @@ def _custom_font_available(name):
 def resolve_font(request, weight):
     available = available_fonts()
     preferred = HAN[weight == 700] if request in HAN else request
+    bundled = resolve_bundled_font(preferred)
+    if bundled != preferred and bundled in available:
+        # v1.7（A-1）：常见中文字体名优先命中随包字体，烧录字形真实切换。
+        return bundled, weight, ""
     if preferred in available or (preferred not in (*HAN, *SYSTEM_FONTS)
                                   and _custom_font_available(preferred)):
         return preferred, weight, ""
@@ -220,21 +271,23 @@ def load_style(width: int, height: int, *, font: str | None = None,
     template = load_template(template, preset=preset)
     orientation = "portrait" if height > width else "landscape"
     preset = template[orientation]
+    english = template.get("english", {}) or {}
     font_px = max(1, round(min(width, height) * preset["font_short_edge_ratio"]))
     font_name = normalize_font_name(font) or normalize_font_name(
         template["font_windows" if os.name == "nt" else "font_other"])
     if not font_name:
         raise ValueError("字幕字体名称不能为空。")
-    actual, weight, warning = resolve_font(font_name, template["font_weight"])
+    actual, weight, warning = ((font_name, template["font_weight"], "")
+                              if template.get("resolved_library_font") == font_name
+                              else resolve_font(font_name, template["font_weight"]))
     margin = math.ceil(width * preset.get("side_margin_ratio", template["side_margin_ratio"]))
     padding = max(1, math.ceil(font_px * .20))
     outline = round(font_px * template["outline_ratio"], 2)
     scale = template["scale_x"]
     # Keep C's approved line breaks even at 125% or with full-em system fonts.
-    if actual not in HAN or template.get("subtitle_scale", 100) > 100:
-        usable = width - 2 * (margin + padding + math.ceil(outline))
-        advance = .90 if actual in HAN else 1.02
-        scale = min(scale, max(1, int(100 * usable / (font_px * preset["max_chars"] * advance))))
+    usable = width - 2 * (margin + padding + math.ceil(outline))
+    advance = .90 if actual in HAN else 1.02
+    scale = min(scale, max(1, int(100 * usable / (font_px * preset["max_chars"] * advance))))
     return SubtitleStyle(
         width=width,
         height=height,
@@ -260,6 +313,8 @@ def load_style(width: int, height: int, *, font: str | None = None,
         accent_color=template["accent_color"],
         fade_in_ms=template["fade_in_ms"],
         chapter_badge_ms=template["chapter_badge_ms"],
+        english_max_chars=int(english.get("max_chars", 45)),
+        english_target_min_chars=int(english.get("target_min_chars", 35)),
     )
 
 
@@ -362,6 +417,13 @@ def layout_plan(cue, lines, style):
                 bounds=[style.margin_x, tag_bottom - tag_height - pad,
                         style.width - style.margin_x, bottom + pad])
 
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+_CJK_IDEOGRAPH = re.compile(r"[\u3400-\u9fff]")
+
+
+def _is_english_line(text: str) -> bool:
+    return bool(_ASCII_LETTER.search(text)) and not _CJK_IDEOGRAPH.search(text)
+
 
 def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle) -> dict:
     """Structured, JSON-compatible diagnostics for E. Rows are indexed from 1."""
@@ -376,9 +438,10 @@ def check_layout(cue: SubtitleCue, lines: tuple[str, ...], style: SubtitleStyle)
         width = estimated_width(line, style)
         if style.preset == "quote":
             continue
-        if count > style.max_chars:
-            issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": style.max_chars})
-        if width > style.text_width_px:
+        limit = style.english_max_chars if _is_english_line(line) else style.max_chars
+        if count > limit:
+            issues.append({"code": "too_many_characters", "line": number, "actual": count, "limit": limit})
+        if width > style.text_width_px and not _is_english_line(line):
             issues.append({"code": "estimated_width_overflow", "line": number, "actual": width, "limit": style.text_width_px})
     return {
         **({"layout": plan} if plan else {}),
@@ -398,7 +461,8 @@ _WORD = r"[A-Za-z]+[A-Za-z0-9]*(?:(?:[._+\-/'’][A-Za-z0-9]+)|[+#])*"
 
 
 def _fits(line: str, style: SubtitleStyle) -> bool:
-    return 0 < visible_count(line) <= style.max_chars and estimated_width(line, style) <= style.text_width_px
+    limit = style.english_max_chars if _is_english_line(line) else style.max_chars
+    return 0 < visible_count(line) <= limit
 
 
 def layout_cue(cue: SubtitleCue, style: SubtitleStyle, *, protected_terms=(),
@@ -511,10 +575,12 @@ def decoration(plan, style):
 
 def build_ass(cues: list[SubtitleCue], style: SubtitleStyle, *, protected_terms=(), accent_terms=(),
               source_han: bool = False, opening_title: str | None = None,
-              preserve_lines: bool = False) -> tuple[str, list[dict]]:
+              preserve_lines: bool = False,
+              manual_text: bool = False) -> tuple[str, list[dict]]:
     """Return styled libass events and the exact display rows checked by E."""
     accent_terms = tuple(accent_terms)
     protected_terms = (*protected_terms, *accent_terms)
+    preserve_lines = preserve_lines or manual_text
     shadow = _ass_color(style.shadow_color, style.shadow_opacity)
     shadow_blur = round(style.font_px * 0.10, 2)
     side = style.margin_x + style.padding_px
@@ -546,7 +612,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     checks = []
     for cue in cues:
         lines = layout_cue(cue, style, protected_terms=protected_terms, preserve_lines=preserve_lines)
-        check = check_layout(cue, lines, style)
+        if manual_text:
+            check = {"cue_id": cue.cue_id, "start_ms": cue.start_ms,
+                     "end_ms": cue.end_ms, "lines": list(lines),
+                     "ok": True, "issues": []}
+        else:
+            check = check_layout(cue, lines, style)
         checks.append(check)
         start, end = _ass_time(cue.start_ms), _ass_time(cue.end_ms)
         if start == end:
@@ -558,6 +629,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             plain = _styled_text(lines, span, style, source_han=source_han, shadow=True)
             shadow_text = plain if style.box_opacity else rf"{{\blur{shadow_blur}}}" + plain
             face = _styled_text(lines, span, style, source_han=source_han)
+            if lines and all(_is_english_line(line) for line in lines):
+                width = max(estimated_width(line, style) for line in lines)
+                squeeze = min(style.scale_x, int(style.scale_x * style.text_width_px / max(1, width)))
+                prefix = rf"{{\fscx{squeeze}}}"
+                shadow_text, face = prefix + shadow_text, prefix + face
             offset = 0
             if plan := check.get("layout"):
                 offset = style.height - plan["bottom"] - bottom

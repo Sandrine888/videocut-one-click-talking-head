@@ -8,6 +8,7 @@
     <meta name="session" content="__SESSION_TOKEN__" />
     <link rel="stylesheet" href="/studio.css" />
     <script defer src="/icons.js"></script>
+    <script defer src="/cue_time.js"></script>
     <script defer src="/studio.js"></script>
   </head>
   <body class="A">
@@ -135,6 +136,7 @@
                   <option value="blurpad">模糊背景 · 保留完整画面</option>
                   <option value="pad">黑边 · 保留完整画面</option>
                   <option value="auto">自动跟随人脸（横转竖）</option>
+                  <option value="multi">多人跟拍 · 锁定主导人物</option>
                   <option value="crop">裁切铺满 · 可能裁掉边缘</option>
                 </select></label
               >
@@ -145,6 +147,17 @@
                   ><small id="model-info">识别语音并自动分行</small>
                 </div>
                 <button class="link" data-dialog="settings">设置 ›</button>
+              </div>
+              <div class="line" data-i="file-text">
+                <div class="grow">
+                  <b>参考文稿</b
+                  ><small id="reference-info"
+                    >可选：支持 Word、PDF、图片和常见文档；同音按文稿校正，其余以人声为准</small
+                  >
+                </div>
+                <button class="link" id="reference-pick" title="支持 Word、PDF、图片、RTF、ODT、PPTX、XLSX、HTML 和文本，最大 20 MB">选择 ›</button>
+                <button class="link" id="reference-clear" hidden>移除</button>
+                <input id="reference-file" type="file" hidden />
               </div>
               <div class="line" data-i="audio-lines">
                 <div class="grow">
@@ -298,17 +311,126 @@
             <div id="lines"></div>
             <details id="timing">
               <summary>调整当前字幕时间与分段</summary>
+              <div class="cue-time-panel">
+                <label for="cue-start"
+                  >起点
+                  <input
+                    id="cue-start"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    placeholder="1.25"
+                    aria-label="字幕起点时间"
+                /></label>
+                <label for="cue-end"
+                  >终点
+                  <input
+                    id="cue-end"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    placeholder="3.50"
+                    aria-label="字幕终点时间"
+                /></label>
+                <button
+                  id="cue-apply"
+                  class="primary"
+                  data-edit="apply-time"
+                  type="button"
+                >
+                  应用时间
+                </button>
+              </div>
+              <p class="help" id="cue-time-help">
+                可填秒数或时间码（如 1.25 或 00:01.25）；单次手动修改与原时间相差
+                不超过 10 秒才执行。
+              </p>
               <div class="cue-tools">
                 <button data-edit="start-">起点 −0.1 秒</button
                 ><button data-edit="start+">起点 +0.1 秒</button
                 ><button data-edit="end-">终点 −0.1 秒</button
                 ><button data-edit="end+">终点 +0.1 秒</button
-                ><button data-edit="split">拆分本句</button
-                ><button data-edit="merge">合并下一句</button>
+                ><button
+                  data-edit="split"
+                  title="按当前字幕文字中最后的光标位置拆分，前后时长按文字长度比例分配"
+                >
+                  拆分本句</button
+                ><button data-edit="merge">合并下一句</button
+                ><button
+                  data-edit="snap-start"
+                  title="起点对齐上句终点；首句对齐视频开头"
+                >
+                  起点贴上句</button
+                ><button
+                  data-edit="snap-end"
+                  title="终点对齐下句起点；末句对齐视频结尾"
+                >
+                  终点接下句</button>
+              </div>
+              <p class="help" id="cue-split-help">
+                拆分本句从当前字幕中最后的光标位置切分文字，前后两段时长按文字长度比例分配；
+                起点贴上句/终点接下句会自动对齐相邻字幕的终点/起点（首句对齐视频开头、末句
+                对齐视频结尾），可能一次延长或缩短多秒，不受手动输入 10 秒限制。
+              </p>
+              <p class="help" id="subtitle-length-help">
+                AI 生成字幕：中文竖屏每行 12–16 字、单条约 ≤30 字，横屏每行 18–24 字、
+                单条约 ≤45 字，最多 2 行；英文每行 35–45 字符、最多 2 行。人工修改的字幕
+                不限字数或行数，重新烧录会按原样输出。
+              </p>
+            </details>
+            <details id="edit-plan">
+              <summary>剪辑与候选方案</summary>
+              <div class="cue-tools">
+                <label>选中起点<input id="cut-start" type="number" min="0" step="0.01" placeholder="秒"></label>
+                <label>选中终点<input id="cut-end" type="number" min="0" step="0.01" placeholder="秒"></label>
+                <button id="cut-add" type="button">加入剪段</button>
+                <button id="cut-undo" type="button">撤销上一段</button>
+                <button id="cut-clear" type="button">清空剪段</button>
+              </div>
+              <div id="cuts"></div>
+              <div class="cue-tools">
+                <label>倍速<select id="edit-speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select></label>
+                <label>转场<select id="edit-transition">
+                  <option value="hard">直接切换</option>
+                  <option value="xfade">交叉淡化</option>
+                </select></label>
+                <label>转场时长<select id="transition-ms">
+                  <option value="120">120ms</option>
+                  <option value="180">180ms</option>
+                  <option value="250">250ms</option>
+                </select></label>
+                <label>选段倍速<select id="range-speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select></label>
+                <button id="speed-range-add" type="button" title="对当前选区（cut-start 到 cut-end）应用选段变速">对选中范围变速</button>
+                <button id="plan-apply" type="button">按当前剪段重新生成</button>
+              </div>
+              <div id="speed-ranges"></div>
+              <h4>无人声候选</h4>
+              <div id="silences"></div>
+              <h4>逐项候选（原话 / 建议 / 影响）</h4>
+              <button id="candidate-refresh" type="button">读取 / 刷新重点与章节候选</button>
+              <div id="candidates"></div>
+              <h4>版本方案</h4>
+              <div class="cue-tools">
+                <select id="plans" aria-label="选择已存版本"></select>
+                <input id="plan-label" type="text" maxlength="80" placeholder="方案名称（可选）" aria-label="方案名称" />
+                <button id="save-plan" type="button">保存为新版本</button>
+                <button id="plan-restore" type="button">恢复所选版本</button>
               </div>
             </details>
             <div class="proof">
-              <button data-dialog="proof" data-i="sparkles">
+              <button id="local-review-open" data-i="text-search">
+                本地校对</button
+              ><button data-dialog="proof" data-i="sparkles">
                 AI 同音字检查</button
               ><button id="review" data-dialog="suggest" hidden>
                 查看精简建议
@@ -318,6 +440,8 @@
           <section class="stage">
             <div class="row">
               <button id="preview" title="切换成片和编辑预览">成片预览</button
+              ><button id="listen-source" type="button" title="从原片对应位置试听原声">原声试听</button
+              ><button id="compare" type="button" title="左右对照原片与当前成片">原片对照</button
               ><span id="dimensions"></span>
             </div>
             <div class="screen">
@@ -418,6 +542,15 @@
                 </select></label>
                 <button id="reset-template">恢复当前模板全部默认值</button>
               </div>
+              <label class="font-choice"
+                >行模式<select id="edit-line-mode">
+                  <option value="double">双行</option>
+                  <option value="single">单行接续</option>
+                </select></label
+              >
+              <label class="switch"
+                ><input type="checkbox" id="edit-hide-fillers" />字幕隐藏语气词（原声不变）</label
+              >
               <div id="looks"><div class="choose"></div></div>
               <div class="row">
                 <label for="size">字幕大小</label><button id="reset-size">恢复</button><output id="sz"></output>
@@ -455,14 +588,28 @@
                   id="bgm"
                 ></button>
               </div>
+              <div class="cue-tools">
+                <label>配乐曲目<select id="edit-music-track">
+                  <option value="calm">舒缓</option>
+                  <option value="bright">轻快</option>
+                  <option value="restrained">克制</option>
+                </select></label>
+                <label>配乐音量<input id="edit-music-volume" type="range" min="0" max="100" value="100"></label>
+                <button id="bgm-preview" type="button">试听配乐</button>
+                <button id="bgm-mix-preview" type="button" title="按当前曲目和音量试听人声+配乐混音">试听成片混音</button>
+              </div>
             </div>
           </section>
         </div>
         <section class="timeline">
           <div class="row">
             <h2 data-i="audio-lines">时间轴</h2>
+            <button id="manual-cut-open" class="primary" data-i="scissors">手动剪片段</button>
+            <button id="plan-open" class="soft">进阶剪辑 / 版本方案</button>
+            <button id="clip-review-open" class="soft">剪切建议 <span id="clip-count">待检测</span></button>
             <div class="mono">
-              <b id="now">00:00</b> / <span id="duration"></span>
+              <b id="now">00:00.0</b> / <span id="duration"></span>
+              <span id="duration-seconds" class="duration-seconds"></span>
             </div>
             <span class="grow"></span
             ><span class="space">空格键　播放 / 暂停</span
@@ -478,6 +625,7 @@
               <div class="ticks"></div>
               <canvas class="strip" width="1344" height="60"></canvas>
               <div class="wave"></div>
+              <div id="selection" class="selection" hidden></div>
               <b id="cursor"></b
               ><input
                 type="range"
@@ -489,14 +637,37 @@
               />
             </div>
           </div>
+          <div id="clip-overview" role="status">剪切建议待检测；可随时使用“手动剪片段”。</div>
         </section>
       </section>
     </main>
     <div id="toast" role="status" hidden></div>
+    <audio id="music-preview" preload="none"></audio>
+    <dialog id="compare-dialog">
+      <h2>原片与候选方案对照</h2>
+      <p class="hint" id="compare-note">原片与最近一次候选方案成片已定位到当前时间；手机上可上下切换查看。</p>
+      <div class="compare-pair">
+        <figure>
+          <figcaption>原片（无字幕）</figcaption>
+          <video id="compare-source" controls preload="metadata" playsinline></video>
+        </figure>
+        <figure>
+          <figcaption>候选方案成片（最近一次生成）</figcaption>
+          <video id="compare-final" controls preload="metadata" playsinline></video>
+        </figure>
+      </div>
+      <button class="primary full" data-close>完成</button>
+    </dialog>
     <dialog id="help">
       <h2>使用拾言剪辑</h2>
       <p>
         拾言剪辑提供「快剪模式」（纯本机离线、支持批量）与「进阶版 · API」（AI 语义精简与同音错字检查）两种剪辑模式。首次加载本地识别模型可能较慢，建议导出前预览核对字幕与音画同步。
+      </p>
+      <p>
+        参考文稿：可在工作台“参考文稿”处上传 Word（docx/doc）、PDF、图片（png/jpg等）、
+        RTF、ODT、PPTX、XLSX、HTML 和常见文本，最大 20 MB。扫描版 PDF 和图片使用本地
+        RapidOCR 识别。系统先按人声识别，再对读音相同的片段按文稿校写；文稿多字、少字、
+        换词或读音不同之处一律保留人声识别结果，不改时间轴。
       </p>
       <p>多选视频即可批量生成。关闭网页不会停止本机任务。</p>
       <button id="quit" class="soft">退出工具</button>
@@ -518,19 +689,31 @@
           <option>SimHei</option>
         </select></label
       ><label
+        >字幕行模式<select id="line-mode">
+          <option value="double">双行</option>
+          <option value="single">单行接续</option>
+        </select></label
+      ><label class="switch"
+        ><input type="checkbox" id="hide-fillers" />字幕隐藏语气词（原声不变）</label
+      ><label
+        >字体素材库 <small id="font-library">正在读取…</small></label
+      ><button type="button" id="import-fonts" class="soft">
+        导入字体素材包
+      </button>
+      <label
         >本地识别<select id="asr">
           <option value="paraformer-zh">Paraformer · 支持热词</option>
           <option value="sensevoice" id="sense" disabled>
             SenseVoice · 轻量识别
           </option>
-        </select></label
+        </select><small id="asr-hint" class="help"></small></label
       >
       <label
         >识别热词<input
           id="hotword"
           maxlength="1000"
           placeholder="空格分隔专名或易错词"
-      /></label>
+      /><small id="hotword-hint" class="help"></small></label>
       <label class="switch"
         ><input
           type="checkbox"
@@ -548,14 +731,16 @@
       <label>字幕样式<select id="preset"></select></label>
       <label
         >音频处理<select id="audio-mode">
-          <option value="normalize">统一响度（−16 LUFS）</option>
-          <option value="denoise">轻度降噪并统一响度</option>
+          <option value="normalize">仅统一响度（可能放大底噪）</option>
+          <option value="denoise" selected>轻度降噪并统一响度（推荐）</option>
           <option value="original">保留原响度</option>
         </select></label
       >
       <label class="switch"
-        ><input type="checkbox" id="music" />自动配乐 · 轻柔拨弦</label
+        ><input type="checkbox" id="music" />自动配乐</label
       >
+      <label>配乐曲目<select id="music-track"><option value="bright">轻快</option><option value="calm">舒缓</option><option value="restrained">克制</option></select></label>
+      <label>伴奏音量<input id="music-volume" type="range" min="0" max="100" value="100" /></label>
       <label
         >全屏章节卡<textarea
           id="chapters"
@@ -582,12 +767,64 @@
       <div id="checks"></div>
       <a id="checks-download" download>保存检查记录</a
       ><a id="text-review-download" download>保存字幕文本复核记录</a>
+      <h3>原始与显示文字</h3>
+      <a id="transcript-download" download hidden>原始转写</a>
+      <a id="mapped-transcript-download" download hidden>剪后原稿（含隐藏字）</a>
+      <a id="display-transcript-download" download hidden>字幕显示文字</a>
+      <a id="display-edits-download" download hidden>语气词/拖音处理记录</a>
+      <div id="reference-report" hidden>
+        <h3>参考文稿</h3>
+        <a id="reference-text-download" download hidden>参考文稿文件</a>
+        <a id="reference-alignment-download" download hidden>文稿与语音差异记录</a>
+      </div>
+      <h3>本地校对与交接证据</h3>
+      <a id="term-suggestions-download" download hidden>本地术语建议</a>
+      <a id="content-candidates-download" download hidden>重点与章节原话候选</a>
+      <a id="speech-protections-download" download hidden>轻声/拖尾/下一字保护区间</a>
+      <a id="speaker-report-download" download hidden>说话人归属与待校对标记</a>
+    </dialog>
+    <dialog id="clip-editor">
+      <h2>手动剪片段 · 剪切建议</h2>
+      <p class="help">以下时间均对应当前视频。可删除有声片段；勾选建议后才会删除。生成新版本，原成片保留。</p>
+      <video id="clip-player" controls playsinline preload="metadata"></video>
+      <div class="clip-range">
+        <label>起点（秒）<input id="clip-start" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-start" class="soft">当前位置设为起点</button>
+        <label>终点（秒）<input id="clip-end" type="number" min="0" step="0.01" value="0" /></label>
+        <button id="clip-mark-end" class="soft">当前位置设为终点</button>
+        <button id="clip-add" class="primary">加入删除列表</button>
+      </div>
+      <p id="clip-feedback" role="status"></p>
+      <div class="row clip-heading"><h3>待删除片段</h3><button id="clip-undo" class="soft">撤销上一步</button></div>
+      <div id="clip-ranges"></div>
+      <p id="clip-impact" role="status"></p>
+      <div class="row clip-heading"><h3>剪切建议</h3><button id="clip-detect" class="soft">检测剪切建议</button></div>
+      <p id="clip-review-status" role="status">正在准备本地检测…</p>
+      <div id="clip-suggestions"></div>
+      <button id="clip-submit" class="primary full" disabled>请选择要删除的片段</button>
     </dialog>
     <dialog id="suggest">
       <h2>精简建议</h2>
       <audio id="review-audio" preload="none"></audio>
       <div id="suggestions"></div>
       <button id="apply" class="primary full">应用所选建议并生成</button>
+    </dialog>
+    <dialog id="local-review-dialog">
+      <h2>本地校对（离线可用）</h2>
+      <p>
+        逐条接受、拒绝或撤销本地校对建议；只改对应文字，不改字幕时间轴和原声。采用后仍需点击“应用修改并重新生成”。
+      </p>
+      <h3>的、地、得</h3>
+      <div id="local-grammar"></div>
+      <h3>术语与热词建议</h3>
+      <p class="help">常用词和不确定的同音词保留原文，试听后逐条采用；不会全局替换。</p>
+      <div id="local-terms"></div>
+      <h3>语气词显示</h3>
+      <p class="help">取消勾选即可恢复该条文字；原声和时长不变。</p>
+      <div id="local-fillers"></div>
+      <h3>术语建议</h3>
+      <p class="help">只替换对应位置的同音词，不改字幕时间轴；采用后仍需“应用修改并重新生成”。</p>
+      <div id="local-terms"></div>
     </dialog>
     <dialog id="proof">
       <h2>AI 同音字检查</h2>

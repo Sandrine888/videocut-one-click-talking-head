@@ -106,6 +106,55 @@ def extract_audio_segment(video_path: str, start: float, duration: float, output
     subprocess.run(cmd, capture_output=True, check=True)
 
 
+CHUNK_ALGORITHM_VERSION = "boundary-guard-v2"
+
+
+def boundary_guard(segment_length: float) -> float:
+    """Seconds of audio context on each side of a nominal ASR segment.
+
+    The guard moves a possible cut character away from both decoder edges.
+    Without it fast speech can lose a final/first syllable exactly at 30 s.
+    """
+    length = float(segment_length)
+    return round(min(1.0, max(0.20, min(length * 0.25, length * 0.08))), 3)
+
+
+def _merge_chunk_duplicates(groups, boundaries=()):
+    """Combine nominal chunk groups without erasing genuine rapid repeats."""
+    entries = [
+        (char, chunk)
+        for chunk, group in enumerate(groups)
+        for char in group
+    ]
+    entries.sort(key=lambda item: (float(item[0].start), float(item[0].end)))
+    boundaries = [float(value) for value in boundaries]
+    if not boundaries:
+        return [char for char, _chunk in entries]
+    merged = []
+    for char, chunk in entries:
+        if merged:
+            prev, prev_chunk = merged[-1]
+            overlap = min(float(prev.end), float(char.end)) - max(float(prev.start), float(char.start))
+            shorter = max(1e-6, min(float(prev.end) - float(prev.start),
+                                    float(char.end) - float(char.start)))
+            prev_center = (float(prev.start) + float(prev.end)) / 2
+            char_center = (float(char.start) + float(char.end)) / 2
+            near_center = abs(prev_center - char_center)
+            near_boundary = any(
+                abs(prev_center - boundary) <= 0.20
+                or abs(char_center - boundary) <= 0.20
+                for boundary in boundaries
+            )
+            if (prev_chunk != chunk and char.char == prev.char and near_boundary
+                    and (overlap / shorter >= 0.60 or near_center <= 0.03)):
+                # Keep the copy that reaches farther into the trailing audio.
+                if float(char.end) > float(prev.end):
+                    merged[-1] = (char, chunk)
+                continue
+        merged.append((char, chunk))
+    return [char for char, _chunk in merged]
+
+
 @lru_cache(maxsize=1)
 def _load_model(model_name: str):
     from funasr import AutoModel
@@ -121,11 +170,14 @@ def _load_model(model_name: str):
 
 def transcribe_video(video_path: str, segment_length: int = 30,
                      model_name: str = "paraformer-zh", on_progress=None,
-                     hotword: str = "", checkpoint=None) -> TranscriptResult:
+                     hotword: str = "", checkpoint=None, *,
+                     chunk_guard: float | None = None) -> TranscriptResult:
     """
     转录视频
 
-    使用 30s 分段策略避免时间戳漂移
+    使用 30s 分段策略避免时间戳漂移。每段实际送入识别器的音频会在左右
+    各多保留一小段上下文，识别结果只保留该段名义时间范围内的字，因此
+    既不把交界处的字截断，也不会重复拼接相邻段。原始转写时间仍是原片时间。
 
     Args:
         video_path: 视频文件路径
@@ -151,8 +203,11 @@ def transcribe_video(video_path: str, segment_length: int = 30,
     import math
     if segment_length <= 0:
         raise ValueError("识别分段长度必须大于零。")
-    num_segments = math.ceil(duration / segment_length)
-    all_chars: List[CharTimestamp] = []
+    guard = boundary_guard(segment_length) if chunk_guard is None else float(chunk_guard)
+    if guard < 0 or guard * 2 >= segment_length + 1e-6:
+        raise ValueError("分段上下文长度无效。")
+    num_segments = max(1, math.ceil(duration / segment_length))
+    chunk_groups: List[List[CharTimestamp]] = [[] for _ in range(num_segments)]
 
     with Progress(
         SpinnerColumn(),
@@ -165,32 +220,41 @@ def transcribe_video(video_path: str, segment_length: int = 30,
 
         for i in range(num_segments):
             start = i * segment_length
+            stop = min(duration, start + segment_length)
             seg_duration = min(segment_length, duration - start)
 
             if seg_duration < .04:
                 break
+
+            # The model sees a little context outside the nominal segment.
+            # A lost first/last syllable is then away from the decoder edge.
+            audio_start = max(0.0, start - guard)
+            audio_stop = min(duration, stop + guard)
+            audio_duration = max(0.0, audio_stop - audio_start)
 
             part = checkpoint / f"{i}.json" if checkpoint else None
             if part and part.is_file():
                 try:
                     saved = json.loads(part.read_text(encoding="utf-8"))
                     chars = [CharTimestamp(**c) for c in saved["chars"]]
-                    if saved["range"] != [start, seg_duration] or any(
-                            not start <= c.start < c.end <= start+seg_duration+.05 for c in chars):
+                    if (saved.get("algorithm") != CHUNK_ALGORITHM_VERSION
+                            or saved.get("range") != [start, seg_duration]
+                            or saved.get("audio_range") != [audio_start, audio_duration]
+                            or any(not start - 0.002 <= c.start < stop - 1e-6 for c in chars)):
                         raise ValueError()
-                    all_chars.extend(chars)
+                    chunk_groups[i] = list(chars)
                     progress.update(task, advance=1)
                     continue
                 except (ValueError, KeyError, TypeError, OSError):
                     pass
-            first = len(all_chars)
-            # 提取音频段
+            # 提取带上下文的音频段
             temp_dir = tempfile.TemporaryDirectory(prefix="videocut_audio_")
             wav_path = str(Path(temp_dir.name) / f"segment_{i}.wav")
 
             # FunASR 转录
+            chunk_chars = []
             try:
-                extract_audio_segment(video_path, start, seg_duration, wav_path)
+                extract_audio_segment(video_path, audio_start, audio_duration, wav_path)
                 import wave
                 with wave.open(wav_path) as pcm:
                     if pcm.getnframes() < 400:
@@ -203,10 +267,11 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                 if hotword and hotword.strip():
                     gen_kwargs["hotword"] = hotword.strip()
                 if use_sense:
-                    all_chars.extend(sense_segment(model, wav_path, start, seg_duration))
+                    recognized = sense_segment(model, wav_path, audio_start, audio_duration)
                     result = []
                 else:
                     result = model.generate(**gen_kwargs)
+                    recognized = []
 
                 # 解析结果
                 for item in result:
@@ -215,13 +280,20 @@ def transcribe_video(video_path: str, segment_length: int = 30,
                         timestamps = item["timestamp"]
 
                         for j, (char, ts) in enumerate(zip(text, timestamps)):
-                            # 跳过标点符号（没有时间戳）
                             if j < len(timestamps):
-                                all_chars.append(CharTimestamp(
+                                recognized.append(CharTimestamp(
                                     char=char,
-                                    start=round(start + ts[0] / 1000, 3),  # 加上段偏移
-                                    end=round(start + ts[1] / 1000, 3)
+                                    start=round(audio_start + ts[0] / 1000, 3),
+                                    end=round(audio_start + ts[1] / 1000, 3)
                                 ))
+
+                # Keep only the nominal segment.  Characters in the guard
+                # belong to the adjacent segment and are intentionally dropped
+                # here; the other decoder pass has them far from its edge.
+                chunk_chars = [c for c in recognized
+                               if start - 0.002 <= c.start < stop - 1e-6
+                               and c.end > c.start]
+                chunk_groups[i] = list(chunk_chars)
 
             finally:
                 # 清理临时文件
@@ -231,12 +303,21 @@ def transcribe_video(video_path: str, segment_length: int = 30,
 
             if part:
                 from .pipeline import write_json
-                write_json(part, {"range": [start, seg_duration],
-                                  "chars": [asdict(c) for c in all_chars[first:]]})
+                write_json(part, {
+                    "algorithm": CHUNK_ALGORITHM_VERSION,
+                    "range": [start, seg_duration],
+                    "audio_range": [audio_start, audio_duration],
+                    "chars": [asdict(c) for c in chunk_chars],
+                })
             progress.update(task, advance=1)
             if on_progress:
                 on_progress((i + 1) / num_segments)
 
+    # A timestamp jitter at a segment boundary can place the same character in
+    # both passes.  Remove only coincident same-character duplicates; true
+    # consecutive repetitions have distinct intervals and stay intact.
+    all_chars = _merge_chunk_duplicates(
+        chunk_groups, [index * segment_length for index in range(1, num_segments)])
     # 构建完整文本
     full_text = "".join(c.char for c in all_chars)
 
@@ -297,14 +378,20 @@ def recognition_config(config=None):
     hotword = " ".join(str(config.get("hotword") or "").split())
     result = {"backend": "funasr", "model_name": model,
               "segment_length": int(config.get("segment_length", 30)),
+              "chunk_algorithm": CHUNK_ALGORITHM_VERSION,
+              "chunk_guard": boundary_guard(int(config.get("segment_length", 30))),
+              "hotwords_supported": True,
               "funasr_version": version, "local_weights": local_version,
-              "adapter_version": 3}
+              "adapter_version": 4}
     if model == "sensevoice":
         from .speech_tools import assets
         weights = assets("sensevoice") / "model.int8.onnx"
-        if hotword:
-            raise ValueError("SenseVoice 不支持热词，请清空热词或使用 Paraformer。")
-        result.update(backend="sensevoice", local_weights=[weights.stat().st_size, weights.stat().st_mtime_ns])
+        meta = [weights.stat().st_size, weights.stat().st_mtime_ns] if weights.is_file() else None
+        # SenseVoice has no hotword input. Do not fail the local edit entry:
+        # report that it cannot take hotwords and let the local term reviewer
+        # offer context-checked suggestions after recognition.
+        result.update(backend="sensevoice", local_weights=meta,
+                      hotwords_supported=False)
     if hotword:
         result["hotword"] = hotword
     return result

@@ -270,3 +270,262 @@ def test_service_restart_marks_interrupted_job_as_failed(tmp_path):
         assert manager.snapshot(task_id)["status"] == "failed"
     finally:
         manager.close()
+
+
+# ---------------------------------------------------------------------------
+# 基础版 03/04/05/12 与进阶版候选
+# ---------------------------------------------------------------------------
+
+from dataclasses import replace  # noqa: E402
+
+
+def char_segments(transcript, template):
+    """One cue per recognized character, so every test shares the mapped timeline."""
+    return [SubtitleSegment(number, char.start, char.end, char.char)
+            for number, char in enumerate(transcript.chars, 1)]
+
+
+def fake_cut(monkeypatch):
+    """Run the real plan and remap code while skipping FFmpeg."""
+    state = {}
+
+    def cut(source, target, tasks, duration, **kwargs):
+        from videocut.editor import build_plan, plan_duration
+        state["kwargs"] = kwargs
+        state["duration"] = plan_duration(build_plan(tasks, duration, **kwargs))
+        return Path(target).write_bytes(b"cut") > 0
+
+    def inspect(path):
+        name = Path(path).name
+        duration = state.get("duration", 2.0) if name in {"trimmed.mp4", "final.mp4"} else 2.0
+        return dict(path=str(path), duration=duration, width=640, height=360, rotation=0,
+                    direction="横屏", fps=25, video_codec="h264", audio_codec="aac")
+
+    monkeypatch.setattr("videocut.editor.cut_video", cut)
+    monkeypatch.setattr(pipeline, "inspect_media", inspect)
+    monkeypatch.setattr(pipeline, "render_video",
+                        lambda video, asset, out, **kw: Path(out).write_bytes(b"final"))
+    return state
+
+
+def test_empty_subtitles_export_audio_and_video_only(workflow, monkeypatch):
+    seen = {}
+
+    def render(video, asset, out, **kwargs):
+        seen["asset"] = asset
+        Path(out).write_bytes(b"final")
+
+    monkeypatch.setattr(pipeline, "render_video", render)
+    segments = [SubtitleSegment(1, 0.2, 1.1, "")]
+    adapters = pipeline.PipelineAdapters(subtitle_builder=lambda t, c: segments)
+    result = pipeline.generate(replace(workflow, allow_empty_subtitles=True), adapters=adapters)
+    assert seen["asset"] is None
+    assert result["visible_subtitles"] == 0
+    assert Path(result["srt"]).read_text(encoding="utf-8") == ""
+    # 空字幕仍然可恢复，不会从数据里消失。
+    assert json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))[0]["text"] == ""
+    assert any("只保留音画" in warning for warning in result["warnings"])
+
+
+def test_cleared_cue_is_skipped_and_numbering_stays_continuous(workflow):
+    segments = [SubtitleSegment(1, 0.2, 0.7, "你好"), SubtitleSegment(2, 0.7, 1.1, "")]
+    adapters = pipeline.PipelineAdapters(subtitle_builder=lambda t, c: segments)
+    result = pipeline.generate(replace(workflow, allow_empty_subtitles=True), adapters=adapters)
+    text = Path(result["srt"]).read_text(encoding="utf-8")
+    assert text.startswith("1\n") and "2\n" not in text and "你好" in text
+    assert result["visible_subtitles"] == 1
+
+
+def test_reburn_with_intro_keeps_shifted_subtitles_and_allows_cleared(workflow, monkeypatch):
+    from dataclasses import replace
+    from videocut import studio
+    from videocut.render import effects as fx
+
+    prepends = []
+
+    def fake_intro(video, output, seconds=1.2):
+        prepends.append((str(video), str(output)))
+        Path(output).write_bytes(b"intro")
+        return output
+
+    def inspect(path):
+        name = Path(path).name
+        return dict(path=str(Path(path).resolve()),
+                    duration=3.2 if name in {"intro_padded.mp4", "final.mp4"} else 2.0,
+                    width=640, height=360, rotation=0, direction="横屏", fps=25,
+                    video_codec="h264", audio_codec="aac")
+
+    monkeypatch.setattr(studio, "prepend_silent_intro", fake_intro)
+    monkeypatch.setattr(pipeline, "inspect_media", inspect)
+
+    def fake_fit(video, dest, orientation, mode):
+        Path(dest).write_bytes(b"fit")
+        return dict(mode="scale", video=str(Path(dest).resolve()), skipped=False,
+                    subject_kept=True, subject_box_px=[1, 1, 2, 2],
+                    src_res=[640, 360], dst_res=[1920, 1080])
+
+    monkeypatch.setattr(fx, "fit_video", fake_fit)
+    base = pipeline.generate(replace(workflow, chapters="00:00 开场",
+                                     target_orientation="landscape", fit_mode="auto"))
+    assert len(prepends) == 1
+    assert not base["fit"].get("skipped") and Path(base["clean_source"]).name == "intro_padded.mp4"
+    manifest = json.loads(Path(base["subtitles"]).read_text(encoding="utf-8"))
+    assert manifest and max(float(s["end"]) for s in manifest) > 2.05
+
+    reburned = pipeline.generate(replace(
+        workflow, reburn_task=base["task_id"], chapters="00:00 开场",
+        target_orientation="landscape", fit_mode="auto",
+        edited_subtitles=tuple(dict(s) for s in manifest)))
+    after = json.loads(Path(reburned["subtitles"]).read_text(encoding="utf-8"))
+    assert [s["start"] for s in after] == [s["start"] for s in manifest]
+    assert [s["end"] for s in after] == [s["end"] for s in manifest]
+    assert len(prepends) == 1
+
+    cleared = pipeline.generate(replace(
+        workflow, reburn_task=base["task_id"], chapters="00:00 开场",
+        target_orientation="landscape", fit_mode="auto",
+        edited_subtitles=tuple(dict(s, text="") for s in manifest),
+        allow_empty_subtitles=True))
+    assert cleared["visible_subtitles"] == 0
+    assert Path(cleared["srt"]).read_text(encoding="utf-8") == ""
+    assert len(prepends) == 1
+
+
+def test_manual_cuts_merge_and_never_duplicate_a_character(workflow, monkeypatch):
+    state = fake_cut(monkeypatch)
+    options = replace(workflow, manual_cuts=({"start": 0.3, "end": 0.6},
+                                             {"start": 0.5, "end": 0.8}))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    result = pipeline.generate(options, adapters=adapters)
+    assert state["duration"] == 1.5 and result["expected_duration"] == 1.5
+    assert len(result["deletions"]) == 2
+    mapped = json.loads(Path(result["task_dir"], "mapped_transcript.json").read_text(encoding="utf-8"))
+    assert [char["char"] for char in mapped["chars"]] == ["你", "好"]
+    assert mapped["duration"] == 1.5
+
+
+def test_manual_cut_out_of_range_is_rejected_before_touching_video(workflow, monkeypatch):
+    monkeypatch.setattr("videocut.editor.cut_video",
+                        lambda *a, **k: pytest.fail("must not cut"))
+    options = replace(workflow, manual_cuts=({"start": 1.5, "end": 9.0},))
+    with pytest.raises(pipeline.GenerationError, match="超出原片范围"):
+        pipeline.generate(options)
+
+
+def test_silence_switch_only_reports_candidates_until_confirmed(workflow, monkeypatch):
+    items = [
+        dict(id="silence-0.500-1.000", kind="静音", start=0.5, end=1.0, duration=0.5,
+             saving=0.5, evidence={"peak_db": -70.0}, protect_reason="", deletable=True,
+             needs_review=False, status="pending"),
+        dict(id="silence-1.200-1.600", kind="轻声人声", start=1.2, end=1.6, duration=0.4,
+             saving=0.4, evidence={"peak_db": -20.0},
+             protect_reason="停顿内有明显的人声能量，可能是轻声口播或气口。",
+             deletable=False, needs_review=True, status="pending"),
+    ]
+    monkeypatch.setattr(pipeline, "silence_candidates", lambda *a, **k: items)
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    reviewed = pipeline.generate(replace(workflow, trim_silence=True), adapters=adapters)
+    assert reviewed["deletions"] == []
+    assert [item["id"] for item in reviewed["silence_candidates"]] == [
+        "silence-0.500-1.000", "silence-1.200-1.600"]
+    assert reviewed["silence_candidates"][1]["protect_reason"]
+
+    with pytest.raises(pipeline.GenerationError, match="已被保护"):
+        pipeline.generate(replace(workflow, trim_silence=True,
+                                 silence_ids=("silence-1.200-1.600",)), adapters=adapters)
+
+    fake_cut(monkeypatch)
+    applied = pipeline.generate(replace(workflow, trim_silence=True,
+                                        silence_ids=("silence-0.500-1.000",)), adapters=adapters)
+    assert applied["applied_silences"] == ["silence-0.500-1.000"]
+    assert len(applied["deletions"]) == 1 and applied["expected_duration"] == 1.5
+
+
+def test_silence_ids_need_the_switch(workflow):
+    with pytest.raises(pipeline.GenerationError, match="无人声审阅"):
+        pipeline.generate(replace(workflow, silence_ids=("silence-0.500-1.000",)))
+
+
+def test_speed_and_transitions_share_one_timeline(workflow, monkeypatch):
+    state = fake_cut(monkeypatch)
+    options = replace(workflow, speed=2.0,
+                      transitions=({"at": 1.0, "kind": "hard"},))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    result = pipeline.generate(options, adapters=adapters)
+    assert state["kwargs"]["speed"] == 2.0
+    assert result["expected_duration"] == 1.0
+    assert result["plan"]["speed"] == 2.0 and len(result["plan"]["segments"]) == 1
+
+
+def test_only_accepted_candidates_are_applied(workflow, monkeypatch):
+    fake_cut(monkeypatch)
+    items = (
+        dict(type="cut", start=0.2, end=0.4, quote="你", reason="重复"),
+        dict(type="cut", start=1.2, end=1.5, quote="尾巴", reason="多余"),
+        dict(type="cut", start=1.6, end=1.8, quote="再看", reason="多余"),
+        dict(type="correction", start=0.7, end=1.1, quote="好", text="号"),
+    )
+    decisions = (dict(id="cut-0.200-0.400", decision="accepted"),
+                 dict(id="cut-1.200-1.500", decision="rejected"),
+                 dict(id="correction-0.700-1.100", decision="accepted"))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    result = pipeline.generate(replace(workflow, candidates=items, decisions=decisions),
+                               adapters=adapters)
+    assert [row["candidate_id"] for row in result["deletions"]] == ["cut-0.200-0.400"]
+    assert [row["decision"] for row in result["candidates"]] == [
+        "accepted", "accepted", "rejected", "pending"]
+    assert result["applied_corrections"] == [
+        dict(id="correction-0.700-1.100", cue=2, before="好", after="号")]
+    # 仅纠字：时间轴一个毫秒都不动。
+    rows = json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))
+    assert [row["start"] for row in rows] == [0.2, 0.5]
+    assert [row["end"] for row in rows] == [0.5, 0.9]
+
+
+def test_rejected_candidate_cannot_enter_through_another_entry(workflow, monkeypatch):
+    fake_cut(monkeypatch)
+    items = (dict(type="cut", start=0.3, end=0.8, quote="你", reason="多余"),)
+    decisions = (dict(id="cut-0.300-0.800", decision="rejected"),)
+    options = replace(workflow, candidates=items, decisions=decisions,
+                      manual_cuts=({"start": 0.4, "end": 0.6},))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    result = pipeline.generate(options, adapters=adapters)
+    assert result["deletions"] == []
+    assert result["blocked"] and result["expected_duration"] == 2.0
+    assert any("已拒绝的候选区间" in warning for warning in result["warnings"])
+
+
+def test_broken_candidate_contracts_never_touch_the_video(workflow, monkeypatch):
+    monkeypatch.setattr("videocut.editor.cut_video", lambda *a, **k: pytest.fail("must not cut"))
+    monkeypatch.setattr(pipeline, "transcribe_with_cache",
+                        lambda *a, **k: pytest.fail("must not transcribe"))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    duplicate = (dict(id="same", type="cut", start=0.2, end=0.4),
+                 dict(id="same", type="chapter", start=0.5, end=0.9, text="标题"))
+    with pytest.raises(pipeline.GenerationError, match="ID 重复"):
+        pipeline.generate(replace(workflow, candidates=duplicate), adapters=adapters)
+    with pytest.raises(pipeline.GenerationError, match="超出原片范围"):
+        pipeline.generate(replace(workflow, candidates=(
+            dict(type="cut", start=1.5, end=9.0),)), adapters=adapters)
+    with pytest.raises(pipeline.GenerationError, match="未知的候选 ID"):
+        pipeline.generate(replace(workflow, candidates=(), decisions=(
+            dict(id="cut-0.200-0.400", decision="accepted"),)), adapters=adapters)
+    with pytest.raises(pipeline.GenerationError, match="已有决定"):
+        pipeline.generate(replace(workflow, candidates=(
+            dict(type="cut", start=0.2, end=0.4),), decisions=(
+            dict(id="cut-0.200-0.400", decision="accepted"),
+            dict(id="cut-0.200-0.400", decision="accepted"))), adapters=adapters)
+
+
+def test_card_is_flagged_for_review_when_its_quote_is_cut(workflow, monkeypatch):
+    fake_cut(monkeypatch)
+    items = (dict(type="cut", start=0.2, end=0.4, quote="你"),
+             dict(type="chapter", start=0.25, end=0.45, quote="你", text="开场"))
+    decisions = (dict(id="cut-0.200-0.400", decision="accepted"),
+                 dict(id="chapter-0.250-0.450", decision="accepted"))
+    adapters = pipeline.PipelineAdapters(subtitle_builder=char_segments)
+    result = pipeline.generate(replace(workflow, candidates=items, decisions=decisions),
+                               adapters=adapters)
+    cards = json.loads(Path(result["card_review"]).read_text(encoding="utf-8"))
+    assert cards[0]["needs_review"] is True and "复核" in cards[0]["review_reason"]
+    assert any("章节" in warning for warning in result["warnings"])

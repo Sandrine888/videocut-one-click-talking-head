@@ -78,6 +78,8 @@ def analyze(transcript):
         batch = groups[offset:offset+64]
         payload = [{'id': offset+i+1, 'text': g[2]} for i, g in enumerate(batch)]
         raw = ask(client, PROMPT + json.dumps(payload, ensure_ascii=False), 4096)
+        if not raw or not raw.strip():
+            raise ValueError('模型没有返回正文（可能思考过程耗尽了输出额度），请关闭思考模式或重试；也可以改用快剪。')
         try:
             raw = raw.strip()
             if raw.startswith('```') and raw.endswith('```'):
@@ -118,11 +120,45 @@ def analyze(transcript):
                 hi = chars[right].start if right < len(chars) else e + 0.08
                 s = round(max(lo, s - 0.08), 3)
                 e = round(min(hi, e + 0.08), 3)
-            candidates.append(dict(start=s, end=e, text=quote, reason=reason.strip()[:300], kind=kind, first=left, stop=right))
+            evidence = dict(
+                sentence=text, group_id=idx, char_from=left, char_to=right,
+                before=text[max(0, a - 12):a], after=text[a + len(quote):a + len(quote) + 12],
+            )
+            row_suggestion = dict(
+                start=s, end=e, text=quote, reason=reason.strip()[:300], kind=kind,
+                first=left, stop=right, evidence=evidence,
+            )
+            if kind == '重说':
+                row_suggestion['retell'] = {
+                    'old_start': s, 'old_end': e, 'old_text': quote,
+                    'sentence': text,
+                }
+            candidates.append(row_suggestion)
     accepted = []
     for item in sorted(candidates, key=lambda x: x['start']):
         if not accepted or item['start'] >= accepted[-1]['end']:
-            accepted.append(dict(item, id=len(accepted)+1))
+            accepted.append(dict(item))
+    # 08: legal reduplications, cross-word repeats and stretched syllables must
+    # never be offered for audio deletion just because the model proposed them.
+    from .slip_detect import filter_protected_suggestions
+    accepted, _rejected = filter_protected_suggestions(accepted, chars)
+    for index, item in enumerate(accepted, 1):
+        item['id'] = index
     if sum(x['stop']-x['first'] for x in accepted) == len(chars):
         raise ValueError('模型建议会删掉全部发言，已停止。请改用快剪或重新分析。')
     return accepted
+
+
+def content_candidates(transcript, **kwargs):
+    """Expose C's review-only highlights/chapters with confidence and end times.
+
+    The model is not asked to invent a summary or a chapter title here.  C
+    extracts complete original sentences and paragraph boundaries locally so
+    every card can be traced back to its words; E/B can ask the user to edit
+    or accept each candidate.
+    """
+    from .text_review import content_candidates as extract
+    report = extract(transcript, **kwargs)
+    report.update(owner="C", generation="local_sentence_boundary",
+                  display_rule="不得早于 end_time 展示；原话被剪掉后需重新定位")
+    return report
