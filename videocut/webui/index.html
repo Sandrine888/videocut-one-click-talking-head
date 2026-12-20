@@ -323,7 +323,7 @@
             <div class="screen">
               <div class="film">
                 <video id="player" preload="metadata" playsinline></video>
-                <div id="sub" hidden></div>
+                <div id="sub" hidden></div><div id="layout-tag" hidden></div>
               </div>
             </div>
             <div class="transport">
@@ -374,21 +374,57 @@
             </div>
             <div class="inner">
               <h3>字幕样式</h3>
-              <label class="font-choice"
-                >字体<select id="edit-font">
-                  <option value="">跟随字幕样式</option>
-                  <option>Source Han Sans SC</option>
-                  <option>Microsoft YaHei</option>
-                  <option>SimHei</option>
-                </select></label
-              >
+              <div id="layout-fields" hidden>
+                <strong id="layout-hint"></strong>
+                <div id="step-fields">
+                  <label>避开操作区<select id="step-zone"><option value="lower">字幕靠下</option><option value="upper">字幕靠上</option></select></label>
+                  <label>步骤编号<input id="step-number" inputmode="numeric" maxlength="4" placeholder="自动"></label>
+                  <label>步骤标题<input id="step-title" maxlength="64" placeholder="操作步骤"></label>
+                </div>
+                <div id="person-fields">
+                  <label>姓名<input id="person-name" maxlength="64" placeholder="说话人"></label>
+                  <label>对齐<select id="person-side"><option value="left">左侧</option><option value="right">右侧</option></select></label>
+                </div>
+                <small id="layout-note"></small>
+              </div>
+              <div id="type-panel">
+                <label class="font-choice">字体<select id="edit-font">
+                  <option value="">跟随模板</option>
+                  <option value="Source Han Sans SC">思源黑体</option>
+                  <option value="SimSun">宋体</option>
+                  <option value="YouYuan">幼圆</option>
+                  <option value="Microsoft YaHei">微软雅黑</option>
+                  <option value="SimHei">黑体</option>
+                </select></label>
+                <label class="font-choice">字重<select id="weight">
+                  <option value="">跟随模板</option>
+                  <option value="500">常规</option><option value="700">加粗</option>
+                </select></label>
+                <div id="font-note" role="status"></div>
+                <div id="type-sample"></div>
+                <label class="font-choice">配色<select id="palette">
+                  <option value="">跟随模板</option>
+                </select></label>
+                <div id="swatches"></div>
+                <div class="ink-row">
+                  <label for="opacity">底板</label>
+                  <input type="range" id="opacity" min="0" max="100"/>
+                  <output id="opacity-value"></output>
+                  <button data-reset="box_opacity">恢复</button>
+                </div>
+                <label class="font-choice">字幕动效<select id="sub-effects">
+                  <option value="">跟随模板</option>
+                  <option value="off">关闭</option><option value="on">开启</option>
+                </select></label>
+                <button id="reset-template">恢复当前模板全部默认值</button>
+              </div>
               <div id="looks"><div class="choose"></div></div>
               <div class="row">
-                <label for="size">字幕大小</label><output id="sz"></output>
+                <label for="size">字幕大小</label><button id="reset-size">恢复</button><output id="sz"></output>
               </div>
               <input type="range" id="size" min="75" max="125" />
               <div class="row">
-                <label for="pos">距底边</label><output id="ps"></output>
+                <label for="pos">距底边</label><button id="reset-pos">恢复</button><output id="ps"></output>
               </div>
               <input type="range" id="pos" min="8" max="35" />
               <h3 class="sound">音频处理</h3>
@@ -475,7 +511,9 @@
       ><label
         >字幕字体<select id="font">
           <option value="">跟随字幕样式</option>
-          <option>Source Han Sans SC</option>
+          <option value="Source Han Sans SC">思源黑体</option>
+          <option value="SimSun">宋体</option>
+          <option value="YouYuan">幼圆</option>
           <option>Microsoft YaHei</option>
           <option>SimHei</option>
         </select></label

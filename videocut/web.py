@@ -15,7 +15,7 @@ import webbrowser
 from .jobs import BusyError, JobManager
 from .media import check_tools, inspect_media
 from .pipeline import GenerateOptions, load_adapters, write_json
-from .subtitle_style import list_presets, normalize_font_name
+from .subtitle_style import FONT_ALIASES, FONT_RATIOS, PALETTES, available_fonts, list_presets, normalize_font_name, validate_style
 
 MAX_UPLOAD = 2 * 1024 ** 3
 
@@ -96,14 +96,16 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     query = parse_qs(urlsplit(self.path).query)
                     width = int(query.get("width", ["1280"])[0])
                     height = int(query.get("height", ["720"])[0])
-                    items = list_presets(width, height)
-                    if query.get("studio") == ["1"]:
+                    studio = query.get("studio") == ["1"]
+                    items = list_presets(width, height, studio=studio)
+                    if studio:
                         from .subtitle_style import load_template
-                        items.extend({"name": name, "label": load_template(preset=name)["label"]}
-                                     for name in ("mint", "white", "gold"))
                         for item in items:
                             item.update(id=item["name"], template=load_template(preset=item["name"]))
-                    self.json({"presets": items})
+                        self.json({"presets": items, "palettes": PALETTES, "fonts": available_fonts(),
+                                   "font_aliases": FONT_ALIASES, "font_ratios": FONT_RATIOS})
+                    else:
+                        self.json({"presets": items})
                 elif match := re.fullmatch(r"/api/fonts/(SourceHanSansSC-(?:Medium|Bold)\.otf)", path):
                     font_path = Path(__file__).resolve().parent / "presets" / "fonts" / match[1]
                     if not font_path.is_file():
@@ -267,6 +269,7 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     target_orientation = data.get('target_orientation') or None
                     fit_mode = data.get('fit_mode', 'off')
                     hotword = data.get('hotword', '')
+                    custom = validate_style(data.get("subtitle_style"))
                     scale = data.get("subtitle_scale", 100)
                     bottom = data.get("subtitle_bottom")
                     if type(scale) is not int or not 75 <= scale <= 125 or (
@@ -312,9 +315,9 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               edited_subtitles=edited_subtitles,
                                               music=music, speakers=speakers, chapters=chapters,
                                               model_name=model, punctuation=punctuation,
-                                              subtitle_scale=scale, subtitle_bottom=bottom,
+                                              subtitle_style=custom, subtitle_scale=scale, subtitle_bottom=bottom,
                                               preset=preset, local_review=local_review)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}"
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{sorted(custom.items())}"
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}{req_suffix}"), 202)
                 else:
                     raise KeyError("找不到该接口。")

@@ -2014,3 +2014,31 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 #timing summary{min-height:44px;display:flex;align-items:center}
 #editor .timeline{scroll-margin-top:60px}
 }
+
+#type-panel { display: grid; gap: 8px; margin-bottom: 12px; }
+#type-panel .font-choice { margin: 0; }
+#type-panel button, #reset-size, #reset-pos {
+  color: var(--muted); font-size: 12px; padding: 4px;
+}
+#type-panel button:hover, #reset-size:hover, #reset-pos:hover { color: inherit; text-decoration: underline; }
+#font-note { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+#font-note[data-warning="true"] { color: #e99b45; }
+#type-sample { background: #42464a; text-align: center; padding: 10px 0; border-radius: 6px; }
+.ink-row { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 32px; }
+.ink-row input[type=color] { width: 30px; padding: 0; height: 24px; border: 0; cursor: pointer; }
+.ink-row input[type=text], .ink-row input[type=range] { flex: 1; min-width: 0; margin: 0; }
+.ink-row input[type=text] { font: 13px monospace; padding: 3px 5px; }
+.ink-row input:invalid { outline: 1px solid #e96464; }
+#sub { white-space: pre; overflow-wrap: normal; paint-order: stroke fill; }
+#sub em, #type-sample em, #looks em { font-weight: inherit; paint-order: stroke fill; }
+#looks .preset { display: inline-block; font-size: 11px; white-space: normal; }
+
+#layout-fields { background: #242931; padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
+#layout-fields label { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; }
+#layout-fields input, #layout-fields select { width: 60%; min-width: 0; padding: 4px 8px; }
+#layout-note { color: var(--muted); line-height: 1.5; }
+#layout-tag { position: absolute; pointer-events: none; white-space: pre; paint-order: stroke fill; }
+#sub[hidden] + #layout-tag { display: none; }
+.preset[data-layout]::before { display: block; font-size: 10px; content: attr(data-title); }
+.preset[data-layout="quote"]::before { content: ""; width: 26px; height: 3px; margin: 2px auto; background: currentColor; }
+.preset[data-layout="steps"], .preset[data-layout="interview"] { text-align: left; }
