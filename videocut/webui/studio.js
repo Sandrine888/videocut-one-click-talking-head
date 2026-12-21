@@ -1815,7 +1815,7 @@ function showSource(clean, t = player.currentTime) {
 $("preview").onclick = () => showSource(!state.editor.clean);
 function sync(t, follow = true) {
   const ed = state.editor;
-  $("now").textContent = fmtTenth(t);
+  $("now").textContent = fmtSecondsTenth(t);
   $("cursor").style.left = (100 * t) / ed.duration + "%";
   $("scrub").value = t;
   const i = ed.cues.findIndex((c) => t >= c.start && t < c.end);

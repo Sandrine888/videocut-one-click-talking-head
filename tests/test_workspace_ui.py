@@ -61,6 +61,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "一至两行" not in page
             assert 'data-edit="snap-start"' in page and 'data-edit="snap-end"' in page
             assert 'id="duration-seconds"' in page
+            assert 'id="now">0.0</b><span class="now-unit">秒</span>' in page
             assert '<script defer src="/cue_time.js"></script>' in page
         for path in ("studio.js", "studio.css", "cue_time.js", "icons.js",
                      "import.svg", "valley.svg", "green.svg"):
@@ -74,6 +75,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "CueTime.validateChange" in script
             assert "CueTime.formatTenth" in script
             assert "CueTime.formatSecondsTenth" in script
+            assert '$("now").textContent = fmtSecondsTenth(t)' in script
             assert "CueTime.splitAtCursor" in script
             assert "CueTime.stripSentencePeriods" in script
             assert "subtitle-length" in script
@@ -85,7 +87,7 @@ def test_workspace_resources_and_queue(tmp_path):
         with client.open(base + "/studio.css") as response:
             css = response.read().decode()
             assert ".cue-time-panel" in css and "#duration" in css
-            assert ".duration-seconds" in css
+            assert ".duration-seconds" in css and ".now-unit" in css
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused
