@@ -34,7 +34,6 @@ assert.ok(Number.isNaN(CueTime.parseInput("")));
 assert.ok(Number.isNaN(CueTime.parseInput("abc")));
 assert.ok(Number.isNaN(CueTime.parseInput("00:61.0")));
 
-assert.equal(CueTime.MAX_MANUAL_DELTA, 10);
 const base = {
   oldStart: 1,
   oldEnd: 4,
@@ -47,10 +46,19 @@ const base = {
 assert.equal(CueTime.validateChange(base).ok, true);
 assert.equal(CueTime.validateChange({ ...base, newStart: 2.01 }).ok, true);
 assert.equal(CueTime.validateChange({ ...base, newEnd: 5.01 }).ok, true);
-assert.equal(CueTime.validateChange({ ...base, newStart: 11.01 }).ok, false);
 assert.equal(
   CueTime.validateChange({ ...base, newEnd: 14.01, duration: 20, nextStart: 20 }).ok,
-  false,
+  true,
+);
+assert.equal(
+  CueTime.validateChange({
+    ...base,
+    newStart: 101,
+    newEnd: 204,
+    duration: 300,
+    nextStart: 300,
+  }).ok,
+  true,
 );
 assert.equal(
   CueTime.validateChange({
