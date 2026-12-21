@@ -349,7 +349,7 @@ _CLAIM_MARKERS = (
 
 def content_candidates(transcript, *, min_highlight_chars=8, min_chapter_chars=35,
                        pause=0.65, timeline_label="cut"):
-    """Extract review-only original-quote and chapter candidates from sentence ends.
+    """Extract review-only title, original-quote and chapter candidates.
 
     Uses complete sentences, sentence-ending punctuation and paragraph pauses.
     No sentence is rewritten and no candidate is displayed before its end.
@@ -361,8 +361,8 @@ def content_candidates(transcript, *, min_highlight_chars=8, min_chapter_chars=3
     chars = list(getattr(transcript, "chars", transcript) or [])
     if not chars:
         return dict(schema_version=1, owner="C", timeline=timeline_label,
-                    highlights=[], chapters=[],
-                    note="未提供字级转写，无法提取重点或章节候选。")
+                    title=None, highlights=[], chapters=[],
+                    note="未提供字级转写，无法提取标题、重点或章节候选。")
     sentences, start = [], 0
     for index, char in enumerate(chars):
         following = chars[index + 1] if index + 1 < len(chars) else None
@@ -378,6 +378,18 @@ def content_candidates(transcript, *, min_highlight_chars=8, min_chapter_chars=3
                                       ends_sentence=bool(char.char in "。！？；\n"),
                                       paragraph_break=bool(following is None or gap >= pause * 1.25)))
             start = end
+    title = None
+    if sentences:
+        first = sentences[0]
+        title = dict(
+            id="t_001", text=first["text"], label_requires_edit=True,
+            start=0.0, end=first["end"], end_time=first["end"],
+            earliest_display_time=first["end"],
+            char_from=first["char_from"], char_to=first["char_to"],
+            confidence=0.6, requires_review=True,
+            evidence=dict(source="first_complete_sentence", start_quote=first["text"]),
+            reason="从首句提取的标题候选；需人工确认或改写，不补造事实",
+        )
     highlights, chapters = [], []
     for count, sentence in enumerate(sentences, 1):
         text = sentence["text"]
@@ -439,7 +451,7 @@ def content_candidates(transcript, *, min_highlight_chars=8, min_chapter_chars=3
             reason="末尾章节候选；标签需人工改写",
         ))
     return dict(schema_version=1, owner="C", timeline=timeline_label,
-                highlights=highlights, chapters=chapters,
+                title=title, highlights=highlights, chapters=chapters,
                 note="候选只提取原话和句末/停顿边界，不补造事实；展示不得早于 end_time。"
                      "剪掉原话后 B 必须重新定位并复核。")
 

@@ -1466,7 +1466,13 @@ function setupEditor(report) {
       ),
     );
     const why = document.createElement("small");
-    why.textContent = s.kind + " · " + s.reason;
+    const confidence = { high: "高", medium: "中", low: "低" }[s.confidence];
+    why.textContent =
+      (confidence ? "置信 " + confidence + " · " : "") +
+      s.kind +
+      " · " +
+      s.reason +
+      (s.confidence_reason ? "（" + s.confidence_reason + "）" : "");
     label.append(why);
     const listen = document.createElement("button");
     listen.type = "button";

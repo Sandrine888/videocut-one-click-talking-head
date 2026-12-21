@@ -119,6 +119,16 @@ def test_advanced_analyze_adds_evidence_and_rejects_protected_repetitions(monkey
     assert result[0]["evidence"]["sentence"] == "就是就是"
     assert result[0]["retell"]["old_text"] == "就是"
     assert result[0]["start"] == 0.0 and result[0]["end"] == 0.4
+    assert result[0]["confidence"] == "high"
+    assert result[0]["confidence_reason"]
+
+    monkeypatch.setattr(advanced, "ask", lambda *a: json.dumps([
+        {"id": 1, "quote": "就是", "occurrence": 1, "kind": "重说", "reason": "旧起句",
+         "confidence": "low", "confidence_reason": "需人工试听确认"},
+    ]))
+    result = advanced.analyze(transcript_for("就是就是"))
+    assert result[0]["confidence"] == "low"
+    assert result[0]["confidence_reason"] == "需人工试听确认"
 
     monkeypatch.setattr(advanced, "ask", lambda *a: json.dumps([
         {"id": 1, "quote": "真真", "occurrence": 1, "kind": "重复", "reason": "误判"},
@@ -132,7 +142,10 @@ def test_content_candidates_are_quoted_and_never_displayed_before_their_end():
         [CharTimestamp(ch, i * .4, (i + 1) * .4)
          for i, ch in enumerate("我认为核心是把事情做好。然后我们继续走访。")])
     report = advanced.content_candidates(transcript)
-    assert report["highlights"] and report["chapters"]
+    assert report["title"] and report["highlights"] and report["chapters"]
+    assert report["title"]["text"] in transcript.full_text
+    assert report["title"]["earliest_display_time"] == report["title"]["end_time"]
+    assert report["title"]["requires_review"] and report["title"]["evidence"]
     for item in report["highlights"]:
         assert item["text"] in transcript.full_text
         assert item["earliest_display_time"] == item["end_time"] == item["end"]

@@ -126,8 +126,9 @@ python -m pytest -q
 - `review_subtitle_text` 的 `grammar` 给出本地“的/地/得”建议，带所在句、
   字级时间和 accept/reject/undo 数据；具体保护规则和事件见
   `docs/C_第三轮交付与验收_2026-12-18.md`。
-- `content_candidates` 给出重点/章节候选，全部带原话与显示结束时间，
-  默认需要人工复核。
+- `content_candidates` 给出自动标题、重点和章节候选，全部带原话/证据、
+  置信度与显示结束时间，默认需要人工复核。标题取首句原话，最早展示时间
+  不早于首句结束；脚本不补造标题或摘要。
 - 本轮后测试结果：`335 passed, 1 skipped, 4 subtests passed`。
 - 返修（2026-12-18）：`Glossary.default()` 现在直接读取仓库根的
   `subtitle_glossary.json`，避免默认词表与 JSON 脱节；“实践队”已通过
@@ -145,6 +146,9 @@ python -m pytest -q
     `hotword_corrections` 和 `term_suggestions.json` 中可查。未填热词时不做这类替换。
 - 本地删除建议：连续拖音 `呃/额` 逐条建议；跨标点/语气词的重说生成 `重说`；
   `elongation_runs` 不再把语气词重复保护成拖音。
+- 进阶语义删减建议（`advanced.analyze`）每条增加 `confidence`（高/中/低）和
+  `confidence_reason`，网页建议列表同时显示置信级别与依据；本地建议已有的置信度
+  也一并显示。
 - 本地校对：状语“的”+动词增加 `的→地`（`认认真真的开展工作`、`认真的解释`），
   名词性/歧义用法继续保守。
 - 可读字幕：ct-punc 造成的短碎片会合并，字词边界由 jieba 保护，独立字幕条
