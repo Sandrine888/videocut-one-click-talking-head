@@ -53,7 +53,11 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="reference-text-download"' in page
             assert 'id="cue-start"' in page and 'id="cue-end"' in page
             assert 'id="cue-apply"' in page
-            assert 'id="cue-split-help"' in page
+            assert 'id="delete-cue"' in page
+            assert 'id="new-start"' in page and 'id="new-end"' in page
+            assert 'id="add-cue"' in page
+            assert "多条字幕可以同时存在" in page
+            assert "cue-split-help" in page
             assert 'id="subtitle-length-help"' in page
             assert 'id="strip-periods"' in page
             assert 'id="subtitle-length"' in page
@@ -80,6 +84,9 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "CueTime.stripSentencePeriods" in script
             assert "subtitle-length" in script
             assert "置信 " in script and "confidence_reason" in script
+            assert '$("add-cue").onclick' in script
+            assert '$("delete-cue").onclick' in script
+            assert "syncCueTexts" in script
             assert "rawCaret" in script and "ed.caret" in script
             assert '.length > 2' not in script
             assert "applyCueTimes" in script
@@ -88,6 +95,7 @@ def test_workspace_resources_and_queue(tmp_path):
             css = response.read().decode()
             assert ".cue-time-panel" in css and "#duration" in css
             assert ".duration-seconds" in css and ".now-unit" in css
+            assert ".cue-add" in css and ".cue-tools button.danger" in css
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused

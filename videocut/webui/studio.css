@@ -1948,6 +1948,14 @@ span.thumb {
   background: var(--hover);
   font-size: 13px;
 }
+.cue-tools button.danger {
+  color: #ff9ca2;
+}
+.cue-add {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
 .font-choice {
   display: flex;
   align-items: center;

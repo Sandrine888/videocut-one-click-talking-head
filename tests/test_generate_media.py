@@ -102,11 +102,15 @@ def test_pipeline_fit_landscape_to_portrait_updates_subtitles_and_verify(real_vi
     reburned = pipeline.generate(pipeline.GenerateOptions(
         str(real_video), str(tmp_path / "fit-out"),
         reburn_task=blur["task_id"],
-        edited_subtitles=({"index": 1, "start": 0.2, "end": 0.9, "text": "拂过枯木生芽。"},),
+        edited_subtitles=(
+            {"index": 1, "start": 0.2, "end": 0.9, "text": "拂过枯木生芽。"},
+            {"index": 2, "start": 0.4, "end": 1.2, "text": "重叠测试。"},
+        ),
     ))
     assert reburned["cache_hit"] is True
     assert (reburned["output_media"]["width"], reburned["output_media"]["height"]) == (1080, 1920)
-    assert "拂过枯木生芽。" in Path(reburned["srt"]).read_text(encoding="utf-8")
+    srt = Path(reburned["srt"]).read_text(encoding="utf-8")
+    assert "拂过枯木生芽。" in srt and "重叠测试。" in srt
     run_process([tool("ffmpeg"), "-v", "error", "-i", reburned["video"], "-f", "null", "-"])
 
 

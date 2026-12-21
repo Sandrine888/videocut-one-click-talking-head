@@ -46,31 +46,11 @@
   }
 
   function validateChange(values) {
-    const {
-      oldStart,
-      oldEnd,
-      newStart,
-      newEnd,
-      duration,
-      prevEnd = 0,
-      nextStart = duration,
-    } = values || {};
-    const finite = [
-      oldStart,
-      oldEnd,
-      newStart,
-      newEnd,
-      duration,
-      prevEnd,
-      nextStart,
-    ].every(Number.isFinite);
+    const { newStart, newEnd, duration } = values || {};
+    const finite = [newStart, newEnd, duration].every(Number.isFinite);
     if (!finite) return { ok: false, error: "请输入有效时间（秒数或 00:00.0）。" };
     if (newStart < -EPS || newEnd > duration + EPS)
       return { ok: false, error: "时间不能超出视频范围。" };
-    if (newStart < prevEnd - EPS)
-      return { ok: false, error: "起点不能早于上一条字幕的终点。" };
-    if (newEnd > nextStart + EPS)
-      return { ok: false, error: "终点不能晚于下一条字幕的起点。" };
     if (newEnd < newStart + MIN_CUE_DURATION - EPS)
       return { ok: false, error: "起点与终点至少间隔 0.2 秒。" };
     const round = (value) => Math.round(value * 1000) / 1000;

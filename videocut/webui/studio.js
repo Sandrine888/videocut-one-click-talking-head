@@ -1573,7 +1573,7 @@ function renderCueRows(ed) {
     const jump = document.createElement("button");
     jump.textContent = fmt(c.start);
     jump.title = c.start.toFixed(2) + " – " + c.end.toFixed(2) + " 秒";
-    jump.onclick = () => seek(c.start + 0.01, false);
+    jump.onclick = () => seek(c.start + 0.01, false, i);
     const box = document.createElement("textarea");
     box.value = c.text;
     box.rows = c.text.split("\n").length;
@@ -1590,7 +1590,7 @@ function renderCueRows(ed) {
     box.addEventListener("blur", rememberCaret);
     box.onfocus = () => {
       player.pause();
-      if (ed.index !== i) seek(c.start + 0.01, false);
+      if (ed.index !== i) seek(c.start + 0.01, false, i);
     };
     box.oninput = () => {
       fitBox(box);
@@ -1614,6 +1614,7 @@ function setCueTimeFields() {
   start.disabled = end.disabled = apply.disabled = !cue;
   start.value = cue ? cue.start.toFixed(2) : "";
   end.value = cue ? cue.end.toFixed(2) : "";
+  if ($("delete-cue")) $("delete-cue").disabled = !cue;
 }
 function fitBox(b) {
   b.style.height = "auto";
@@ -1813,12 +1814,17 @@ function showSource(clean, t = player.currentTime) {
   player.src = ed.base + (clean ? "/clean_source" : "/video");
 }
 $("preview").onclick = () => showSource(!state.editor.clean);
-function sync(t, follow = true) {
+function sync(t, follow = true, preferred = -1) {
   const ed = state.editor;
   $("now").textContent = fmtSecondsTenth(t);
   $("cursor").style.left = (100 * t) / ed.duration + "%";
   $("scrub").value = t;
-  const i = ed.cues.findIndex((c) => t >= c.start && t < c.end);
+  const active = (c) => t >= c.start && t < c.end;
+  let i = -1;
+  if (Number.isInteger(preferred) && ed.cues[preferred] && active(ed.cues[preferred]))
+    i = preferred;
+  else if (ed.cues[ed.index] && active(ed.cues[ed.index])) i = ed.index;
+  else i = ed.cues.findIndex(active);
   if (i === ed.index) return;
   ed.boxes[ed.index]?.parentElement.classList.remove("on");
   ed.index = i;
@@ -1831,9 +1837,9 @@ function sync(t, follow = true) {
   }
   paint();
 }
-function seek(t, follow = true) {
+function seek(t, follow = true, preferred = -1) {
   player.currentTime = t;
-  sync(t, follow);
+  sync(t, follow, preferred);
 }
 player.ontimeupdate = () => {
   if (state.page === "editor") sync(player.currentTime);
@@ -2110,13 +2116,9 @@ function applyCueTimes(ed, i, c, next) {
     return false;
   }
   const checked = CueTime.validateChange({
-    oldStart,
-    oldEnd,
     newStart,
     newEnd,
     duration: ed.duration,
-    prevEnd: ed.cues[i - 1]?.end ?? 0,
-    nextStart: next?.start ?? ed.duration,
   });
   if (!checked.ok) {
     notice(checked.error);
@@ -2203,10 +2205,10 @@ $("timing").onclick = (e) => {
   } else {
     const field = action.slice(0, -1),
       t = round(c[field] + (action.endsWith("+") ? 0.1 : -0.1));
-    const min = field === "start" ? ed.cues[i - 1]?.end || 0 : c.start + 0.2;
-    const max = field === "start" ? c.end - 0.2 : (next?.start ?? ed.duration);
+    const min = field === "start" ? 0 : c.start + 0.2;
+    const max = field === "start" ? c.end - 0.2 : ed.duration;
     if (t < min - 0.0001 || t > max + 0.0001)
-      return notice("已到相邻字幕或最短时长边界。");
+      return notice("已到视频范围或最短时长边界。");
     c[field] = t;
   }
   ed.retimed = true;
@@ -2214,7 +2216,7 @@ $("timing").onclick = (e) => {
   ed.index = -1;
   renderCueRows(ed);
   changed(true, c.start + 0.01);
-  seek(c.start + 0.01);
+  seek(c.start + 0.01, true, i);
   $("query").oninput();
   if (action === "split")
     notice("已将第 " + (i + 1) + " 句按光标位置拆分为两条字幕");
@@ -2242,6 +2244,68 @@ $("timing").onclick = (e) => {
         "s",
     );
 };
+function syncCueTexts(ed) {
+  ed.cues.forEach((cue, n) => (cue.text = ed.boxes[n].value.trim()));
+}
+$("delete-cue").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  const i = ed.index,
+    cue = ed.cues[i];
+  if (!cue) return notice("请先点击一条字幕的时间码。");
+  syncCueTexts(ed);
+  ed.cues.splice(i, 1);
+  ed.retimed = true;
+  ed.cues.forEach((item, n) => (item.index = n + 1));
+  ed.index = -1;
+  renderCueRows(ed);
+  const targetIndex = Math.min(i, ed.cues.length - 1),
+    target = ed.cues[targetIndex];
+  changed(true, target ? target.start + 0.01 : 0);
+  if (target) seek(target.start + 0.01, true, targetIndex);
+  else sync(0);
+  $("query").oninput();
+  notice("已删除第 " + (i + 1) + " 句字幕");
+};
+$("add-cue").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  const start = CueTime.parseInput($("new-start").value),
+    end = CueTime.parseInput($("new-end").value);
+  if (!Number.isFinite(start) || !Number.isFinite(end))
+    return notice("请输入有效的新增字幕起止时间（秒数或 00:00.0）。");
+  if (start < 0 || end > ed.duration)
+    return notice("新增字幕时间不能超出视频范围。");
+  if (end < start + 0.2 - 0.0001)
+    return notice("新增字幕起点与终点至少间隔 0.2 秒。");
+  syncCueTexts(ed);
+  const round = (t) => Math.round(t * 1000) / 1000,
+    cue = { index: 0, start: round(start), end: round(end), text: "新字幕" };
+  let pos = ed.cues.findIndex((item) => item.start > cue.start);
+  if (pos < 0) pos = ed.cues.length;
+  ed.cues.splice(pos, 0, cue);
+  ed.retimed = true;
+  ed.cues.forEach((item, n) => (item.index = n + 1));
+  ed.index = -1;
+  renderCueRows(ed);
+  changed(true, cue.start + 0.01);
+  seek(cue.start + 0.01, true, pos);
+  $("query").oninput();
+  const box = ed.boxes[pos];
+  if (box) {
+    box.focus();
+    box.select();
+  }
+  notice("已添加第 " + (pos + 1) + " 句字幕，可直接输入文字");
+};
+for (const id of ["new-start", "new-end"]) {
+  $(id).onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("add-cue").click();
+    }
+  };
+}
 $("cleanup").onclick = async () => {
   if (state.busy || state.files.length || state.reference)
     return notice("请先处理或移除工作台上待提交的视频或参考文稿。");

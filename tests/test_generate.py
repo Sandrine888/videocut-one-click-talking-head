@@ -74,7 +74,6 @@ def test_no_speech_is_explicit_failure(workflow, monkeypatch):
 @pytest.mark.parametrize("segments", [
     [SubtitleSegment(1, -0.1, 1, "错误")],
     [SubtitleSegment(1, 1, 0.5, "错误")],
-    [SubtitleSegment(1, 0, 1, "一"), SubtitleSegment(2, .9, 1.5, "二")],
     [SubtitleSegment(1, 0, 3, "越界")],
     [SubtitleSegment(1, float("nan"), 1, "错误")],
     [SubtitleSegment(1, 0, 1, "")],
@@ -82,6 +81,11 @@ def test_no_speech_is_explicit_failure(workflow, monkeypatch):
 def test_invalid_timeline_is_rejected(segments):
     with pytest.raises(ValueError):
         pipeline.canonical_segments(segments, 2)
+
+
+def test_overlapping_subtitles_are_allowed():
+    segments = [SubtitleSegment(1, 0, 1.5, "一"), SubtitleSegment(2, 1, 2, "二")]
+    assert [s.text for s in pipeline.canonical_segments(segments, 2)] == ["一", "二"]
 
 
 def test_font_override_reaches_template_and_effective_config(workflow):

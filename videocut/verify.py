@@ -682,7 +682,7 @@ def _check_timeline(result, ctx):
     rows = manifest or entries
     if rows:
         order_problems = []
-        previous_end = None
+        previous_start = None
         for position, row in enumerate(rows, start=1):
             start, end = _num(row.get("start")), _num(row.get("end"))
             if start is None or end is None:
@@ -692,12 +692,13 @@ def _check_timeline(result, ctx):
                 order_problems.append(f"第 {position} 条结束不晚于开始")
             if start < 0:
                 order_problems.append(f"第 {position} 条开始时间为负（{start:.3f}s）")
-            if previous_end is not None and start < previous_end - TIME_TOLERANCE:
-                order_problems.append(f"第 {position} 条与上一条重叠")
-            previous_end = end
+            if previous_start is not None and start < previous_start - TIME_TOLERANCE:
+                order_problems.append(
+                    f"第 {position} 条开始时间早于上一条（{start:.3f}s < {previous_start:.3f}s）")
+            previous_start = start
         items.append(_item("时间轴顺序", "failed" if order_problems else "passed",
                            "；".join(order_problems[:3]) if order_problems
-                           else f"{len(rows)} 条顺序递增、互不重叠"))
+                           else f"{len(rows)} 条开始时间有序（允许时间重叠）"))
         last_end = _num(rows[-1].get("end"))
         duration = _num((ctx["output_info"] or {}).get("duration"))
         if last_end is None or duration is None:

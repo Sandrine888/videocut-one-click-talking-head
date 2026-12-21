@@ -299,10 +299,12 @@ def test_text_mismatch_fails_accuracy(tmp_path, patched):
     assert by_category(report, "字幕准确")["status"] == "failed"
 
 
-def test_timeline_overlap_fails(tmp_path, patched):
+def test_timeline_overlap_is_allowed(tmp_path, patched):
     manifest = [dict(MANIFEST[0], end=2.5), dict(MANIFEST[1])]
     report = V.verify(make_task(tmp_path, counts={}, manifest=manifest))
-    assert item(by_category(report, "同步与时间轴"), "时间轴顺序")["status"] == "failed"
+    timeline = item(by_category(report, "同步与时间轴"), "时间轴顺序")
+    assert timeline["status"] == "passed"
+    assert "允许时间重叠" in timeline["detail"]
 
 
 def test_missing_video_fails(tmp_path, patched):

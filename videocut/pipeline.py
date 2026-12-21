@@ -126,17 +126,16 @@ class GenerationError(RuntimeError):
 
 def canonical_segments(segments, duration):
     from .output.local import SubtitleSegment
-    result, previous_end = [], 0.0
+    result = []
     for number, value in enumerate(segments, 1):
         value = value if isinstance(value, SubtitleSegment) else SubtitleSegment(**value)
         start, end = round(float(value.start), 3), round(float(value.end), 3)
         if (not math.isfinite(start) or not math.isfinite(end) or start < 0
-                or end <= start or start < previous_end or end > duration + 0.05
+                or end <= start or end > duration + 0.05
                 or not isinstance(value.text, str) or not value.text.strip()
                 or "\n\n" in value.text or "\r" in value.text):
             raise ValueError(f"第 {number} 条字幕的文本或时间轴无效，请检查字幕模块。")
         result.append(SubtitleSegment(number, start, end, value.text))
-        previous_end = end
     if not result:
         raise ValueError("没有可用字幕，请检查原片是否包含可识别的口播。")
     return result

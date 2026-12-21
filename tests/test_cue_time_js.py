@@ -75,8 +75,8 @@ assert.equal(
     .ok,
   true,
 );
-assert.equal(CueTime.validateChange({ ...base, newStart: 1.5, prevEnd: 2 }).ok, false);
-assert.equal(CueTime.validateChange({ ...base, newEnd: 4.1, nextStart: 4 }).ok, false);
+assert.equal(CueTime.validateChange({ ...base, newStart: 1.5, prevEnd: 2 }).ok, true);
+assert.equal(CueTime.validateChange({ ...base, newEnd: 4.1, nextStart: 4 }).ok, true);
 const short = {
   oldStart: 4,
   oldEnd: 4.3,
