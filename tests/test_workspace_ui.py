@@ -91,6 +91,8 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "置信 " in script and "confidence_reason" in script
             assert '$("add-cue").onclick' in script
             assert '$("delete-cue").onclick' in script
+            assert '$("new-start").value = t.toFixed(2)' in script
+            assert '$("new-start").value = $("new-end").value = ""' in script
             assert "syncCueTexts" in script
             assert "rawCaret" in script and "ed.caret" in script
             assert '.length > 2' not in script

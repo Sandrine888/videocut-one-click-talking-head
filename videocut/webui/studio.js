@@ -1370,6 +1370,7 @@ function setupEditor(report) {
     r = job.result;
   $("project").textContent = name;
   $("count").textContent = cues.length;
+  $("new-start").value = $("new-end").value = "";
   $("saved").textContent = "已生成";
   $("draft-note").textContent = $("diff").textContent = "";
   $("warnings").textContent = (r.warnings || []).join("\n");
@@ -1844,7 +1845,11 @@ function seek(t, follow = true, preferred = -1) {
 player.ontimeupdate = () => {
   if (state.page === "editor") sync(player.currentTime);
 };
-$("scrub").oninput = () => seek(+$("scrub").value);
+$("scrub").oninput = () => {
+  const t = +$("scrub").value;
+  seek(t);
+  $("new-start").value = t.toFixed(2);
+};
 $("prev").onclick = () =>
   seek(
     (state.editor.cues.findLast((c) => c.start < player.currentTime - 0.15)
