@@ -2301,15 +2301,16 @@ $("add-cue").onclick = () => {
   ed.cues.forEach((item, n) => (item.index = n + 1));
   ed.index = -1;
   renderCueRows(ed);
-  changed(true, cue.start + 0.01);
-  seek(cue.start + 0.01, true, pos);
+  const resumeAt = Math.max(0, cue.end - 0.001);
+  changed(true, resumeAt);
+  seek(resumeAt, true, pos);
   $("query").oninput();
   const box = ed.boxes[pos];
   if (box) {
     box.focus();
     box.select();
   }
-  notice("已添加第 " + (pos + 1) + " 句字幕，可直接输入文字");
+  notice("已添加第 " + (pos + 1) + " 句字幕，可直接输入文字；继续播放将从该句结束处开始");
 };
 for (const id of ["new-start", "new-end"]) {
   $(id).onkeydown = (e) => {

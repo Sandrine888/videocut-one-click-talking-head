@@ -94,6 +94,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert '$("delete-cue").onclick' in script
             assert '$("new-start").value = t.toFixed(2)' in script
             assert '$("new-start").value = $("new-end").value = ""' in script
+            assert "cue.end - 0.001" in script
             assert '$("cue-text").oninput' in script
             assert "syncCueTexts" in script
             assert "rawCaret" in script and "ed.caret" in script
