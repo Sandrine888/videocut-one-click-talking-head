@@ -1333,6 +1333,7 @@ async function openJob(id) {
       clean: false,
       index: -1,
       boxes: [],
+      newStartManual: false,
       name,
     };
     state.editor = editor;
@@ -1371,6 +1372,7 @@ function setupEditor(report) {
   $("project").textContent = name;
   $("count").textContent = cues.length;
   $("new-start").value = $("new-end").value = "";
+  ed.newStartManual = false;
   $("saved").textContent = "已生成";
   $("draft-note").textContent = $("diff").textContent = "";
   $("warnings").textContent = (r.warnings || []).join("\n");
@@ -1826,6 +1828,8 @@ function sync(t, follow = true, preferred = -1) {
   $("now").textContent = fmtSecondsTenth(t);
   $("cursor").style.left = (100 * t) / ed.duration + "%";
   $("scrub").value = t;
+  if ($("new-start") && !ed.newStartManual)
+    $("new-start").value = t.toFixed(2);
   const active = (c) => t >= c.start && t < c.end;
   let i = -1;
   if (Number.isInteger(preferred) && ed.cues[preferred] && active(ed.cues[preferred]))
@@ -1851,11 +1855,7 @@ function seek(t, follow = true, preferred = -1) {
 player.ontimeupdate = () => {
   if (state.page === "editor") sync(player.currentTime);
 };
-$("scrub").oninput = () => {
-  const t = +$("scrub").value;
-  seek(t);
-  $("new-start").value = t.toFixed(2);
-};
+$("scrub").oninput = () => seek(+$("scrub").value);
 $("prev").onclick = () =>
   seek(
     (state.editor.cues.findLast((c) => c.start < player.currentTime - 0.15)
@@ -2283,6 +2283,7 @@ $("delete-cue").onclick = () => {
 $("add-cue").onclick = () => {
   const ed = state.editor;
   if (!ed) return;
+  if (!ed.newStartManual) $("new-start").value = player.currentTime.toFixed(2);
   const start = CueTime.parseInput($("new-start").value),
     end = CueTime.parseInput($("new-end").value);
   if (!Number.isFinite(start) || !Number.isFinite(end))
@@ -2311,6 +2312,9 @@ $("add-cue").onclick = () => {
     box.select();
   }
   notice("已添加第 " + (pos + 1) + " 句字幕，可直接输入文字；继续播放将从该句结束处开始");
+};
+$("new-start").oninput = () => {
+  if (state.editor) state.editor.newStartManual = true;
 };
 for (const id of ["new-start", "new-end"]) {
   $(id).onkeydown = (e) => {

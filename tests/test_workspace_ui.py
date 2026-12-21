@@ -58,6 +58,8 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="add-cue"' in page
             assert 'id="cue-text"' in page and "字幕文字（可直接修改）" in page
             assert "新增字幕" in page and "调整当前字幕时间与分段" in page
+            assert "起点默认始终跟随当前音频光标" in page
+            assert "手动输入后固定不再跟随" in page
             assert page.index('id="add-cue"') < page.index('class="cue-tools"')
             assert 'data-edit="start-"' not in page and 'data-edit="start+"' not in page
             assert 'data-edit="end-"' not in page and 'data-edit="end+"' not in page
@@ -94,6 +96,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert '$("delete-cue").onclick' in script
             assert '$("new-start").value = t.toFixed(2)' in script
             assert '$("new-start").value = $("new-end").value = ""' in script
+            assert "newStartManual" in script
             assert "cue.end - 0.001" in script
             assert '$("cue-text").oninput' in script
             assert "syncCueTexts" in script
