@@ -56,6 +56,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="delete-cue"' in page
             assert 'id="new-start"' in page and 'id="new-end"' in page
             assert 'id="add-cue"' in page
+            assert 'id="cue-text"' in page and "字幕文字（可直接修改）" in page
             assert "新增字幕" in page and "调整当前字幕时间与分段" in page
             assert page.index('id="add-cue"') < page.index('class="cue-tools"')
             assert 'data-edit="start-"' not in page and 'data-edit="start+"' not in page
@@ -93,6 +94,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert '$("delete-cue").onclick' in script
             assert '$("new-start").value = t.toFixed(2)' in script
             assert '$("new-start").value = $("new-end").value = ""' in script
+            assert '$("cue-text").oninput' in script
             assert "syncCueTexts" in script
             assert "rawCaret" in script and "ed.caret" in script
             assert '.length > 2' not in script
@@ -103,6 +105,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert ".cue-time-panel" in css and "#duration" in css
             assert ".duration-seconds" in css and ".now-unit" in css
             assert ".cue-add" in css and ".cue-tools button.danger" in css
+            assert ".cue-text-editor" in css
         for paused in (True, False):
             with client.open(base + "/api/queue", json.dumps(dict(paused=paused)).encode()) as response:
                 assert json.load(response)["paused"] is paused

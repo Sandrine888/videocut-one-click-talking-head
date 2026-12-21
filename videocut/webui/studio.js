@@ -1594,6 +1594,8 @@ function renderCueRows(ed) {
       if (ed.index !== i) seek(c.start + 0.01, false, i);
     };
     box.oninput = () => {
+      c.text = box.value;
+      if (ed.index === i && $("cue-text")) $("cue-text").value = box.value;
       fitBox(box);
       rememberCaret();
       changed(true);
@@ -1615,6 +1617,10 @@ function setCueTimeFields() {
   start.disabled = end.disabled = apply.disabled = !cue;
   start.value = cue ? cue.start.toFixed(2) : "";
   end.value = cue ? cue.end.toFixed(2) : "";
+  if ($("cue-text")) {
+    $("cue-text").disabled = !cue;
+    $("cue-text").value = cue ? cue.text : "";
+  }
   if ($("delete-cue")) $("delete-cue").disabled = !cue;
 }
 function fitBox(b) {
@@ -2147,6 +2153,16 @@ $("timing").addEventListener("toggle", () => {
   player.pause();
   setCueTimeFields();
 });
+$("cue-text").onfocus = () => player.pause();
+$("cue-text").oninput = () => {
+  const ed = state.editor,
+    i = ed?.index;
+  if (!ed?.cues[i] || !ed.boxes[i]) return;
+  ed.cues[i].text = $("cue-text").value;
+  ed.boxes[i].value = $("cue-text").value;
+  fitBox(ed.boxes[i]);
+  changed(true);
+};
 $("timing").onclick = (e) => {
   const action = e.target.closest("[data-edit]")?.dataset.edit;
   if (!action) return;

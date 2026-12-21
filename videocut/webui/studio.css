@@ -1961,6 +1961,31 @@ span.thumb {
   font-size: 13px;
   font-weight: 600;
 }
+.cue-text-editor {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 2px;
+}
+.cue-text-editor label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.cue-text-editor textarea {
+  width: 100%;
+  min-height: 82px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.cue-text-editor textarea:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .font-choice {
   display: flex;
   align-items: center;
