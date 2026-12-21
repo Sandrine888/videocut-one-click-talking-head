@@ -313,6 +313,7 @@ class SubtitlePolicy:
     fade_in_ms: int = 120
     font_short_edge_ratio: float = 0.055
     line_mode: str = "double"
+    length_preference: str = "standard"
 
     @property
     def max_cue_chars(self) -> int:
@@ -364,6 +365,7 @@ class SubtitlePolicy:
             orientation=orientation,
             max_lines=1 if line_mode == "single" else int(template.get("max_lines", 2)),
             line_mode=line_mode,
+            length_preference=str(template.get("length_preference", "standard")),
             max_chars=int(preset.get("max_chars", 16 if orientation == "portrait" else 24)),
             min_chars=int(preset.get("target_min_chars", 12 if orientation == "portrait" else 18)),
             max_cue_chars_limit=(int(preset["max_cue_chars"])
@@ -390,6 +392,8 @@ class SubtitlePolicy:
             raise ValueError("max_lines 必须 >= 1")
         if self.line_mode not in {"double", "single"}:
             raise ValueError("line_mode 必须是 double 或 single")
+        if self.length_preference not in {"short", "standard", "long"}:
+            raise ValueError("length_preference 必须是 short/standard/long")
         if self.max_chars < 4:
             raise ValueError("max_chars 过小")
         if self.max_cue_chars_limit is not None and self.max_cue_chars_limit < self.max_chars:
@@ -414,6 +418,7 @@ class SubtitlePolicy:
             "height": self.height,
             "max_lines": self.max_lines,
             "line_mode": self.line_mode,
+            "length_preference": self.length_preference,
             "max_chars_per_line": self.max_chars,
             "target_min_chars_per_line": self.min_chars,
             "max_cue_chars": self.max_cue_chars,
@@ -519,6 +524,7 @@ class SubtitlePlan:
                     "max": p.english_max_chars,
                 },
                 "english_max_cue_chars": p.max_english_cue_chars,
+                "length_preference": p.length_preference,
                 "reading_speed_max_cps": p.max_cps,
             },
             "fade_in_ms": p.fade_in_ms,
@@ -997,12 +1003,19 @@ def _cue_cost(
         return 1e9
     cost = 0.0
     max_line = policy.english_max_chars if english else policy.max_chars
+    min_line = policy.english_min_chars if english else policy.min_chars
     min_cue = policy.english_min_chars if english else policy.min_cue_chars
+    if policy.length_preference == "short":
+        target_line, over_penalty = min_line, 0.65
+    elif policy.length_preference == "long":
+        target_line, over_penalty = max_line * 0.95, 0.18
+    else:
+        target_line, over_penalty = max_line * 0.82, 0.42
     # 目标长度：优先 1 行，其次 2 行；过长/过短都惩罚
     if length <= max_line:
-        cost += abs(length - max_line * 0.82) * 0.22
+        cost += abs(length - target_line) * 0.22
     else:
-        cost += (length - max_line) * 0.42
+        cost += (length - max_line) * over_penalty
     if length < min_cue and not is_last:
         cost += (min_cue - length) * 5.0
     # 阅读速度：硬约束的软化版本，超速重罚
@@ -1711,6 +1724,8 @@ def _merge_short_cues(
                 (continuation or short_pair)
                 and 0 <= gap
                 and visible_len(combined) <= _cue_char_limit(combined, policy)
+                and (policy.length_preference != "short"
+                     or visible_len(combined) <= _line_char_limit(combined, policy))
                 and combined_duration <= policy.max_duration
                 and visible_len(combined) / max(combined_duration, 0.05)
                     <= policy.max_cps * 1.03
@@ -1752,6 +1767,8 @@ def _merge_for_speed(
             gap = nxt.start - cue.end
             can = (
                 total_chars <= _cue_char_limit(cue.text + nxt.text, policy)
+                and (policy.length_preference != "short"
+                     or total_chars <= _line_char_limit(cue.text + nxt.text, policy))
                 and total_duration > 0.05
                 and total_chars / total_duration <= policy.max_cps * 0.98
                 and gap < 0.40

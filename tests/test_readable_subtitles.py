@@ -113,6 +113,23 @@ def test_english_lines_use_35_to_45_character_budget(tmp_path):
     assert max(lengths) >= 35
 
 
+def test_length_preference_changes_cue_granularity():
+    from videocut import subtitle_segmentation as c
+
+    text = "今天天气很好我们一起去公园散步看看花草树木然后回家吃饭休息一下明天继续工作学习新的知识" * 5
+    stock = make_transcript(text, cps=9.0)
+    cues = {}
+    for preference in ("short", "long"):
+        policy = c.SubtitlePolicy.from_template(
+            "landscape", overrides={"length_preference": preference})
+        cues[preference] = c.create_subtitle_segments(
+            stock.chars, policy, c.Glossary.default())
+    short_avg = sum(cue.chars for cue in cues["short"]) / len(cues["short"])
+    long_avg = sum(cue.chars for cue in cues["long"]) / len(cues["long"])
+    assert len(cues["short"]) > len(cues["long"])
+    assert short_avg < long_avg
+
+
 def test_ai_policy_reads_the_new_chinese_and_english_limits():
     from videocut.subtitle_segmentation import SubtitlePolicy
 

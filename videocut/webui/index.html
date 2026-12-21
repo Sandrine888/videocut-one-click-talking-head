@@ -374,7 +374,8 @@
               <p class="help" id="subtitle-length-help">
                 AI 生成字幕：中文竖屏每行 12–16 字、单条约 ≤30 字，横屏每行 18–24 字、
                 单条约 ≤45 字，最多 2 行；英文每行 35–45 字符、最多 2 行。人工修改的字幕
-                不限字数或行数，重新烧录会按原样输出。
+                不限字数或行数，重新烧录会按原样输出。“更多出片设置”里的“AI 字幕长度偏好”
+                可让新生成的字幕更短或更长；“一键去句号”只去掉句号，不影响小数点、问号和感叹号。
               </p>
             </details>
             <div class="proof">
@@ -382,6 +383,11 @@
                 本地校对</button
               ><button data-dialog="proof" data-i="sparkles">
                 AI 同音字检查</button
+              ><button
+                id="strip-periods"
+                title="一次去掉所有字幕中的中文句号“。”、全角句点“．”以及每行末尾的英文句点；保留数字小数点、问号和感叹号"
+              >
+                一键去句号</button
               ><button id="review" data-dialog="suggest" hidden>
                 查看精简建议
               </button>
@@ -571,6 +577,12 @@
         >字幕行模式<select id="line-mode">
           <option value="double">双行</option>
           <option value="single">单行接续</option>
+        </select></label
+      ><label
+        >AI 字幕长度偏好<select id="subtitle-length">
+          <option value="short">短字幕（每条更短）</option>
+          <option value="standard" selected>标准</option>
+          <option value="long">长字幕（每条更长）</option>
         </select></label
       ><label class="switch"
         ><input type="checkbox" id="hide-fillers" />字幕隐藏语气词（原声不变）</label

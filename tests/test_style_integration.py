@@ -73,3 +73,13 @@ def test_manual_reburn_keeps_unlimited_text(workflow):
     assert layout["ok"] and layout["failed_cues"] == 0
     assert layout["cues"][0]["lines"] == long_text.splitlines()
     assert json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))[0]["text"] == long_text
+
+
+def test_subtitle_length_preference_flows_to_c(workflow):
+    workflow.subtitle_length = "long"
+    result = pipeline.generate(workflow)
+    report = json.loads(Path(result["subtitle_report"]).read_text(encoding="utf-8"))
+    config = json.loads((Path(result["task_dir"]) / "effective_config.json").read_text(encoding="utf-8"))
+    assert report["policy"]["length_preference"] == "long"
+    assert config["options"]["subtitle_length"] == "long"
+    assert config["template"]["length_preference"] == "long"

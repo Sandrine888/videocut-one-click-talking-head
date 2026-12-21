@@ -65,6 +65,7 @@ generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
 | 横屏每行 | 18–24 字，最多 2 行 |
 | 横屏单条 | 约 ≤45 字 |
 | 英文每行 | 35–45 字符，最多 2 行 |
+| 长度偏好 | `short` 目标每行下限、避免把两条并成两行；`standard` 约 82% 行上限；`long` 约 95% 行上限并降低两行惩罚 |
 | 左右安全区 | 各 8% |
 | 底部安全区 | 15% |
 | 淡入 | 120 ms（A 的模板） |
@@ -78,6 +79,10 @@ generate_srt(cut_transcript, srt_path, width=frame_width, height=frame_height)
 以上行数/字数/单条总字数是 **AI 生成（C 模块）** 的限制。人工在“字幕精修”里修改的
 字幕不经过这组限制，重新烧录时 A/D 会保留人工文本与分行，不再因字数、行数或像素宽度
 拒绝输出（空字幕仍会提示）。
+
+`length_preference` / 网页“AI 字幕长度偏好”有三个值：`short`（短字幕）、`standard`
+（标准，默认）、`long`（长字幕）。它影响 C 的目标行长和两行合并惩罚，从而改变分条
+粒度；只对下一次新生成生效，不会自动重排已有字幕。
 
 
 ## 3. 校验
@@ -106,6 +111,7 @@ python -m pytest -q
 - 旧 `generate_srt` 默认使用 C，且可显式回退旧算法；
 - 横屏 24 字/行、竖屏单条 ≤30、横屏单条 ≤45；
 - 英文每行 35–45 字符、单条 ≤90 字符；
+- 短/长长度偏好会改变 C 的分条粒度（短偏好更多条、长偏好更少条）；
 - 人工修改不限字数/行数，重烧按原样输出（A/D 和完整成片路径）；
 - 数字、英文缩写、术语不跨条；
 - 非法 transcript 输入拒绝。
@@ -162,5 +168,5 @@ python -m pytest -q
 - 网页接口 `POST /api/reference`；任务用 `reference_id`；清理时保留被任务引用
   的参考文稿。报告弹窗可下载参考文稿和差异记录。
 - 自动测试：指定四个 C 验收文件 `75 passed`；`test_reference_text.py` `15 passed`；全量
-  `375 passed, 4 subtests passed`。
+  `377 passed, 4 subtests passed`。
 - 详细说明和实测：`docs/C_参考文稿对齐.md`。

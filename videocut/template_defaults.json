@@ -13,6 +13,7 @@
   "shadow_opacity": 0.72,
   "accent_color": "#FFDA96",
   "max_lines": 2,
+  "length_preference": "standard",
   "side_margin_ratio": 0.08,
   "bottom_margin_ratio": 0.15,
   "fade_in_ms": 120,

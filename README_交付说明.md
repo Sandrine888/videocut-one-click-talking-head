@@ -8,6 +8,7 @@
 > 最新功能（2026-12-19）：参考文稿支持 Word/PDF/图片/常见文档；见第 10 节和 `docs/C_参考文稿对齐.md`。
 > 最新界面调整（2026-12-19）：字幕起止点可手动输入（单次 ≤10 秒），拆分按光标位置，支持自动贴合上下句；底部播放时长按 0.1 秒显示并显示总秒数；见第 11 节和 `docs/C_字幕时间手动调整.md`。
 > 最新字幕长度规则（2026-12-19）：AI 生成中文竖屏每行 12–16 字、横屏 18–24 字，最多 2 行，单条约 ≤30/≤45 字；英文每行 35–45 字符，最多 2 行；人工修改不限字数/行数，重烧按原样输出。见第 12 节。
+> 最新精修功能（2026-12-21）：字幕精修新增“一键去句号”；“更多出片设置”新增 AI 字幕长度偏好（短/标准/长）；见第 13 节。
 
 ## 1. 这次补了什么
 
@@ -172,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   `欢迎使用拾言剪辑。` / `这里是香蕉。`。即 `食盐→拾言` 被采用，
   `苹果/香蕉` 按人声保留，`今天测试` 不插入。
 - 自动测试：指定四个 C 验收文件 `75 passed`；`test_reference_text.py` `15 passed`；全量
-  `375 passed, 4 subtests passed`。
+  `377 passed, 4 subtests passed`。
 - 功能说明和差异字段：`docs/C_参考文稿对齐.md`；本地端到端证据在
   `D:\一键口播\口播视频与体验文件等\C验收_2026-12-19\参考文稿端到端\`。
   Word/PDF/扫描 PDF/图片参考文稿同音频端到端实测（`source_format=docx/pdf/pdf-ocr/image-ocr`）
@@ -191,7 +192,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   总时长后同时显示总秒数（如 `（总 267.0 秒）`）。
 - 新增 `videocut/webui/cue_time.js` 纯函数；`studio.js` 负责输入框同步和调用。
 - 新增 `tests/test_cue_time_js.py`（Node；无 Node 时跳过）和页面/资源静态检查。
-- 全量：`375 passed, 4 subtests passed`；新增 JS 辅助测试 `1 passed`。
+- 全量：`377 passed, 4 subtests passed`；新增 JS 辅助测试 `1 passed`。
 - 详细说明：`docs/C_字幕时间手动调整.md`。
 
 ## 12. 2026-12-19 字幕长度规则
@@ -205,6 +206,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_runtime.ps1
   `output/styled.py`、`render/effects.py`、`team_adapters.py`、`pipeline.py`、
   `webui/studio.js`。新增/更新的测试覆盖中文竖横屏、英文、单条总字数、人工长文本
   重烧和人工长文本完整成片路径。
-- 全量：`375 passed, 4 subtests passed`。
+- 全量：`377 passed, 4 subtests passed`。
 - 详细说明：`docs/C_可读字幕.md`。
+
+## 13. 2026-12-21 一键去句号与 AI 字幕长度偏好
+
+- “字幕精修”底部新增“一键去句号”按钮：一次处理当前任务的全部字幕，去掉中文句号
+  `。`、全角句点 `．`/`｡`，以及每行末尾的英文句点；每行独立处理，保留数字小数点、
+  问号和感叹号，不改变时间轴。处理后在编辑器里标记“修改待生成”，可继续保存草稿/重烧。
+- “更多出片设置”新增“AI 字幕长度偏好”：`短字幕` / `标准` / `长字幕`，默认标准。
+  该选项随任务保存，并参与请求缓存键；只影响后续 AI 生成的分条粒度，不会自动重排已有字幕。
+- C 模块读取 `length_preference`：短偏好目标靠近每行下限并避免把两条合并成双行；
+  长偏好目标靠近每行上限、降低双行惩罚；标准保持约 82% 行的目标。
+- 实现位置：`webui/cue_time.js`（去句号纯函数）、`webui/index.html`（按钮与下拉框）、
+  `webui/studio.js`（批量处理与选项传递）、`web.py`/`pipeline.py`（任务参数与缓存键）、
+  `team_adapters.py`/`subtitle_segmentation.py`（C 策略）、`template_defaults.json`
+  （默认偏好）。
+- 全量：`377 passed, 4 subtests passed`。
+- 新增/更新测试：去句号纯函数（中文句号、全角句点、行尾英文句点、小数点、多行）、
+  页面按钮/下拉框静态检查、短/长偏好输出粒度差异、偏好参数从主流程传到 C 的报告检查。
 

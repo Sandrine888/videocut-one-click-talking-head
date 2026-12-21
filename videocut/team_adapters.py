@@ -26,7 +26,9 @@ def build_subtitles(transcript, template, media):
     policy = c.SubtitlePolicy(
         width=style.width, height=style.height, orientation=style.orientation,
         max_lines=1 if line_mode == "single" else style.max_lines,
-        line_mode=line_mode, max_chars=style.max_chars,
+        line_mode=line_mode,
+        length_preference=str(template.get("length_preference", "standard")),
+        max_chars=style.max_chars,
         min_chars=style.target_min_chars,
         max_cue_chars_limit=(int(profile["max_cue_chars"])
                              if profile.get("max_cue_chars") is not None else None),

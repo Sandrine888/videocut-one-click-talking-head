@@ -55,6 +55,8 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="cue-apply"' in page
             assert 'id="cue-split-help"' in page
             assert 'id="subtitle-length-help"' in page
+            assert 'id="strip-periods"' in page
+            assert 'id="subtitle-length"' in page
             assert "一至两行" not in page
             assert 'data-edit="snap-start"' in page and 'data-edit="snap-end"' in page
             assert 'id="duration-seconds"' in page
@@ -72,6 +74,8 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "CueTime.formatTenth" in script
             assert "CueTime.formatSecondsTenth" in script
             assert "CueTime.splitAtCursor" in script
+            assert "CueTime.stripSentencePeriods" in script
+            assert "subtitle-length" in script
             assert "rawCaret" in script and "ed.caret" in script
             assert '.length > 2' not in script
             assert "applyCueTimes" in script

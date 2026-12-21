@@ -82,7 +82,8 @@ def test_job_options_carry_hide_fillers_and_single_line(service):
                                              headers={"X-Filename": "source.mp4"})).read())
     job = json.loads(client.open(Request(url + "/api/jobs", data=json.dumps({
         "import_id": imported["import_id"], "hide_fillers": True,
-        "line_mode": "single", "hidden_filler_ids": [2],
+        "line_mode": "single", "subtitle_length": "long",
+        "hidden_filler_ids": [2],
     }).encode())).read())
     for _ in range(100):
         status = json.loads(client.open(url + "/api/jobs/" + job["task_id"]).read())
@@ -91,6 +92,7 @@ def test_job_options_carry_hide_fillers_and_single_line(service):
         time.sleep(0.01)
     assert captured["options"].hide_fillers is True
     assert captured["options"].line_mode == "single"
+    assert captured["options"].subtitle_length == "long"
     assert captured["options"].hidden_filler_ids == (2,)
 
 

@@ -88,6 +88,12 @@ assert.equal(CueTime.splitAtCursor("欢迎使用拾言剪辑", 0), null);
 assert.equal(CueTime.splitAtCursor("欢迎使用拾言剪辑", 8), null);
 assert.equal(CueTime.splitAtCursor("ab", 1).ratio, 0.5);
 assert.equal(CueTime.splitAtCursor(" a ", 1), null);
+assert.equal(CueTime.stripSentencePeriods("你好。世界。"), "你好世界");
+assert.equal(CueTime.stripSentencePeriods("第一行。\n第二行."), "第一行\n第二行");
+assert.equal(CueTime.stripSentencePeriods("Version 3.5."), "Version 3.5");
+assert.equal(CueTime.stripSentencePeriods("Wait..."), "Wait");
+assert.equal(CueTime.stripSentencePeriods("No period"), "No period");
+assert.equal(CueTime.stripSentencePeriods("U.S."), "U.S");
 console.log("ok");
 """
     env = dict(os.environ, CUE_TIME_JS=str(HELPER))

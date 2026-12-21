@@ -842,6 +842,22 @@ $("local-review-open").onclick = async () => {
   openModal("local-review-dialog");
   await loadLocalReview();
 };
+$("strip-periods").onclick = () => {
+  const ed = state.editor;
+  if (!ed) return;
+  let count = 0;
+  ed.boxes.forEach((box, i) => {
+    const next = CueTime.stripSentencePeriods(box.value);
+    if (next === box.value) return;
+    box.value = next;
+    fitBox(box);
+    if (ed.cues[i]) ed.cues[i].text = next.trim();
+    count++;
+  });
+  if (!count) return notice("所有字幕都没有可去掉的句号。");
+  changed(true);
+  notice("已去掉 " + count + " 条字幕的句号。");
+};
 $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
 async function mode(pro, announce = false) {
@@ -915,6 +931,7 @@ $("reset").onclick = () => {
     $(id).checked = false;
   $("hide-fillers").checked = false;
   $("line-mode").value = "double";
+  $("subtitle-length").value = "standard";
   checked("trim", false);
   orientation("");
   $("fit-mode").value = "blurpad";
@@ -941,6 +958,7 @@ $("generate").onclick = () => {
     font: $("font").value,
     hide_fillers: $("hide-fillers").checked,
     line_mode: $("line-mode").value,
+    subtitle_length: $("subtitle-length").value,
     local_review: !state.pro && $("local-review").checked,
   };
   submit(
@@ -968,6 +986,7 @@ function reuse(job) {
     font: o.font || "",
     hide_fillers: o.hide_fillers || false,
     line_mode: o.line_mode || "double",
+    subtitle_length: o.subtitle_length || "standard",
     hidden_filler_ids: o.hidden_filler_ids || [],
     visible_filler_ids: o.visible_filler_ids || [],
     subtitle_scale: o.subtitle_scale || 100,

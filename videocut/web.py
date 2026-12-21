@@ -328,13 +328,15 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                     local_review = data.get('local_review', False)
                     hide_fillers = data.get('hide_fillers', False)
                     line_mode = data.get('line_mode', 'double')
+                    subtitle_length = data.get('subtitle_length', 'standard')
                     hidden_filler_ids = data.get('hidden_filler_ids', [])
                     visible_filler_ids = data.get('visible_filler_ids', [])
                     if (type(hide_fillers) is not bool or line_mode not in ('double', 'single') or
+                            subtitle_length not in ('short', 'standard', 'long') or
                             not isinstance(hidden_filler_ids, list) or
                             not isinstance(visible_filler_ids, list) or
                             any(type(item) is not int for item in (*hidden_filler_ids, *visible_filler_ids))):
-                        raise ValueError('字幕隐藏语气词或行模式设置无效。')
+                        raise ValueError('字幕隐藏语气词、行模式或长度偏好设置无效。')
                     audio_mode = data.get('audio_mode')
                     if audio_mode not in (None, 'normalize', 'denoise', 'original'):
                         raise ValueError('无效的音频处理模式。')
@@ -395,10 +397,11 @@ def create_server(workspace, port=8765, *, adapters_spec=None):
                                               model_name=model, punctuation=punctuation,
                                               subtitle_scale=scale, subtitle_bottom=bottom,
                                               hide_fillers=hide_fillers, line_mode=line_mode,
+                                              subtitle_length=subtitle_length,
                                               hidden_filler_ids=tuple(hidden_filler_ids),
                                               visible_filler_ids=tuple(visible_filler_ids),
                                               preset=preset, local_review=local_review)
-                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{hide_fillers}:{line_mode}"
+                    req_suffix = f":{uuid.uuid4().hex}" if reburn_task else f":{hotword}:{preset}:{local_review}:{audio_mode}:{scale}:{bottom}:{hide_fillers}:{line_mode}:{subtitle_length}"
                     req_ref = f":{reference_digest}" if reference_id else ""
                     self.json(manager.start(options, enqueue=enqueue, request_key=f"{import_id}:{music}:{speakers}:{chapters}:{model}:{punctuation}:{trim}:{mode}:{auto}:{review}:{ids}:{target_orientation}:{fit_mode}:{font}:{tuple(hidden_filler_ids)}:{tuple(visible_filler_ids)}{req_suffix}{req_ref}"), 202)
                 else:

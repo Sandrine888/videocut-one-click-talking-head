@@ -86,6 +86,7 @@ class GenerateOptions:
     subtitle_bottom: Optional[int] = None
     hide_fillers: bool = False
     line_mode: str = "double"
+    subtitle_length: str = "standard"
     hidden_filler_ids: tuple = ()
     visible_filler_ids: tuple = ()
 
@@ -222,6 +223,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             raise ValueError("字幕隐藏语气词必须是开启或关闭。")
         if options.line_mode not in ("double", "single"):
             raise ValueError("字幕行模式只能是 double 或 single。")
+        if options.subtitle_length not in ("short", "standard", "long"):
+            raise ValueError("字幕长度偏好只能是 short、standard 或 long。")
         for key in ("hidden_filler_ids", "visible_filler_ids"):
             values = getattr(options, key)
             if not isinstance(values, (tuple, list)) or any(type(item) is not int for item in values):
@@ -245,6 +248,7 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
         preset_arg = options.preset if options.preset else None
         template = load_template(raw_template, preset=preset_arg)
         template["line_mode"] = options.line_mode
+        template["length_preference"] = options.subtitle_length
         template["manual_text"] = bool(options.edited_subtitles)
         if font:
             # A owns typography; apply the user's choice to both platform slots

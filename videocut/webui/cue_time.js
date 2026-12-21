@@ -96,12 +96,24 @@
     };
   }
 
+  function stripSentencePeriods(raw) {
+    return String(raw == null ? "" : raw)
+      .split("\n")
+      .map((line) =>
+        line
+          .replace(/[。．｡]/g, "")
+          .replace(/\.+(?=\s*$)/, ""),
+      )
+      .join("\n");
+  }
+
   return {
     formatTenth,
     formatSecondsTenth,
     parseInput,
     validateChange,
     splitAtCursor,
+    stripSentencePeriods,
     MAX_MANUAL_DELTA,
   };
 });
