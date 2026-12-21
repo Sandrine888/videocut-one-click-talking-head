@@ -1956,6 +1956,11 @@ span.thumb {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+.cue-add-title {
+  margin: 2px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
 .font-choice {
   display: flex;
   align-items: center;

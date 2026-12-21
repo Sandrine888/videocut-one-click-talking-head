@@ -344,12 +344,43 @@
                 可填秒数或时间码（如 1.25 或 00:01.25）；修改起止点的时间跨度不限制，
                 但仍需保留至少 0.2 秒、不超出视频范围；多条字幕可以同时存在。
               </p>
+              <div class="cue-add">
+                <div class="cue-add-title">新增字幕</div>
+                <div class="cue-time-panel">
+                  <label for="new-start">
+                    起点
+                    <input
+                      id="new-start"
+                      type="text"
+                      inputmode="decimal"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="10.50"
+                      aria-label="新增字幕起点时间"
+                    />
+                  </label>
+                  <label for="new-end">
+                    终点
+                    <input
+                      id="new-end"
+                      type="text"
+                      inputmode="decimal"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="12.00"
+                      aria-label="新增字幕终点时间"
+                    />
+                  </label>
+                  <button id="add-cue" class="primary" type="button">
+                    添加字幕
+                  </button>
+                </div>
+                <p class="help" id="cue-add-help">
+                  可限定起止时间段，允许与已有字幕时间重叠；文字先填“新字幕”，添加后可直接修改。
+                </p>
+              </div>
               <div class="cue-tools">
-                <button data-edit="start-">起点 −0.1 秒</button
-                ><button data-edit="start+">起点 +0.1 秒</button
-                ><button data-edit="end-">终点 −0.1 秒</button
-                ><button data-edit="end+">终点 +0.1 秒</button
-                ><button
+                <button
                   data-edit="split"
                   title="按当前字幕文字中最后的光标位置拆分，前后时长按文字长度比例分配"
                 >
@@ -378,39 +409,6 @@
                 起点贴上句/终点接下句会自动对齐相邻字幕的终点/起点（首句对齐视频开头、末句
                 对齐视频结尾），可能一次延长或缩短多秒；手动输入也可一次修改任意跨度，
                 但仍受视频范围和最短 0.2 秒边界约束。
-              </p>
-              <div class="cue-time-panel cue-add">
-                <label for="new-start">
-                  新增字幕起点
-                  <input
-                    id="new-start"
-                    type="text"
-                    inputmode="decimal"
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder="10.50"
-                    aria-label="新增字幕起点时间"
-                  />
-                </label>
-                <label for="new-end">
-                  新增字幕终点
-                  <input
-                    id="new-end"
-                    type="text"
-                    inputmode="decimal"
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder="12.00"
-                    aria-label="新增字幕终点时间"
-                  />
-                </label>
-                <button id="add-cue" class="primary" type="button">
-                  添加字幕
-                </button>
-              </div>
-              <p class="help" id="cue-add-help">
-                新增字幕可限定起止时间段，并允许与已有字幕时间重叠；文字先填“新字幕”，
-                添加后可直接修改。
               </p>
               <p class="help" id="subtitle-length-help">
                 AI 生成字幕：中文竖屏每行 12–16 字、单条约 ≤30 字，横屏每行 18–24 字、

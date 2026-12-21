@@ -56,6 +56,11 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="delete-cue"' in page
             assert 'id="new-start"' in page and 'id="new-end"' in page
             assert 'id="add-cue"' in page
+            assert "新增字幕" in page and "调整当前字幕时间与分段" in page
+            assert page.index('id="add-cue"') < page.index('class="cue-tools"')
+            assert 'data-edit="start-"' not in page and 'data-edit="start+"' not in page
+            assert 'data-edit="end-"' not in page and 'data-edit="end+"' not in page
+            assert "起点 −0.1 秒" not in page and "终点 +0.1 秒" not in page
             assert "多条字幕可以同时存在" in page
             assert "cue-split-help" in page
             assert 'id="subtitle-length-help"' in page

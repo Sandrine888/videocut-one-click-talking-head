@@ -2098,7 +2098,7 @@ $("edit-font").onchange = () => {
   const label = $("edit-font").selectedOptions[0]?.textContent || "跟随预设";
   notice("已切换字幕字体：" + label);
 };
-function applyCueTimes(ed, i, c, next) {
+function applyCueTimes(ed, c) {
   const oldStart = c.start,
     oldEnd = c.end,
     startText = $("cue-start").value.trim(),
@@ -2161,7 +2161,7 @@ $("timing").onclick = (e) => {
     next = ed.cues[i + 1],
     round = (t) => Math.round(t * 1000) / 1000;
   if (action === "apply-time") {
-    if (!applyCueTimes(ed, i, c, next)) return;
+    if (!applyCueTimes(ed, c)) return;
   } else if (action === "split") {
     const parts = CueTime.splitAtCursor(rawText, rawCaret),
       span = c.end - c.start;
@@ -2202,14 +2202,6 @@ $("timing").onclick = (e) => {
       );
     if (Math.abs(target - c.end) < 0.0001) return notice("终点已经贴齐。");
     c.end = round(target);
-  } else {
-    const field = action.slice(0, -1),
-      t = round(c[field] + (action.endsWith("+") ? 0.1 : -0.1));
-    const min = field === "start" ? 0 : c.start + 0.2;
-    const max = field === "start" ? c.end - 0.2 : ed.duration;
-    if (t < min - 0.0001 || t > max + 0.0001)
-      return notice("已到视频范围或最短时长边界。");
-    c[field] = t;
   }
   ed.retimed = true;
   ed.cues.forEach((cue, n) => (cue.index = n + 1));
