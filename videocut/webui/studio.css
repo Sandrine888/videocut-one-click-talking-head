@@ -2046,8 +2046,8 @@ dialog{max-height:85svh;overscroll-behavior:contain}
 #edit-plan input[type=number] { width: 72px; }
 #cuts, #speed-ranges, #silences, #candidates { display: grid; gap: 6px; margin: 6px 0; font-size: 12px; }
 #cuts .candidate-row, #speed-ranges .candidate-row, #silences .candidate-row, #candidates .candidate-row,
-#cuts .cut, #speed-ranges .speed-range, #silences .silence, #candidates .candidate { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: #fff; }
-#cuts .cut small, #speed-ranges small, #silences small, #candidates small { color: #666; flex-basis: 100%; }
+#cuts .cut, #speed-ranges .speed-range, #silences .silence, #candidates .candidate { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: var(--card); color: var(--ink); }
+#cuts .cut small, #speed-ranges small, #silences small, #candidates small { color: var(--muted); flex-basis: 100%; }
 #candidates .candidate.accepted, #candidates .candidate-row[data-decision="accepted"] { border-color: #2f7d4f; background: #f1faf3; }
 #candidates .candidate.rejected, #candidates .candidate-row[data-decision="rejected"] { border-color: #b33; background: #fdf2f2; }
 #candidates .candidate button[aria-pressed=true] { background: #222; color: #fff; }

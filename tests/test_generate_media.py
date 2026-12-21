@@ -186,6 +186,11 @@ def test_partial_speed_with_cleared_cue_uses_real_effects(real_video, tmp_path, 
     monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
     folder = str(tmp_path / "speed-cleared")
     original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder))
+    # Legacy jobs can have the sidecar without the newer result manifest field.
+    result_path = Path(original["task_dir"]) / "result.json"
+    legacy = json.loads(result_path.read_text(encoding="utf-8"))
+    legacy.pop("mapped_transcript", None)
+    result_path.write_text(json.dumps(legacy), encoding="utf-8")
     edited = (dict(index=1, start=.2, end=.9, text="保留字幕"),
               dict(index=2, start=1., end=1.5, text=""),
               dict(index=3, start=2.1, end=2.8, text="后半字幕"))

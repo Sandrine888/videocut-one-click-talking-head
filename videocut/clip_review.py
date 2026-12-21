@@ -7,8 +7,18 @@ from pathlib import Path
 from .transcribe import CharTimestamp, TranscriptResult
 
 
+def load_mapped_transcript(result, directory):
+    """Old results may omit the manifest field while retaining the sidecar."""
+    paths = [Path(result["mapped_transcript"])] if result.get("mapped_transcript") else []
+    paths.append(Path(directory) / "mapped_transcript.json")
+    for path in paths:
+        if path.is_file():
+            return TranscriptResult.load(str(path))
+    raise ValueError("该旧任务缺少剪辑时间轴记录，请从原片重新生成后编辑；已保存草稿未删除。")
+
+
 def current_transcript(result, source):
-    raw = json.loads(Path(result["mapped_transcript"]).read_text(encoding="utf8"))
+    raw = load_mapped_transcript(result, result.get("task_dir") or Path(source).parent).to_dict()
     # Intro cards prepend silent frames after transcription; keep this offset
     # when reopening the clean source instead of cutting the wrong syllable.
     offset = max(0.0, float(result.get("output_media", {}).get("duration", raw["duration"]))
@@ -134,7 +144,7 @@ def project_plan_subtitles(options, root, plans, original_transcript):
         seen.add(task)
         directory = root / task
         result = json.loads((directory / "result.json").read_text(encoding="utf8"))
-        mapped = TranscriptResult.load(result["mapped_transcript"])
+        mapped = load_mapped_transcript(result, directory)
         delta = result["output_media"]["duration"] - mapped.duration
         shift = 1.2 if abs(delta - 1.2) < .12 else 0
         cues = [dict(c, start=max(0, c["start"] - shift), end=c["end"] - shift)
