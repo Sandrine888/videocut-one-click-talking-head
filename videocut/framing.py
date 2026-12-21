@@ -1,4 +1,4 @@
-"""Offline YuNet sampling, conservative horizontal tracking and ASS face avoidance."""
+"""Offline YuNet sampling, conservative horizontal tracking and optional ASS face avoidance."""
 import math
 import os
 from pathlib import Path
@@ -121,7 +121,11 @@ def dynamic_plan(video, plan, source, dest, mode, directory):
 
 
 def avoid_faces(video, asset, info, directory):
-    """Use the fitted video's coordinate system. Move both layers for the whole cue."""
+    """Optionally move both subtitle layers per cue; stable position is the default."""
+    if os.getenv("VIDEOCUT_SUBTITLE_FACE_AVOID", "off") != "1":
+        return asset, dict(status="disabled", samples=0, moved=0, unresolved=0,
+                           reason="字幕固定位置，不再逐条上移；如需逐条避脸可设置 "
+                                  "VIDEOCUT_SUBTITLE_FACE_AVOID=1")
     if asset.suffix.lower() != ".ass":
         return asset, dict(status="unsupported")
     import pysubs2

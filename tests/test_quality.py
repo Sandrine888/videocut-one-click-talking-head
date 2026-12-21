@@ -115,7 +115,7 @@ def test_dynamic_ffmpeg_pan(tmp_path, monkeypatch):
     assert abs(inspect_media(out)["duration"] - 4) < .05
 
 
-def test_shadow_moves_with_face_safe_subtitle(tmp_path, monkeypatch):
+def test_shadow_moves_when_optional_face_avoidance_enabled(tmp_path, monkeypatch):
     import pysubs2
     from videocut.subtitle_style import build_ass, SubtitleCue, load_style
     ass, _ = build_ass([SubtitleCue("1", 100, 900, "你好")], load_style(720, 1280))
@@ -123,6 +123,13 @@ def test_shadow_moves_with_face_safe_subtitle(tmp_path, monkeypatch):
     src.write_text(ass, encoding="utf-8")
     frames = [[(.25, .6, .75, .94)]] * 4
     monkeypatch.setattr(framing, "detect", lambda *args: (frames, "detected"))
+
+    monkeypatch.delenv("VIDEOCUT_SUBTITLE_FACE_AVOID", raising=False)
+    unchanged, report = framing.avoid_faces("test", src, dict(width=720, height=1280,
+                                                             pixel_format="yuv420p"), tmp_path)
+    assert unchanged == src and report["status"] == "disabled" and report["moved"] == 0
+
+    monkeypatch.setenv("VIDEOCUT_SUBTITLE_FACE_AVOID", "1")
     moved, report = framing.avoid_faces("test", src, dict(width=720, height=1280,
                                                          pixel_format="yuv420p"), tmp_path)
     assert report["moved"] == 1
