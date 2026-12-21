@@ -182,6 +182,25 @@ def test_export_without_visible_subtitles_keeps_audio_and_video(real_video, tmp_
     run_process([tool("ffmpeg"), "-v", "error", "-i", result["video"], "-f", "null", "-"])
 
 
+def test_partial_speed_with_cleared_cue_uses_real_effects(real_video, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
+    folder = str(tmp_path / "speed-cleared")
+    original = pipeline.generate(pipeline.GenerateOptions(str(real_video), folder))
+    edited = (dict(index=1, start=.2, end=.9, text="保留字幕"),
+              dict(index=2, start=1., end=1.5, text=""),
+              dict(index=3, start=2.1, end=2.8, text="后半字幕"))
+    result = pipeline.generate(pipeline.GenerateOptions(
+        str(real_video), folder, reburn_task=original["task_id"],
+        edited_subtitles=edited, allow_empty_subtitles=True, rebuild_plan=True,
+        speed_ranges=(dict(start=0., end=2., speed=2.),)))
+    assert abs(result["output_media"]["duration"] - 2.) < .1
+    saved = json.loads(Path(result["subtitles"]).read_text(encoding="utf-8"))
+    assert any(row["text"] == "" for row in saved)
+    assert result["visible_subtitles"] == 2
+    srt = Path(result["srt"]).read_text(encoding="utf-8")
+    assert "保留字幕" in srt and "后半字幕" in srt
+
+
 def test_recut_current_video_keeps_text_and_does_not_repeat_previous_cut(real_video, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "transcribe_with_cache", fake_transcript)
     folder = str(tmp_path / "recut")

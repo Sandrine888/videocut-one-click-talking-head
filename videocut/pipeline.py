@@ -871,7 +871,8 @@ def generate(options, *, adapters=None, on_event=None, task_id=None):
             asset = None
             warnings.append("本次没有可见字幕，成片只保留音画。")
         elif adapters.effect_builder:
-            asset = Path(adapters.effect_builder(segments, template, task_dir, effective_media)).resolve()
+            # Cleared cues remain in the editable draft, but are not drawable text.
+            asset = Path(adapters.effect_builder(visible_segments, template, task_dir, effective_media)).resolve()
             if asset.suffix.lower() not in {".srt", ".ass"} or not asset.is_file():
                 raise ValueError("动效模块没有提供有效的 ASS 或 SRT 渲染文件。")
         else:
