@@ -858,6 +858,25 @@ $("strip-periods").onclick = () => {
   changed(true);
   notice("已去掉 " + count + " 条字幕的句号。");
 };
+$("advanced-rerun").onclick = () => {
+  const ed = state.editor;
+  if (!ed || state.busy) return;
+  if (ed.dirty || ed.unsaved)
+    return errorText(
+      Error("当前有未保存修改，请先保存草稿并还原成片，再用进阶版重新分析原片。"),
+    );
+  if (!ed.job?.request_key)
+    return errorText(Error("找不到当前视频的导入信息，请重新导入后再试。"));
+  submit([
+    {
+      ...reuse(ed.job),
+      ...editorOptions(),
+      mode: "advanced",
+      auto_apply: false,
+      local_review: false,
+    },
+  ]);
+};
 $("provider").onchange = () =>
   ($("base-label").hidden = $("provider").value !== "compatible");
 async function mode(pro, announce = false) {

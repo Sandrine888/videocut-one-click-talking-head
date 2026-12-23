@@ -56,6 +56,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert 'id="delete-cue"' in page
             assert 'id="new-start"' in page and 'id="new-end"' in page
             assert 'id="add-cue"' in page
+            assert 'id="advanced-rerun"' in page and "进阶版重新分析" in page
             assert 'id="cue-text"' in page and "字幕文字（可直接修改）" in page
             assert "新增字幕" in page and "调整当前字幕时间与分段" in page
             assert "起点默认始终跟随当前音频光标" in page
@@ -94,6 +95,7 @@ def test_workspace_resources_and_queue(tmp_path):
             assert "置信 " in script and "confidence_reason" in script
             assert '$("add-cue").onclick' in script
             assert '$("delete-cue").onclick' in script
+            assert '$("advanced-rerun").onclick' in script
             assert '$("new-start").value = t.toFixed(2)' in script
             assert '$("new-start").value = $("new-end").value = ""' in script
             assert "newStartManual" in script
